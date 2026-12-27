@@ -1,0 +1,187 @@
+import { randomUUID } from "node:crypto";
+import type { Quota, Task } from "@olivercode/contracts";
+import type { Ledger } from "./ledger.ts";
+import { pathKey } from "./paths.ts";
+import type { Scheduler } from "./scheduler.ts";
+
+export function hasQuota(quota: Quota) {
+  const available = (value?: string | null) =>
+    !value ||
+    ["ok", "normal", "available", "active", "healthy", "warning"].includes(value.toLowerCase());
+  return (
+    quota.kind === "known" &&
+    quota.pools.every(
+      (p) =>
+        available(p.state) &&
+        p.meters.length > 0 &&
+        p.meters.every((m) => {
+          if (!available(m.status)) return false;
+          const evidence = [];
+          if (m.remaining != null) evidence.push(m.remaining > 0);
+          if (m.usedPercent != null) evidence.push(m.usedPercent >= 0 && m.usedPercent < 100);
+          if (m.limit != null && m.used != null) evidence.push(m.used >= 0 && m.limit > m.used);
+          return evidence.length > 0 && evidence.every(Boolean);
+        }),
+    )
+  );
+}
+
+export class Reminders {
+  private readonly ledger: Ledger;
+  private readonly scheduler: Scheduler;
+  private readonly global?: boolean | (() => boolean);
+  private readonly launch: (id: string) => void;
+  private readonly work = new Set<Promise<void>>();
+  private timer?: NodeJS.Timeout;
+  private scheduled = false;
+  private running = false;
+  constructor(
+    ledger: Ledger,
+    scheduler: Scheduler,
+    global: boolean | (() => boolean) | undefined,
+    launch: (id: string) => void,
+  ) {
+    this.ledger = ledger;
+    this.scheduler = scheduler;
+    this.global = global;
+    this.launch = launch;
+  }
+  start() {
+    this.running = true;
+    this.tick();
+  }
+  async close() {
+    this.running = false;
+    clearTimeout(this.timer);
+    await Promise.allSettled(this.work);
+  }
+  schedule() {
+    if (!this.running || this.scheduled) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      this.scheduled = false;
+      if (this.running) this.tick();
+    });
+  }
+  private enabled(task: Task) {
+    if (task.box === "archived" || task.folderMissing || task.state !== "quota_exhausted")
+      return false;
+    try {
+      return (
+        task.autoResume ||
+        (typeof this.global === "function" ? this.global() : this.global === true)
+      );
+    } catch {
+      return false;
+    }
+  }
+  private wake(task: Task) {
+    this.ledger.saveTask({
+      ...task,
+      box: "active",
+      wakeAt: undefined,
+      wakeOnQuota: false,
+      unread: true,
+    });
+  }
+  observed(agentId: string, quota: Quota) {
+    if (!hasQuota(quota)) return;
+    const { db } = this.ledger;
+    db.transaction(() => {
+      for (const task of db.all("tasks"))
+        if (task.agentId === agentId && task.box === "snoozed" && task.wakeOnQuota)
+          this.wake({ ...task, quota });
+    });
+  }
+  private tick() {
+    const { db } = this.ledger;
+    clearTimeout(this.timer);
+    const now = Date.now();
+    let next = Infinity;
+    for (const task of db.all("tasks")) {
+      if (task.box === "snoozed" && task.wakeAt !== undefined) {
+        if (task.wakeAt <= now) db.transaction(() => this.wake(task));
+        else next = Math.min(next, task.wakeAt);
+      }
+      if (!task.resetsAt || task.box === "archived" || task.folderMissing) continue;
+      const reset = Date.parse(task.resetsAt);
+      if (!Number.isFinite(reset)) continue;
+      if (reset > now) {
+        next = Math.min(reset, next);
+        continue;
+      }
+      const project = this.ledger.project(task.projectDir);
+      if (!project.trusted || project.recoveryPending) continue;
+      const auto = this.enabled(task);
+      if (!auto && !(task.wakeOnQuota && task.box === "snoozed")) continue;
+      const row = db.get("turns", task.turnId);
+      if (
+        !row ||
+        row.plan.quotaChecked ||
+        ((row.plan.quotaCancelled || row.plan.automatic) && !task.wakeOnQuota)
+      )
+        continue;
+      // Commit the claim before opening the probe. A crash at either side
+      // of this boundary leaves the final decision to the user.
+      const command = {
+        type: "refresh_quota" as const,
+        commandId: randomUUID(),
+        agentId: task.agentId,
+      };
+      db.transaction(() => {
+        row.plan.quotaChecked = true;
+        db.put("turns", task.turnId, row, task.taskId);
+        this.ledger.receipt(command, "accepted");
+      });
+      const job = this.probe(
+        task,
+        command,
+        auto && !row.plan.automatic && !row.plan.quotaCancelled,
+      );
+      this.work.add(job);
+      const release = () => this.work.delete(job);
+      job.then(release, release);
+    }
+    if (Number.isFinite(next))
+      this.timer = setTimeout(() => this.tick(), Math.min(next - now, 2147483647)).unref();
+  }
+  private async probe(
+    original: Task,
+    command: { type: "refresh_quota"; commandId: string; agentId: string },
+    auto: boolean,
+  ) {
+    const { db } = this.ledger;
+    let quota: Quota = { kind: "unknown" };
+    try {
+      const result = await this.scheduler.inspect(command);
+      if (result.status.login !== "unauthenticated") quota = result.quota;
+      db.transaction(() => this.ledger.receipt(command, "done"));
+    } catch {
+      db.transaction(() => this.ledger.receipt(command, "failed", { error: "quota_unavailable" }));
+    }
+    const task = db.get("tasks", original.taskId);
+    if (
+      !this.running ||
+      !task ||
+      task.turnId !== original.turnId ||
+      task.agentId !== original.agentId ||
+      task.resetsAt !== original.resetsAt ||
+      pathKey(task.workDir) !== pathKey(original.workDir) ||
+      task.state !== "quota_exhausted"
+    )
+      return;
+    task.quota = quota;
+    const ready = hasQuota(quota);
+    db.transaction(() => {
+      if (ready && task.box === "snoozed" && task.wakeOnQuota) this.wake(task);
+      else this.ledger.saveTask(task);
+    });
+    if (ready && auto && this.enabled(task) && !db.get("turns", task.turnId)?.plan.quotaCancelled) {
+      try {
+        this.launch(task.taskId);
+      } catch {
+        /* Trust or recovery state may have changed during the probe. */
+      }
+    }
+  }
+}

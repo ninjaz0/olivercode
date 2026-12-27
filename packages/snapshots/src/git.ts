@@ -189,6 +189,21 @@ export class ObjectStore {
     }
     return counts;
   }
+  async blobCounts(before: string, after: string) {
+    if (![before, after].every((id) => /^[a-f0-9]{40}$/.test(id))) throw new Error("invalid_blob");
+    const output = await this.run([
+      "diff",
+      "--numstat",
+      "--text",
+      "--no-ext-diff",
+      "--no-textconv",
+      before,
+      after,
+      "--",
+    ]);
+    const [additions, deletions] = output.toString().split("\t");
+    return { additions: Number(additions ?? 0), deletions: Number(deletions ?? 0) };
+  }
   async drop(ids: string[]) {
     if (!ids.length) return;
     if (ids.some((id) => !/^[0-9a-f-]{36}$/.test(id))) throw new Error("invalid_ref");

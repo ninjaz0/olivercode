@@ -22,5 +22,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      # A lint failure must not hide what the tests would have found.
       - run: pnpm test
+        if: ${{ !cancelled() }}
       - run: pnpm dev:cli
+        if: ${{ !cancelled() }}

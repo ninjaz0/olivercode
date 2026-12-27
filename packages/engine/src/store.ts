@@ -1,15 +1,18 @@
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
-  type AgentStatus,
+  AgentStatus,
   type Attachment,
   type Command,
   type Cursor,
   EngineEvent,
   type Entry,
-  type Project,
+  type Group,
+  Project,
+  type QueuedMessage,
   type Quota,
   type Receipt,
+  type SearchHit,
   Task,
   Turn,
 } from "@olivercode/contracts";
@@ -24,15 +27,27 @@ export interface Plan {
   sessionId?: string;
   cursor?: Cursor;
   attachments?: Attachment[];
+  seedId?: string;
+  compact?: boolean;
   rebuilt?: boolean;
+  automatic?: boolean;
+  quotaChecked?: boolean;
+  quotaCancelled?: boolean;
 }
 export interface TurnRecord {
   turn: Turn;
   plan: Plan;
+  changes?: { path: string; additions?: number; deletions?: number }[];
+  seedDirs?: string[];
+  summary?: Task["summary"];
   undoStack?: Journal[];
   lastApplied?: { id: string; previous?: Journal };
 }
 interface Records {
+  rewinds: { commandId: string; direction: "finish" | "rollback" };
+  contexts: "clear" | "history";
+  queues: QueuedMessage[];
+  groups: Group;
   tasks: Task;
   turns: TurnRecord;
   entries: Entry;
@@ -52,6 +67,8 @@ export interface Store {
   publish(data: NewEvent): void;
   replay(after: number, limit: number): EngineEvent[];
   eventRange(): { firstSeq: number; latestSeq: number };
+  remove(bucket: keyof Records, id: string): void;
+  search(text: string, limit: number): SearchHit[];
   deleteTask(id: string): void;
   close(): void;
 }
@@ -66,6 +83,24 @@ const migrations = [
   `UPDATE records SET owner=json_extract(body,'$.receipt.taskId') WHERE bucket='commands';
    UPDATE records SET body=json_remove(json_set(body, '$.undoStack', json_array(json_extract(body,'$.undo')), '$.turn.canRedo',json('true')), '$.undo')
    WHERE bucket='turns' AND json_extract(body,'$.turn.undone')=1 AND json_type(body,'$.undo')='object';`,
+  `CREATE INDEX IF NOT EXISTS records_kind ON records(bucket);`,
+  `DROP TRIGGER IF EXISTS clear_search;
+    DROP TABLE IF EXISTS search_text;
+    CREATE TABLE search_text(
+      bucket TEXT NOT NULL, id TEXT NOT NULL, task TEXT NOT NULL,
+      content TEXT NOT NULL, stamp INTEGER NOT NULL, stream TEXT UNIQUE, PRIMARY KEY(bucket,id)
+    );
+    CREATE INDEX IF NOT EXISTS search_time ON search_text(stamp);
+    CREATE TRIGGER IF NOT EXISTS clear_search AFTER DELETE ON records
+      BEGIN DELETE FROM search_text WHERE bucket=old.bucket AND id=old.id; END;
+    INSERT OR REPLACE INTO search_text
+    SELECT bucket,id,coalesce(owner,id),
+      coalesce(json_extract(body,'$.title'),json_extract(body,'$.text'),json_extract(body,'$.question.message'),json_extract(body,'$.approval.title'),''),
+      coalesce(json_extract(body,'$.at'),json_extract(body,'$.updatedAt'),0),
+      CASE WHEN json_extract(body,'$.messageId') IS NOT NULL THEN
+        json_array(owner,json_extract(body,'$.turnId'),json_extract(body,'$.role'),json_extract(body,'$.messageId')) END
+      FROM records WHERE bucket='tasks' OR (bucket='entries' AND json_extract(body,'$.kind') IN ('message','question','approval','tool'))
+      ORDER BY rowid ON CONFLICT(stream) DO UPDATE SET content=content||excluded.content;`,
 ];
 export function firstSentence(text: string) {
   const trimmed = text.trim();
@@ -129,20 +164,42 @@ export function sqlite(
       migrations.forEach((sql, i) => {
         if (version <= i) db.exec(`${sql} PRAGMA user_version=${i + 1};`);
       });
-      if (version < 3) {
+      if (version < 4) {
         const update = db.prepare("UPDATE records SET body=? WHERE bucket=? AND id=?");
         const firstUser = db.prepare(`SELECT json_extract(body,'$.text') AS text FROM records
           WHERE bucket='entries' AND owner=? AND json_extract(body,'$.role')='user' ORDER BY rowid LIMIT 1`);
         for (const row of db
-          .prepare("SELECT bucket,id,body FROM records WHERE bucket IN ('tasks','turns')")
+          .prepare(
+            "SELECT bucket,id,body FROM records WHERE bucket IN ('tasks','turns','projects','agents')",
+          )
           .all()) {
           const old = decode(row);
           if (row.bucket === "tasks" && !old.title) {
             const text = firstUser.get(String(row.id))?.text;
             if (typeof text === "string") old.title = firstSentence(text);
           }
+          if (row.bucket === "tasks") {
+            const stored = db
+              .prepare("SELECT body FROM records WHERE bucket='turns' AND id=?")
+              .get(old.turnId);
+            if (stored) {
+              const { turn } = decode(stored);
+              old.startedAt = turn.startedAt;
+              old.endedAt = turn.endedAt;
+            }
+            db.prepare("UPDATE search_text SET content=? WHERE bucket='tasks' AND id=?").run(
+              old.title ?? "",
+              String(row.id),
+            );
+          }
           const next =
-            row.bucket === "tasks" ? Task.parse(old) : { ...old, turn: Turn.parse(old.turn) };
+            row.bucket === "projects"
+              ? Project.parse(old)
+              : row.bucket === "agents"
+                ? { ...old, status: AgentStatus.parse(old.status) }
+                : row.bucket === "tasks"
+                  ? Task.parse(old)
+                  : { ...old, turn: Turn.parse(old.turn) };
           update.run(JSON.stringify(next), String(row.bucket), String(row.id));
         }
       }
@@ -158,6 +215,16 @@ export function sqlite(
   const save = db.prepare(
     "INSERT INTO records(bucket,id,body,owner) VALUES(?,?,?,?) ON CONFLICT(bucket,id) DO UPDATE SET body=excluded.body,owner=excluded.owner",
   );
+  // ACP chunks keep their own entry IDs for replay, but form a single
+  // searchable string anchored to the first chunk of the same message.
+  const index = db.prepare(
+    "INSERT OR REPLACE INTO search_text VALUES(?,?,?,?,?,?) ON CONFLICT(stream) DO UPDATE SET content=content||excluded.content",
+  );
+  const lookup = db.prepare(`SELECT task, CASE WHEN bucket='entries' THEN id END AS entry,
+      stamp, substr(content,max(1,instr(lower(content),lower(?))-32),112) AS snippet,
+      (SELECT content FROM search_text WHERE bucket='tasks' AND id=s.task) AS title
+      FROM search_text AS s WHERE instr(lower(content),lower(?))>0
+      ORDER BY stamp DESC,rowid DESC LIMIT ?`);
   const append = db.prepare("INSERT INTO events(body) VALUES(?)");
   const replay = db.prepare("SELECT seq,body FROM events WHERE seq>? ORDER BY seq LIMIT ?");
   return {
@@ -171,6 +238,40 @@ export function sqlite(
     put(bucket, id, record, owner) {
       if (!outgoing) throw new Error("transaction_required");
       save.run(bucket, id, JSON.stringify(record), owner ?? null);
+      if (bucket === "tasks") {
+        const task = record as Task;
+        index.run(bucket, id, id, task.title, task.updatedAt, null);
+      } else if (bucket === "entries") {
+        const entry = record as Entry;
+        const value =
+          entry.kind === "message"
+            ? entry.text
+            : entry.kind === "tool"
+              ? entry.title
+              : entry.kind === "question"
+                ? entry.question.message
+                : entry.kind === "approval"
+                  ? entry.approval.title
+                  : undefined;
+        const stream =
+          entry.kind === "message" && entry.messageId
+            ? JSON.stringify([entry.taskId, entry.turnId, entry.role, entry.messageId])
+            : null;
+        if (value !== undefined) index.run(bucket, id, entry.taskId, value, entry.at, stream);
+      }
+    },
+    search(text, limit) {
+      return lookup.all(text, text, limit).map((row) => ({
+        taskId: String(row.task),
+        entryId: row.entry ? String(row.entry) : undefined,
+        title: String(row.title ?? ""),
+        snippet: String(row.snippet),
+        at: Number(row.stamp),
+      }));
+    },
+    remove(bucket, id) {
+      if (!outgoing) throw new Error("transaction_required");
+      db.prepare("DELETE FROM records WHERE bucket=? AND id=?").run(bucket, id);
     },
     transaction,
     publish(data) {
@@ -201,7 +302,7 @@ export function sqlite(
         this.put("retired", command.commandId, { digest: digest(command), receipt });
       }
       db.prepare(
-        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('entries','turns','commands') AND owner=?)",
+        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('entries','turns','commands','queues','contexts') AND owner=?)",
       ).run(id, id);
       // Trim a prefix so all remaining sequence numbers stay contiguous.
       db.prepare(`DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events WHERE

@@ -3,7 +3,6 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -12,83 +11,16 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { type TestContext, test } from "node:test";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AgentFactory } from "@olivercode/agents";
-import type { Command, EngineEvent, Request, TaskState } from "@olivercode/contracts";
+import type { Command, EngineEvent } from "@olivercode/contracts";
 import { type SnapshotOptions, Snapshots } from "@olivercode/snapshots";
-import { type Script, testingAgent, trace } from "@olivercode/testing-agent";
-import { type EngineOptions, openEngine } from "../src/index.ts";
+import { testingAgent, trace } from "@olivercode/testing-agent";
+import { pathKey } from "../src/paths.ts";
+import { fixture, gitPath, temporary } from "./fixture.ts";
 import { processState } from "./process-state.ts";
-
-const gitPath =
-  execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" })
-    .trim()
-    .split(/\r?\n/)[0] ?? "";
-function temporary(t: TestContext, close?: () => Promise<void>) {
-  const root = mkdtempSync(join(tmpdir(), "engine-"));
-  mkdirSync(join(root, "project"));
-  t.after(async () => {
-    try {
-      await close?.();
-    } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
-  return root;
-}
-async function fixture(
-  t: TestContext,
-  script: Script,
-  concurrency = 3,
-  existing?: string,
-  extra: Partial<EngineOptions> = {},
-) {
-  const root = existing ?? temporary(t, async () => engine?.close());
-  const projectDir = join(root, "project");
-  const dataDir = join(root, "data");
-  const agentDir = join(root, "agent");
-  const options = {
-    dataDir,
-    gitPath,
-    concurrency,
-    agents: new Map([["test", testingAgent(agentDir, script)]]),
-    ...extra,
-  };
-  let engine = await openEngine(options);
-  if (existing) t.after(async () => engine.close());
-  const send = (c: Request) => engine.request(c);
-  const conversation = async (taskId = "t") => {
-    const res = await send({ type: "conversation", taskId });
-    assert.ok(res.type === "conversation");
-    return res;
-  };
-  const wait = async (state: TaskState, taskId = "t") => {
-    await t.waitFor(async () => assert.equal((await conversation(taskId)).task.state, state), {
-      timeout: 12000,
-      interval: 15,
-    });
-    return conversation(taskId);
-  };
-  const trust = (folder = projectDir) =>
-    send({ type: "trust", commandId: `trust-${folder}`, projectDir: folder });
-  const create = (taskId = "t", folder = projectDir) =>
-    send({
-      type: "create",
-      commandId: `create-${taskId}`,
-      agentId: "test",
-      projectDir: folder,
-      taskId,
-      text: "开始",
-    });
-  const reopen = async () => {
-    await engine.close();
-    engine = await openEngine(options);
-  };
-  return { send, conversation, wait, trust, create, root, projectDir, agentDir, reopen, engine };
-}
 
 test("no startup before trust, exactly once command, approvals, question, undo conflict, redo and replay", async (t) => {
   const { send, wait, trust, create, projectDir, agentDir, engine, reopen } = await fixture(t, {
@@ -344,6 +276,16 @@ test("abrupt engine crash leaves no automatic work on reopen and closes pending 
   );
   const denied = await send({ type: "undo", commandId: "unsafe", ...id });
   assert.ok(denied.type === "receipt" && denied.error === "mixed_changes_confirmation_required");
+  const start = original.entries.find((e) => e.kind === "message" && e.role === "user");
+  assert.ok(start);
+  const unsafe = await send({
+    type: "rewind",
+    taskId: "t",
+    commandId: "unsafe-rewind",
+    entryId: start.entryId,
+    files: true,
+  });
+  assert.ok(unsafe.type === "receipt" && unsafe.error === "mixed_changes_confirmation_required");
   assert.ok(existsSync(join(root, "project", "agent")));
   assert.ok(
     original.entries.some((e) => e.kind === "approval" && e.approval.status === "cancelled"),
@@ -554,13 +496,21 @@ test("projectless account commands have clean private directories and a separate
   let live = 0,
     peak = 0;
   const probes: string[] = [];
+  const errors: unknown[] = [];
   const wrapper: AgentFactory = (cwd, emit) => {
-    const privateDir = cwd !== realpathSync(projectDir);
-    if (privateDir) {
-      assert.deepEqual(readdirSync(cwd), []);
-      assert.ok(cwd.startsWith(realpathSync(dataDir)));
-      probes.push(cwd);
-      peak = Math.max(peak, ++live);
+    let privateDir: boolean;
+    try {
+      const actual = realpathSync.native(cwd);
+      privateDir = pathKey(actual) !== pathKey(realpathSync.native(projectDir));
+      if (privateDir) {
+        assert.deepEqual(readdirSync(actual), []);
+        assert.equal(pathKey(dirname(actual)), pathKey(realpathSync.native(dataDir)));
+        probes.push(actual);
+        peak = Math.max(peak, ++live);
+      }
+    } catch (error) {
+      errors.push(error);
+      throw error;
     }
     const agent = factory(cwd, emit);
     if (privateDir) {
@@ -583,11 +533,19 @@ test("projectless account commands have clean private directories and a separate
       send({ type: "logout", commandId: "o", agentId: "test" }),
       send({ type: "refresh_quota", commandId: "q", agentId: "test" }),
     ]);
-    assert.ok(results.every((r) => r.type === "receipt" && r.status === "done"));
-    assert.equal(peak, 2);
-    assert.equal(live, 0);
-    assert.equal(new Set(probes).size, 4);
-    assert.ok(!probes.some((p) => existsSync(p)));
+    const report = JSON.stringify(results, null, 2);
+    if (errors.length) {
+      t.diagnostic(report);
+      throw errors[0];
+    }
+    assert.ok(
+      results.every((r) => r.type === "receipt" && r.status === "done"),
+      report,
+    );
+    assert.equal(peak, 2, report);
+    assert.equal(live, 0, report);
+    assert.equal(new Set(probes.map((p) => pathKey(p))).size, 4, report);
+    assert.ok(!probes.some((p) => existsSync(p)), report);
     await trust();
     await create();
     await wait("awaiting_approval");
@@ -598,7 +556,11 @@ test("projectless account commands have clean private directories and a separate
         agentId: "test",
         projectDir: project,
       });
-      assert.ok(result.type === "receipt" && result.status === "done");
+      if (errors.length) {
+        t.diagnostic(JSON.stringify([...results, result], null, 2));
+        throw errors[0];
+      }
+      assert.ok(result.type === "receipt" && result.status === "done", JSON.stringify(result));
     }
     await wait("awaiting_approval");
   } finally {

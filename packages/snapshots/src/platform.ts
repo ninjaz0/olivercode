@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm, symlink, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -110,11 +110,22 @@ export function inside(parent: string, child: string) {
   const rel = relative(parent, child);
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
 }
+// Resolve all live paths through the same native binding. Windows expands
+// 8.3 components from the file handle, not by guessing from the spelling.
+export async function physicalPath(
+  path: string,
+  platform: NodeJS.Platform = process.platform,
+  lookup: (path: string) => Promise<string> = realpath,
+) {
+  const api = platform === "win32" ? win32 : posix;
+  if (!api.isAbsolute(path) || path.split(/[\\/]/).some(isGit)) throw new Error("invalid_root");
+  const root = await lookup(native(path, platform));
+  if (!api.isAbsolute(root) || root.split(/[\\/]/).some(isGit)) throw new Error("invalid_root");
+  return root;
+}
 export async function canonical(path: string) {
-  if (!isAbsolute(path) || path.split(/[\\/]/).some(isGit)) throw new Error("invalid_root");
-  const root = await realpath(native(path));
-  if (root.split(/[\\/]/).some(isGit) || !(await lstat(native(root))).isDirectory())
-    throw new Error("invalid_root");
+  const root = await physicalPath(path);
+  if (!(await lstat(native(root))).isDirectory()) throw new Error("invalid_root");
   return root;
 }
 // Check the existing ancestor before mkdir, including an alias that points
@@ -135,8 +146,19 @@ export async function prepareDataDir(path: string, project?: string) {
   if (keyForRoot(actual) !== keyForRoot(destination)) throw new Error("data_path_changed");
   return actual;
 }
-export function keyForRoot(root: string, platform: NodeJS.Platform = process.platform) {
-  return platform === "win32" ? root.toLowerCase() : root;
+// Keys are derived only from resolved roots. Never re-resolve a stored
+// key: if a trusted directory is replaced with a link, its old identity
+// must not move to the new target. Offline snapshot lookup also needs it.
+export function keyForRoot(path: string, platform: NodeJS.Platform = process.platform) {
+  const windows = platform === "win32";
+  const api = windows ? win32 : posix;
+  let key = api.normalize(path);
+  if (windows)
+    key = key
+      .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+      .replace(/^\\\\\?\\/, "")
+      .toLowerCase();
+  return key === api.parse(key).root ? key : key.replace(windows ? /\\+$/ : /\/+$/, "");
 }
 export function code(e: unknown) {
   return (e as NodeJS.ErrnoException).code;

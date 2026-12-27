@@ -12,6 +12,7 @@ import {
   keyForRoot,
   localNtfsDevice,
   native,
+  physicalPath,
   prepareDataDir,
   retry,
   stat,
@@ -29,8 +30,10 @@ import {
   scan,
 } from "./scan.ts";
 
-export type { CaptureOptions, Snapshot };
-export { canonical, prepareDataDir };
+import { installSeed, removeEmptySeedDirs, type Seed } from "./seed.ts";
+
+export type { CaptureOptions, Seed, Snapshot };
+export { canonical, keyForRoot, physicalPath, prepareDataDir, validPath };
 
 function index(s: Snapshot) {
   return new Map(s.files.map((item) => [item.path, item]));
@@ -116,6 +119,7 @@ const journalSchema = z.object({
   paths: z.array(z.string().refine(validPath)),
   selection: z.array(z.string().refine(validPath)).optional(),
   total: z.int().nonnegative().optional(),
+  seedDirs: z.array(z.string().refine(validPath)).optional(),
 });
 export type Journal = z.infer<typeof journalSchema>;
 export interface SnapshotOptions {
@@ -126,6 +130,11 @@ export interface SnapshotOptions {
   // Called after each durable replacement. Tests use this to simulate power loss.
   afterFile?: (path: string) => void;
 }
+export interface SnapshotRange {
+  before: string;
+  after: string;
+  undonePaths?: string[];
+}
 export interface RestoreOptions {
   operation?: string;
   overwrite?: string[];
@@ -133,6 +142,7 @@ export interface RestoreOptions {
   // expands both sides of a rename together for the original undo.
   paths?: string[];
   selection?: string[];
+  seedDirs?: string[];
   progress?: CaptureOptions["onProgress"];
   onApplied?: (journal: Journal, direction: "finish" | "rollback") => void;
 }
@@ -174,7 +184,8 @@ export class Snapshots {
     if (this.busy) throw new Error("snapshot_busy");
     this.busy = true;
     try {
-      if ((await canonical(this.root)) !== this.root) throw new Error("root_changed");
+      if (keyForRoot(await canonical(this.root)) !== keyForRoot(this.root))
+        throw new Error("root_changed");
       return await fn();
     } finally {
       this.busy = false;
@@ -191,6 +202,40 @@ export class Snapshots {
     const snapshot = Snapshot.parse(JSON.parse(await readFile(this.manifest(id), "utf8")));
     if (snapshot.id !== id) throw new Error("invalid_manifest");
     return snapshot;
+  }
+  // Relocation imports only the manifests referenced by the selected
+  // tasks. The old project need not be mounted, even for reading blobs.
+  importStored(oldRoot: string, ids: ReadonlySet<string>) {
+    return this.exclusive(async () => {
+      if (!ids.size || keyForRoot(oldRoot) === keyForRoot(this.root)) return;
+      const directory = storageDirectory(this.options.dataDir, oldRoot);
+      const empty = join(directory, "empty");
+      for (const path of [directory, empty, join(directory, "objects.git")]) {
+        const info = await stat(path);
+        if (!info?.isDirectory() || info.isSymbolicLink())
+          throw new Error("unsafe_snapshot_directory");
+      }
+      const source = new Snapshots(empty, directory, this.options);
+      if ((await source.pending()) || (await this.pending())) throw new Error("recovery_pending");
+      const imported = new Set<string>();
+      for (const id of ids) {
+        const snapshot = await source.get(id);
+        if (await stat(this.manifest(id))) {
+          if (JSON.stringify(await this.get(id)) !== JSON.stringify(snapshot))
+            throw new Error("different_manifest");
+          continue;
+        }
+        async function* blobs() {
+          for (const item of snapshot.files) {
+            if (imported.has(item.oid)) continue;
+            imported.add(item.oid);
+            yield { ...item, data: await source.blob(item) };
+          }
+        }
+        await this.store.save(snapshot, blobs());
+        await atomicJson(this.manifest(id), snapshot);
+      }
+    });
   }
   private cached?: Snapshot;
   private async base() {
@@ -244,11 +289,71 @@ export class Snapshots {
     // Callers may mutate their returned data. Never expose the cache by reference.
     return structuredClone(next);
   }
+  seed(seed: Seed, signal: AbortSignal, prepared: (dirs: string[]) => void) {
+    return this.exclusive(async () => {
+      if (await this.pending()) throw new Error("recovery_pending");
+      await installSeed(this.root, seed, this.max, signal, prepared);
+    });
+  }
   take(options: CaptureOptions = {}) {
     return this.exclusive(() => this.capture(options));
   }
   async changes(before: string, after: string) {
     return this.withCounts(await this.get(before), await this.get(after));
+  }
+  async taskRange(turns: SnapshotRange[], path?: string) {
+    const start = turns[0],
+      end = turns.at(-1);
+    if (!start || !end) {
+      if (path !== undefined) throw new Error("unknown_change");
+      return { changes: [], skipped: [] };
+    }
+    if (!turns.some((t) => t.undonePaths?.length)) {
+      return path === undefined
+        ? this.changes(start.before, end.after)
+        : this.diff(start.before, end.after, path);
+    }
+    const before = await this.get(start.before),
+      after = await this.get(end.after);
+    const latest = index(after);
+    const reverted = new Map<string, Item | undefined>();
+    for (const turn of turns) {
+      const left = await this.get(turn.before),
+        right = await this.get(turn.after);
+      const old = index(left);
+      const done = new Set(turn.undonePaths);
+      for (const change of compare(left, right).changes) {
+        for (const p of pathsOf(change)) {
+          if (!done.has(change.path)) reverted.delete(p);
+          else if (!reverted.has(p)) reverted.set(p, old.get(p));
+        }
+      }
+    }
+    for (const [p, value] of reverted)
+      if (value) latest.set(p, value);
+      else latest.delete(p);
+    after.files = [...latest.values()];
+    const changes = compare(before, after);
+    const left = index(before);
+    for (const c of changes.changes) {
+      if (c.binary || (path !== undefined && path !== c.path)) continue;
+      const a = left.get(c.oldPath ?? c.path),
+        b = latest.get(c.path);
+      c.additions = 0;
+      c.deletions = 0;
+      if (a && b) {
+        if (a.oid !== b.oid) Object.assign(c, await this.store.blobCounts(a.oid, b.oid));
+      } else {
+        const item = a ?? b;
+        if (!item) throw new Error("invalid_manifest");
+        const text = (await this.blob(item)).toString("utf8");
+        const lines = text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
+        if (a) c.deletions = lines;
+        else c.additions = lines;
+      }
+    }
+    if (path === undefined) return changes;
+    return this.fileDiff(before, after, changes, path);
   }
   private async withCounts(before: Snapshot, after: Snapshot) {
     const result = compare(before, after);
@@ -371,7 +476,15 @@ export class Snapshots {
   async diff(before: string, after: string, path: string): Promise<FileDiff> {
     const left = await this.get(before),
       right = await this.get(after);
-    const change = (await this.withCounts(left, right)).changes.find((c) => c.path === path);
+    return this.fileDiff(left, right, await this.withCounts(left, right), path);
+  }
+  private async fileDiff(
+    left: Snapshot,
+    right: Snapshot,
+    changes: Changes,
+    path: string,
+  ): Promise<FileDiff> {
+    const change = changes.changes.find((c) => c.path === path);
     if (!change) throw new Error("unknown_change");
     const content = async (item?: Item) =>
       item ? (await this.blob(item)).toString(change.binary ? "base64" : "utf8") : undefined;
@@ -391,38 +504,89 @@ export class Snapshots {
     return this.exclusive(async () => {
       const target = await this.get(targetId),
         expected = await this.get(expectedId);
-      const changes = compare(target, expected).changes;
-      const selected = options.selection && new Set(options.selection);
-      const batch = changes.filter((c) => !selected || selected.has(c.path));
-      if (selected && selected.size !== batch.length) throw new Error("unknown_change");
-      const allPaths = new Set(batch.flatMap(pathsOf));
-      const paths = options.paths ?? [...allPaths];
-      // A redo can include paths which already matched the target when the
-      // first undo ran. They need no writes but still need conflict checks.
-      if (
-        paths.some(
-          (p) => !validPath(p) || blocked(target.skipped, p) || blocked(expected.skipped, p),
-        )
-      )
-        throw new Error("unsafe_path");
-      const backup = await this.capture({ phase: "backup", onProgress: options.progress });
-      const { modified, unsafe } = assess(target, expected, backup, paths);
-      const allowed = new Set(options.overwrite);
-      const conflicts = paths.filter((p) => unsafe.has(p) || (modified.has(p) && !allowed.has(p)));
-      if (conflicts.length) return { status: "conflict", conflicts };
-      const journal: Journal = {
-        id: randomUUID(),
-        operation: options.operation ?? "",
-        backup: backup.id,
-        target: targetId,
-        selection: options.paths ? undefined : batch.map((c) => c.path),
-        total: changes.length,
-        paths,
-      };
-      await atomicJson(this.journalPath, journal);
-      await this.apply(journal, "finish", options.onApplied);
-      return { status: "done", journal };
+      return this.restorePrepared(target, expected, options);
     });
+  }
+  // A single journal spans all selected turns. Each path uses its own
+  // first preimage and last postimage. Manual edits between turns count
+  // as conflicts even when the final file still matches the last turn.
+  restoreRange(turns: SnapshotRange[], options: RestoreOptions = {}): Promise<RestoreResult> {
+    return this.exclusive(async () => {
+      const left = new Map<string, Item | undefined>();
+      const right = new Map<string, Item | undefined>();
+      const intervening = new Set<string>();
+      for (const turn of turns) {
+        const before = await this.get(turn.before),
+          after = await this.get(turn.after);
+        const done = new Set(turn.undonePaths);
+        const old = index(before),
+          current = index(after);
+        for (const change of compare(before, after).changes) {
+          if (done.has(change.path)) continue;
+          for (const p of pathsOf(change)) {
+            if (!left.has(p)) left.set(p, old.get(p));
+            if (right.has(p) && !same(right.get(p), old.get(p))) intervening.add(p);
+            right.set(p, current.get(p));
+          }
+        }
+      }
+      const make = (map: typeof left): Snapshot => ({
+        id: randomUUID(),
+        files: [...map.values()].filter((v): v is Item => !!v),
+        skipped: [],
+      });
+      return this.restorePrepared(
+        make(left),
+        make(right),
+        { ...options, paths: [...left.keys()] },
+        intervening,
+        true,
+      );
+    });
+  }
+  private async restorePrepared(
+    target: Snapshot,
+    expected: Snapshot,
+    options: RestoreOptions,
+    intervening = new Set<string>(),
+    synthetic = false,
+  ): Promise<RestoreResult> {
+    const changes = compare(target, expected).changes;
+    const selected = options.selection && new Set(options.selection);
+    const batch = changes.filter((c) => !selected || selected.has(c.path));
+    if (selected && selected.size !== batch.length) throw new Error("unknown_change");
+    const allPaths = new Set(batch.flatMap(pathsOf));
+    const paths = options.paths ?? [...allPaths];
+    // A redo can include paths which already matched the target when the
+    // first undo ran. They need no writes but still need conflict checks.
+    if (
+      paths.some((p) => !validPath(p) || blocked(target.skipped, p) || blocked(expected.skipped, p))
+    )
+      throw new Error("unsafe_path");
+    const backup = await this.capture({ phase: "backup", onProgress: options.progress });
+    const { modified, unsafe } = assess(target, expected, backup, paths);
+    const allowed = new Set(options.overwrite);
+    const conflicts = paths.filter(
+      (p) => unsafe.has(p) || ((modified.has(p) || intervening.has(p)) && !allowed.has(p)),
+    );
+    if (conflicts.length) return { status: "conflict", conflicts };
+    if (synthetic) {
+      await this.store.save(target, (async function* () {})());
+      await atomicJson(this.manifest(target.id), target);
+    }
+    const journal: Journal = {
+      id: randomUUID(),
+      operation: options.operation ?? "",
+      backup: backup.id,
+      target: target.id,
+      selection: options.paths ? undefined : batch.map((c) => c.path),
+      total: changes.length,
+      seedDirs: options.seedDirs,
+      paths,
+    };
+    await atomicJson(this.journalPath, journal);
+    await this.apply(journal, "finish", options.onApplied);
+    return { status: "done", journal };
   }
   recover(direction: "finish" | "rollback", onApplied?: RestoreOptions["onApplied"]) {
     return this.exclusive(async () => {
@@ -472,12 +636,19 @@ export class Snapshots {
       await syncDir(parent);
       this.options.afterFile?.(path);
     }
+    if (journal.seedDirs?.length) {
+      const removed = order.filter((p) => !desired.has(p));
+      await removeEmptySeedDirs(
+        this.root,
+        journal.seedDirs.filter((dir) => removed.some((p) => p.startsWith(`${dir}/`))),
+      );
+    }
     onApplied?.(journal, direction);
     await unlink(this.journalPath);
     await syncDir(this.directory);
   }
   private async parents(path: string, create: boolean) {
-    if (!validPath(path) || (await canonical(this.root)) !== this.root)
+    if (!validPath(path) || keyForRoot(await canonical(this.root)) !== keyForRoot(this.root))
       throw new Error("unsafe_path");
     for (const part of pathsToParents(path)) {
       const parent = join(this.root, part);

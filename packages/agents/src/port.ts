@@ -1,4 +1,5 @@
 import type {
+  AgentCommand,
   AgentStatus,
   Answer,
   Approval,
@@ -15,6 +16,7 @@ import type {
 } from "@olivercode/contracts";
 
 export type AgentEvent =
+  | { type: "commands"; commands: AgentCommand[] }
   | { type: "message"; role: "assistant" | "thought"; text: string; messageId?: string }
   | (ToolDetails & {
       type: "tool";
@@ -45,6 +47,7 @@ export interface Agent {
   setConfig(settings: Settings): Promise<void>;
   prompt(text: string, attachments?: Attachment[]): Promise<string>;
   steer(text: string, attachments?: Attachment[]): Promise<void>;
+  review(approval: Approval): Promise<string | undefined>;
   approve(requestId: string, optionId: string): void;
   answer(requestId: string, answer: Answer | null): void;
   quota(): Promise<Quota>;

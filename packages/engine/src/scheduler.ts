@@ -1,10 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { type Agent, AgentError, type AgentEvent, type AgentFactory } from "@olivercode/agents";
-import type { Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
-import { canonical, type Snapshots } from "@olivercode/snapshots";
-import { type Ledger, requireValue } from "./ledger.ts";
+import type { Approval, Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
+import { canonical, type Seed, type Snapshots } from "@olivercode/snapshots";
+import { historyPrompt } from "./context.ts";
+import { type Ledger, requireValue, summarize } from "./ledger.ts";
 import { overlaps, pathKey } from "./paths.ts";
+import { safeEdit } from "./permission.ts";
 import { active } from "./state.ts";
 
 interface Job {
@@ -16,6 +18,9 @@ interface Job {
   abort?: "stopped" | "interrupted";
   done?: Promise<void>;
   settling?: boolean;
+  steering?: boolean;
+  advance?: boolean;
+  modeVersion?: number;
 }
 interface Connection {
   agent: Agent;
@@ -27,8 +32,11 @@ interface Connection {
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
+  resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
   agents: ReadonlyMap<string, AgentFactory>;
   snapshots: (root: string) => Promise<Snapshots>;
+  deliver: (taskId: string, step?: boolean) => void;
+  quota: (agentId: string, quota: Task["quota"]) => void;
   limit: number;
   data: string;
   probeLimit: number;
@@ -47,7 +55,7 @@ export class Scheduler {
   private readonly waiting: (() => void)[] = [];
   private readonly idle = new Map<string, Connection>();
   private readonly disposing = new Set<Promise<void>>();
-  private discard(taskId: string) {
+  discard(taskId: string) {
     const entry = this.idle.get(taskId);
     if (!entry) return;
     this.idle.delete(taskId);
@@ -70,7 +78,7 @@ export class Scheduler {
       saved?.sessionId &&
       saved.sessionId === plan.sessionId &&
       !plan.cursor &&
-      saved.workDir === root &&
+      pathKey(saved.workDir) === pathKey(root) &&
       saved.agentId === task.agentId
     ) {
       this.idle.delete(task.taskId);
@@ -116,12 +124,17 @@ export class Scheduler {
   private blocked(root: string) {
     return this.db.all("projects").some((p) => p.recoveryPending && overlaps(p.projectDir, root));
   }
-  reserve(root: string, recovery = false) {
-    if (this.closing || this.occupied(root) || (!recovery && this.blocked(root)) || this.full)
+  reserve(root: string, recovery = false, other?: string) {
+    const roots = other ? [root, other] : [root];
+    if (
+      this.closing ||
+      roots.some((path) => this.occupied(path) || (!recovery && this.blocked(path))) ||
+      this.full
+    )
       throw new Error("project_busy");
-    this.locked.add(root);
+    for (const path of roots) this.locked.add(path);
     return () => {
-      this.locked.delete(root);
+      for (const path of roots) this.locked.delete(path);
       this.schedule();
     };
   }
@@ -129,10 +142,17 @@ export class Scheduler {
     return requireValue(this.runtime.agents.get(id), "unknown_agent");
   }
   async trusted(root: string) {
-    const real = await canonical(root);
+    const real = await this.checkFolder(root);
+    if (!real) throw new Error("folder_missing");
     if (pathKey(real) !== pathKey(root) || !this.ledger.project(real).trusted)
       throw new Error("untrusted_project");
     return real;
+  }
+  async checkFolder(root: string) {
+    const real = await canonical(root).catch(() => undefined);
+    const valid = real && pathKey(real) === pathKey(root) ? real : undefined;
+    this.ledger.folder(root, !valid);
+    return valid;
   }
   async inspect(command: ProjectAction, root?: string) {
     const factory = this.factory(command.agentId);
@@ -158,6 +178,7 @@ export class Scheduler {
         const status = await agent.status();
         const quota = await agent.quota();
         this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
+        return { status, quota };
       } finally {
         await agent.close();
       }
@@ -170,22 +191,33 @@ export class Scheduler {
   }
   schedule() {
     if (this.closing) return;
+    const ahead: Pick<Job, "taskId" | "workDir">[] = [...this.jobs.values()];
     for (const queued of this.db.all("turns")) {
       if (queued.turn.state !== "queued") continue;
       const task = this.ledger.task(queued.turn.taskId);
-      if (this.full) break;
+      const waitingFor = ahead.findLast(
+        (j) => overlaps(j.workDir, task.workDir) && j.taskId !== task.taskId,
+      )?.taskId;
+      if (task.waitingFor !== waitingFor) {
+        task.waitingFor = waitingFor;
+        this.db.transaction(() => this.ledger.saveTask(task));
+      }
+      ahead.push(task);
+      if (this.full || waitingFor) continue;
       if (task.state !== "queued" || this.occupied(task.workDir) || this.blocked(task.workDir))
         continue;
       const { taskId, turnId, workDir } = task;
       const row = this.ledger.turn(taskId, turnId);
       this.db.transaction(() => {
         row.turn.startedAt = Date.now();
+        task.startedAt = row.turn.startedAt;
         this.ledger.move(task, row, "running");
       });
       const job: Job = { taskId, turnId, workDir, controller: new AbortController() };
       this.jobs.set(taskId, job);
       job.done = this.run(job, task).finally(() => {
         this.jobs.delete(taskId);
+        if (!this.closing) this.runtime.deliver(taskId);
         this.schedule();
       });
     }
@@ -195,9 +227,88 @@ export class Scheduler {
     if (!job || job.abort || job.settling || !job.agent) throw new Error("task_not_running");
     return job.agent;
   }
-  async stop(taskId: string, state: "interrupted" | "stopped") {
+  reconsider(taskId: string) {
+    const job = this.jobs.get(taskId);
+    if (!job || job.abort || job.settling) return;
+    job.modeVersion = (job.modeVersion ?? 0) + 1;
+    for (const entry of this.db.all("entries", taskId)) {
+      if (
+        entry.turnId === job.turnId &&
+        entry.kind === "approval" &&
+        entry.approval.status === "pending"
+      )
+        this.review(job, entry.approval);
+    }
+  }
+  private review(job: Job, approval: Approval) {
+    const { modeVersion, agent, taskId, turnId } = job;
+    const task = this.ledger.task(taskId);
+    const permission = task.permission;
+    if (!agent || permission === "ask") return;
+    const decide = async () => {
+      if (permission === "auto") return agent.review(approval);
+      if (permission === "edit" && !(await safeEdit(task.workDir, approval))) return;
+      return approval.options.find((o) => o.kind === "allow_once")?.optionId;
+    };
+    void decide()
+      .then((optionId) => {
+        if (
+          !optionId ||
+          job.abort ||
+          job.settling ||
+          this.jobs.get(taskId) !== job ||
+          modeVersion !== job.modeVersion
+        )
+          return;
+        const matches = approval.options.filter((o) => o.optionId === optionId);
+        if (matches.length !== 1) return;
+        const option = matches[0];
+        if (
+          !option ||
+          !(
+            option.kind === "allow_once" ||
+            (permission === "auto" && option.kind === "reject_once")
+          )
+        )
+          return;
+        const current = this.ledger.task(taskId);
+        if (current.turnId !== turnId || current.permission !== permission) return;
+        const entry = this.db
+          .all("entries", taskId)
+          .find(
+            (e) =>
+              e.turnId === turnId &&
+              e.kind === "approval" &&
+              e.approval.requestId === approval.requestId,
+          );
+        if (entry?.kind !== "approval" || entry.approval.status !== "pending") return;
+        this.db.transaction(() => {
+          this.ledger.saveEntry({
+            ...entry,
+            approval: {
+              ...entry.approval,
+              automatic: true,
+              status: "answered",
+              selected: optionId,
+            },
+          });
+          this.ledger.refreshWaiting(current);
+        });
+        agent.approve(approval.requestId, optionId);
+      })
+      .catch(() => {
+        /* Leave an inconclusive decision for the user. */
+      });
+  }
+  steering(taskId: string) {
+    const job = this.jobs.get(taskId);
+    return job && !job.abort && !job.settling ? job.steering : undefined;
+  }
+  async stop(taskId: string, state: "interrupted" | "stopped", advance = false) {
     const job = this.jobs.get(taskId);
     if (!job || job.settling) throw new Error("task_not_running");
+    job.advance = advance;
+    if (job.abort) return job.done;
     job.abort = state;
     job.controller.abort();
     try {
@@ -228,6 +339,7 @@ export class Scheduler {
     this.db.transaction(() => {
       const current = this.ledger.task(task.taskId);
       current.sessionId = id;
+      this.db.remove("contexts", task.taskId);
       row.turn.sessionId = id;
       this.ledger.saveTask(current);
       this.ledger.saveTurn(row);
@@ -246,8 +358,23 @@ export class Scheduler {
       onProgress: this.ledger.progress(job.taskId, job.turnId),
       signal: side === "before" ? job.controller.signal : undefined,
     });
+    const start = this.ledger.turn(job.taskId, job.turnId).turn.before;
+    const delta = side !== "before" && start ? await store.changes(start, snapshot.id) : undefined;
     this.db.transaction(() => {
       const row = this.ledger.turn(job.taskId, job.turnId);
+      const task = this.ledger.task(job.taskId);
+      if (delta) {
+        row.changes = delta.changes.map(({ path, additions, deletions }) => ({
+          path,
+          additions,
+          deletions,
+        }));
+        row.summary = summarize(row);
+      }
+      if (delta && task.turnId === job.turnId) {
+        task.summary = row.summary;
+        this.ledger.saveTask(task);
+      }
       if (side === "recovery") row.turn.mayIncludeUserChanges = true;
       row.turn[side === "before" ? "before" : "after"] = snapshot.id;
       const skips = [...row.turn.skipped, ...snapshot.skipped];
@@ -272,9 +399,48 @@ export class Scheduler {
       if (job.abort) return;
       await this.trusted(root);
       if (job.abort) return;
+      const seedId = this.ledger.turn(job.taskId, job.turnId).plan.seedId;
+      if (seedId) {
+        try {
+          const seed = await requireValue(this.runtime.resolveSeed)(seedId, job.controller.signal);
+          if (job.abort) return;
+          await store.seed(seed, job.controller.signal, (dirs) => {
+            this.db.transaction(() => {
+              const row = this.ledger.turn(job.taskId, job.turnId);
+              row.seedDirs = dirs;
+              this.ledger.saveTurn(row);
+            });
+          });
+        } catch (error) {
+          reason =
+            error instanceof Error && error.message === "seed_exists"
+              ? "seed_exists"
+              : "seed_unavailable";
+          return;
+        }
+        if (job.abort) return;
+        await this.trusted(root);
+        if (job.abort) return;
+      }
+      const completed = new Set<string>();
+      let planDone = 0;
       const emit = (event: AgentEvent) => {
-        if (!job.abort && !job.settling && this.jobs.get(job.taskId) === job)
-          this.ledger.agentEvent(job.taskId, job.turnId, event);
+        if (job.abort || job.settling || this.jobs.get(job.taskId) !== job) return;
+        this.ledger.agentEvent(job.taskId, job.turnId, event);
+        if (event.type === "approval") this.review(job, event.approval);
+        if (event.type === "quota") this.runtime.quota(task.agentId, event.quota);
+        if (
+          event.type === "tool" &&
+          event.status === "completed" &&
+          !completed.has(event.toolCallId)
+        ) {
+          completed.add(event.toolCallId);
+          this.runtime.deliver(job.taskId, true);
+        } else if (event.type === "plan") {
+          const n = event.steps.filter((s) => s.status === "completed").length;
+          if (n > planDone) this.runtime.deliver(job.taskId, true);
+          planDone = n;
+        }
       };
       connection = await this.connect(job, task, root, emit);
       if (!connection) return;
@@ -291,13 +457,28 @@ export class Scheduler {
       const quota = await agent.quota();
       if (job.abort) return;
       this.db.transaction(() => {
-        this.ledger.saveAgent({ status, quota });
         const current = this.ledger.task(job.taskId);
+        status.capabilities.compact = current.commands.some((c) => c.name === "compact");
+        this.ledger.saveAgent({ status, quota });
         current.quota = quota;
         current.configOptions = status.configOptions;
         this.ledger.saveTask(current);
       });
-      reason = await agent.prompt(plan.text, plan.attachments);
+      if (this.ledger.task(task.taskId).permission === "auto" && !status.capabilities.autoReview)
+        throw new AgentError("unsupported");
+      if (plan.compact && !this.ledger.task(task.taskId).commands.some((c) => c.name === "compact"))
+        throw new AgentError("unsupported");
+      // A "now" message may have arrived during initialization. If no
+      // steering is possible, stop before issuing a superseded prompt.
+      if (!status.capabilities.steer) {
+        job.steering = false;
+        this.runtime.deliver(job.taskId);
+        if (job.abort) return;
+      }
+      const prompt = agent.prompt(plan.text, plan.attachments);
+      job.steering = status.capabilities.steer;
+      this.runtime.deliver(job.taskId);
+      reason = await prompt;
       state = reason === "end_turn" ? "completed" : reason === "cancelled" ? "stopped" : "failed";
     } catch (e) {
       reason = reasonOf(e);
@@ -329,6 +510,7 @@ export class Scheduler {
           await this.capture(job, store, "after");
         } catch {
           await this.discard(job.taskId);
+          job.advance = false;
           if (state !== "quota_exhausted" && state !== "login_required") {
             state = "failed";
             reason = "snapshot_failed";
@@ -343,6 +525,7 @@ export class Scheduler {
             cleanupFailed ? state : (job.abort ?? state),
             cleanupFailed ? reason : (job.abort ?? reason),
             job.abort ? undefined : resetsAt,
+            job.advance,
           );
         }
       });
@@ -358,6 +541,13 @@ export function continuation(
   text: string,
 ): { text: string; sessionId?: string; cursor?: Cursor } {
   const turns = ledger.db.all("turns", task.taskId);
+  const context = ledger.db.get("contexts", task.taskId);
+  if (context === "clear") return { text };
+  if (
+    context === "history" ||
+    (task.sessionId && ledger.db.get("agents", task.agentId)?.status.capabilities.resume === false)
+  )
+    return { text: historyPrompt(ledger, task, text) };
   const last = turns.at(-1);
   const partial = turns.some((r) => !r.turn.undone && r.turn.undonePaths.length > 0);
   if (task.sessionId || (!partial && !turns.some((row) => row.turn.undone || row.plan.rebuilt))) {
@@ -365,7 +555,9 @@ export function continuation(
   }
   const retained = turns.filter((row) => !row.turn.undone && !row.turn.undonePaths.length);
   const previous = retained.at(-1)?.turn;
-  const entries = ledger.db.all("entries", task.taskId);
+  const all = ledger.db.all("entries", task.taskId);
+  const floor = all.findLastIndex((e) => e.kind === "divider" && e.divider === "context_cleared");
+  const entries = all.slice(floor + 1);
   const end = entries.findLast(
     (e): e is Extract<Entry, { kind: "cursor" }> =>
       e.kind === "cursor" &&
@@ -374,6 +566,7 @@ export function continuation(
       e.cursor.anchor?.position === "after",
   );
   if (
+    !entries.some((e) => e.kind === "divider" && e.divider === "agent_changed") &&
     !partial &&
     last?.turn.undone &&
     end &&

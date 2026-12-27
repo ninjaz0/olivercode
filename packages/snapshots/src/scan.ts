@@ -36,7 +36,7 @@ export interface CaptureOptions {
 }
 export type Payload = { oid: string; path: string; mode: string; data: Buffer };
 type Rule = { prefix: string; matcher: Ignore };
-const defaults = new Set([
+export const defaults = new Set([
   "node_modules",
   ".pnpm-store",
   ".cache",

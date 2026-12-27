@@ -18,6 +18,7 @@ import {
   type ResumeSessionResponse,
   type SessionConfigOption,
   type SessionUpdate,
+  type ToolCallUpdate,
 } from "@agentclientprotocol/sdk/unstable";
 import {
   AgentStatus,
@@ -81,11 +82,13 @@ class AcpAgent implements Agent {
   private initialized?: Promise<void>;
   private closing?: Promise<void>;
   private sessionId?: string;
+  private earlyCommands?: { sessionId: string; update: SessionUpdate };
   private running?: Promise<string>;
   private stopping = false;
   private load = false;
   private modelKey?: string;
   private preflight = false;
+  private readonly nonEditTools = new Set<string>();
   private tools = new Map<string, ReturnType<typeof mergeTool>>();
   private cursors = new Map<string, Cursor>();
 
@@ -121,7 +124,13 @@ class AcpAgent implements Agent {
     );
     const app = new ClientApp({ name: "OliverCode" })
       .onNotification("session/update", ({ params }) => {
-        if (params.sessionId === this.sessionId && this.running && !this.stopping)
+        if (!this.sessionId && params.update.sessionUpdate === "available_commands_update")
+          this.earlyCommands = params;
+        if (
+          params.sessionId === this.sessionId &&
+          (this.running || params.update.sessionUpdate === "available_commands_update") &&
+          !this.stopping
+        )
           this.update(params.update);
       })
       .onNotification("quota/status_update", ({ params }) => {
@@ -133,9 +142,7 @@ class AcpAgent implements Agent {
       .onRequest("session/request_permission", ({ params, signal }) => {
         if (!this.accepts(params.sessionId)) return { outcome: { outcome: "cancelled" as const } };
         const requestId = randomUUID();
-        const tool = mergeTool(params.toolCall, this.tools.get(params.toolCall.toolCallId));
-        this.tools.set(tool.toolCallId, tool);
-        this.emit(tool);
+        const tool = this.observeTool(params.toolCall);
         const approval = Approval.parse({
           ...tool,
           requestId,
@@ -212,8 +219,29 @@ class AcpAgent implements Agent {
     p.answer(answer);
     this.pending.delete(requestId);
   }
+  private observeTool(update: ToolCallUpdate) {
+    const id = update.toolCallId;
+    const tool = mergeTool(update, this.tools.get(id));
+    // A later edit patch must not erase the fact that the same tool also
+    // requested execution. Keep the original operation subject to review.
+    if (tool.command !== undefined || (tool.toolKind && tool.toolKind !== "edit"))
+      this.nonEditTools.add(id);
+    if (tool.toolKind === "edit" && this.nonEditTools.has(id)) tool.detailsMissing = true;
+    this.tools.set(id, tool);
+    this.emit(tool);
+    return tool;
+  }
   private update(u: SessionUpdate) {
     switch (u.sessionUpdate) {
+      case "available_commands_update":
+        this.info.capabilities.compact = u.availableCommands.some((c) => c.name === "compact");
+        this.emit({
+          type: "commands",
+          commands: u.availableCommands
+            .filter((c) => c.name.trim())
+            .map(({ name, description }) => ({ name, description })),
+        });
+        break;
       case "agent_message_chunk":
       case "agent_thought_chunk":
         if (u.content.type === "text")
@@ -226,9 +254,7 @@ class AcpAgent implements Agent {
         break;
       case "tool_call":
       case "tool_call_update": {
-        const tool = mergeTool(u, this.tools.get(u.toolCallId));
-        this.tools.set(u.toolCallId, tool);
-        this.emit(tool);
+        this.observeTool(u);
         for (const content of u.content ?? [])
           if (content.type === "diff") this.emit({ type: "file", path: content.path });
         break;
@@ -340,6 +366,9 @@ class AcpAgent implements Agent {
     if (this.config.adapterVersion && this.info.version !== this.config.adapterVersion)
       throw new AgentError("version_mismatch");
     this.load = caps.loadSession === true;
+    const extensions = z
+      .object({ autoReview: z.boolean().optional() })
+      .safeParse(result._meta?.olivercode).data;
     this.info.capabilities = {
       image: caps.promptCapabilities?.image === true,
       // ACP v1 requires resource links even without embedded context.
@@ -351,7 +380,7 @@ class AcpAgent implements Agent {
       quota: supported(caps.quota),
       logout: supported(caps.auth?.logout),
       authStatus: supported(caps.auth?.status),
-      autoReview: false,
+      autoReview: extensions?.autoReview === true,
       compact: false,
     };
     this.info.loginMethods = (result.authMethods ?? [])
@@ -393,6 +422,8 @@ class AcpAgent implements Agent {
   private attach(sessionId: string, options?: SessionConfigOption[] | null) {
     this.sessionId = z.string().min(1).parse(sessionId);
     this.cursors.clear();
+    if (this.earlyCommands?.sessionId === this.sessionId) this.update(this.earlyCommands.update);
+    this.earlyCommands = undefined;
     this.models(options);
     return this.sessionId;
   }
@@ -466,6 +497,19 @@ class AcpAgent implements Agent {
         throw new AgentError("unsupported_config");
     }
   }
+  async review(approval: Approval) {
+    requireFeature(
+      this.info.capabilities.autoReview && this.running && !this.stopping && approval.toolCallId,
+    );
+    const result = await this.call(
+      this.rpc.request("_olivercode/review_permission", {
+        sessionId: this.sessionId,
+        toolCallId: approval.toolCallId,
+        options: approval.options,
+      }),
+    );
+    return z.object({ optionId: z.string().optional() }).parse(result).optionId;
+  }
   async steer(text: string, attachments?: Attachment[]) {
     requireFeature(this.info.capabilities.steer && this.running && !this.stopping);
     const result = await this.call(
@@ -480,6 +524,7 @@ class AcpAgent implements Agent {
   async prompt(text: string, attachments?: Attachment[]) {
     if (!this.sessionId || this.running || this.stopping) throw new Error("not_ready");
     this.tools.clear();
+    this.nonEditTools.clear();
     const run = this.call(
       this.rpc.request<PromptResponse, PromptRequest>("session/prompt", {
         sessionId: this.sessionId,

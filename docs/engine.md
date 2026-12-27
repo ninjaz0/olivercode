@@ -9,10 +9,11 @@ pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
 pnpm test
+pnpm --filter @olivercode/ui build
 pnpm dev:cli
 ```
 
-测试和演示都在系统临时目录内创建独立项目、数据库、脚本和快照，结束后清理。演示只注册假转接器，自动回答脚本里预设的同意请求和问题。引擎本身不代用户选择。演示程序用系统路径找到 Git，也可以直接用 `node apps/dev-cli/src/index.ts <Git绝对路径>` 指定。
+测试和演示都在系统临时目录内创建独立项目、数据库、脚本和快照，结束后清理。演示只注册假转接器，自动回答脚本里预设的同意请求和问题。默认权限为 `ask`，需要用户逐次决定。演示程序用系统路径找到 Git，也可以直接用 `node apps/dev-cli/src/index.ts <Git绝对路径>` 指定。
 
 ## 界面从哪里开始
 
@@ -29,13 +30,33 @@ pnpm dev:cli
 - `create`、`send` 和 `steer` 可带 `attachments`。图片提供 `type: "image"`、`mimeType`、Base64 的 `data`，缺少图片能力时返回 `unsupported_image`。文件传 `type: "file"` 和 `path`，相对路径以工作目录为准。按 [ACP v1 初始化约定](https://agentclientprotocol.com/protocol/v1/initialization)发送 `resource_link`，不读取文件或嵌入文件内容。
 - 只对 `pending` 的条目发 `approve` 或 `answer`。同意前展示 `toolKind`、`command`、`paths`、`diffs` 和 `rawInput`。原始输入只保留前 16,384 个 UTF-16 码元，`rawInputTruncated` 表示截断。若 `detailsMissing` 为真，请明确提示缺少操作细节。缺少有效原始输入时，执行操作需要命令，编辑需要 diff，删除或移动需要路径。仅提供位置无法说明要执行的命令或改动内容。同意请求原样展示 `options`，回传选中的 `optionId`。表单按 `question.schema` 呈现，`answer:null` 表示拒答。停止时取消尚未答复的请求。
 - 对话中的 `plan`、`usage` 以及轮次上的 `steps`、`usage` 提供进度、上下文用量和费用。新工具和轮次有 `startedAt`，结束或取消会写 `endedAt`。排队中的轮次暂用入队时间，实际调度时更新。
-- 未知额度显示「未知」。已知额度是多个池和计量窗口的完整快照，可选值缺失时不推算百分比。任务的 `resetsAt` 是带时区的时间字符串，其他时间均为 Unix 毫秒。达到限额没有自动重试或账号切换。
+- 未知额度显示「未知」。已知额度是多个池和计量窗口的完整快照，可选值缺失时不推算百分比。任务的 `resetsAt` 是带时区的时间字符串，其他时间均为 Unix 毫秒。默认等待用户继续，始终不会自动切换账号。
+
+## 列表、排队与权限
+
+- `tasks` 返回列表所需的短信息。`waitingFor` 只在前面有同目录或嵌套目录的任务时出现。`progress.current` 从 1 开始，`pending` 是第一个待答复的问题或同意标题。`startedAt`、`endedAt` 和 `summary` 对应当前轮。撤回后统计仍保留的文件和行数。`conversation.queue` 是按入队顺序保存的完整队列，收到 `queue` 事件时整体替换。
+- `enqueue` 的 `queueId` 在该任务队列内唯一。`next_step` 等一次工具完成或计划完成步数增加后插话。不能插话或没遇到下一步时，在本轮正常结束后另发一轮。`now` 和 `send_queued` 优先插话，无法插话时先停旧轮，等快照完成再另发。任务空闲时可直接开始新一轮。`edit_queued` 省略附件会保留原附件，传空数组清除。`remove_queued` 移除一项。正在发送的一项拒绝编辑或删除。
+- 用户停止、运行失败、额度耗尽、重启和切换会话都会暂停剩余消息。编辑暂停项不会重新发送，需明确调用 `send_queued`。插话前先持久化暂停标志，收到成功答复才出队。若中途断开，先由用户核对是否送达，避免重复执行。
+- `create.permission` 和 `set_permission` 控制该任务的同意请求。`ask` 逐次询问。`edit` 只允许明确的纯文本编辑，逐一检查位置、diff、原始输入里的文件名及已存在的祖先目录。遇到命令、未知字段、截断、缺少详情、硬链接或任何符号链接时交给用户确认。`all` 对各种工具选用转接器提供的 `allow_once`。没有单次允许选项时仍询问，避免给后续会话留下永久授权。自动选择保留原选项并写 `automatic: true`。调档会重新检查未决请求，已答复或已停止的请求不再处理。
+- `auto` 需要先 `inspect` 或从已启动的会话确认 `capabilities.autoReview`。实现使用 [ACP v1 扩展机制](https://agentclientprotocol.com/protocol/v1/extensibility)。转接器在初始化结果的 `_meta.olivercode.autoReview` 显式声明 `true` 后，引擎才会调用 `_olivercode/review_permission`，携带会话、工具编号及选项。这里只采纳原选项中的单次同意或单次拒绝。审查未返回决定、超时或结果无效时仍询问用户。这是 OliverCode 的可选扩展，仅用假转接器验证过。
+- `switch_agent` 先停当前轮，在原任务记录 `agent_changed`，重置权限为 `ask`。下一句话使用新会话。历史记录明确标注来源，保留最早要求、最近五轮文字、改动文件和上次进度，合计约 12,000 个 UTF-16 码元以内。省略思考、附件内容和已撤回轮次的过时说明。`clear_context` 保留可见对话，在新会话中排除分隔线之前的记录。
+- 转接器用 [ACP 的可用命令通知](https://agentclientprotocol.com/protocol/v1/slash-commands)更新 `task.commands`。同一会话明确公布 `compact` 后，`compact` 命令才可以发送 `/compact`。这会正常排队、询问权限、拍摄快照，完成后写 `context_compacted`。通过 `receipt` 事件跟踪最终状态。
+
+## 项目、提醒与搜索
+
+- `projects`、`groups` 返回全部项目和分组。`save_project` 保存置顶状态和常用操作，命令文本仅作记录。`untrust` 会关闭空闲连接，活动、排队或恢复中的项目需先处理完毕。`save_group` 新建或改名，`set_group` 的 `groupId: null` 解除归属，`delete_group` 同步清除任务上的引用。
+- `set_box` 可设为 `active`、`snoozed`、`settled`、`archived`。存档前要先停止任务，存档后拒绝新消息。`snoozed` 可指定 `wakeAt` 或 `wakeOnQuota`，到点或收到可用额度后回到活动列表并标为未读。启动时补处理已错过的时间。提醒本身不会发出消息。
+- `set_auto_resume` 控制单个任务。接入方可将全局设置作为 `EngineOptions.autoResumeQuota` 传入，类型为布尔值或同步取值函数，默认关闭。额度耗尽并到达 `resetsAt` 时，先在 SQLite 认领一次检查，再在独立空目录查询额度。只有各池和各窗口都有可用证据且没有相反证据，才会在原任务继续一次。检查失败、未知额度、项目失信、仍无余额或自动继续又耗尽时等待用户操作。检查期间的 `stop` 会阻止本轮自动继续。用户主动恢复后，旧检查的迟到结果不会触发第二轮。
+- `search` 对标题、对话文字、工具和请求标题做子串匹配。共用消息编号的同轮文字片段可以跨片段检索。返回按时间倒序的摘要，默认 50 条，最多 200 条。`storage` 统计 SQLite 主文件、WAL、共享内存文件和私有快照目录的文件字节数，并返回最早快照清单的修改时间。
+- `folderMissing` 和 `project.missing` 在启动和运行前更新。请先让用户信任新位置，再发 `relocate`。`scope` 可选 `task` 或 `folder`。引擎从私有库导入相应任务引用的快照和撤回备份，成功后才切换路径、恢复默认权限并标记下轮重建会话。用户的实际文件由用户自行搬迁，原路径可以已离线。目标内容不一致时撤回仍要处理冲突。迁移失败回执为 `relocation_failed`，原任务路径保持不变。
 
 ## 引擎和接入层
 
 [openEngine](../packages/engine/src/index.ts) 接收独立的 `dataDir`、绝对 `gitPath`、按 ID 登记的 `agents`，可选 `concurrency`、`probeConcurrency`、`maxFileBytes`、`idleTimeoutMs`、`eventLimit` 和 `snapshotRetentionDays`。同一个数据目录应由一个引擎实例管理。默认最多同时运行三个互不重叠的项目。保留单独的 `workDir`，当前等于 `projectDir`。关闭窗口只取消订阅，完全退出时等待 `close()`。默认 `idleTimeoutMs=0`，每轮结束时关闭转接器。正值允许完成的同一任务在指定毫秒内复用连接。停止、失败、退出、文件撤回或切换工作任务时舍弃相应连接。
 
-[SQLite 存储](../packages/engine/src/store.ts) 通过 `Store` 接口与任务逻辑隔开。升级使用 `PRAGMA user_version` 和顺序迁移。任务、轮次、执行计划、命令回执和事件在同一事务写入。进入运行状态的事务提交后，才拍快照并创建子进程。重启将未结束和仍在排队的任务标记为被中断，关闭遗留的工具和请求，不重放操作。默认只保留最近 10,000 条事件。删除任务会裁掉覆盖该任务的事件前缀，避免留存已删除的对话。启动和 `cleanup` 命令会清理早于保留期的无引用快照，默认 30 天。仍被轮次、撤回备份或待恢复日志使用的快照受保护。删除任务会在同一事务内记录待释放的快照编号和成功回执。项目目录已删除、改名或离线时，启动或下次 `cleanup` 会直接从独立 Git 库清理已释放的快照，无需接回原盘或等满保留期。清理失败时保留编号供重试。
+对现有目录，先用原生 `realpath` 解析链接和 Windows 短文件名，再统一盘符、分隔符和大小写。信任、排队和快照按同一规则识别目录。已登记的路径保留原来的值，防止原处被换成链接后把信任转给新目标。同步检查使用 [realpathSync.native](https://github.com/nodejs/node/blob/v24.24.0/lib/fs.js#L2765-L2771)，对应[异步实现](https://github.com/nodejs/node/blob/v24.24.0/lib/internal/fs/promises.js#L1790-L1797)。
+
+[SQLite 存储](../packages/engine/src/store.ts) 通过 `Store` 接口与任务逻辑隔开。升级使用 `PRAGMA user_version` 和顺序迁移。任务、轮次、执行计划、命令回执和事件在同一事务写入。进入运行状态的事务提交后，才拍快照并创建子进程。重启将未结束和仍在排队的任务标记为被中断，关闭遗留的工具和请求，不重放操作。数据库版本为 5，升级时补齐旧记录的默认字段和起止时间，重建不含附件的检索表。默认只保留最近 10,000 条事件。删除任务会裁掉覆盖该任务的事件前缀，避免留存已删除的对话。启动和 `cleanup` 命令会清理早于保留期的无引用快照，默认 30 天。仍被轮次、撤回备份或待恢复日志使用的快照受保护。删除任务会在同一事务内记录待释放的快照编号和成功回执。项目目录已删除、改名或离线时，启动或下次 `cleanup` 会直接从独立 Git 库清理已释放的快照，无需接回原盘或等满保留期。清理失败时保留编号供重试。
 
 [统一接口](../packages/agents/src/port.ts)只描述能力和事件。[ACP 实现](../packages/agents/src/acp.ts)使用官方 SDK 的 `/unstable` 导出访问 v1 草案，握手明确要求协议 1。对照[初始化](https://agentclientprotocol.com/protocol/v1/initialization)、[额度草案](https://agentclientprotocol.com/rfds/quotas-and-limits)、[会话游标](https://agentclientprotocol.com/rfds/session-cursors)和[插话示例](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/examples/steering.ts)。没有声明支持的扩展不会调用。停止先答复取消并通知转接器，默认等待 1.5 秒，之后按进程组或 Windows 的指定 PID 进程树清理。
 
@@ -53,6 +74,25 @@ pnpm dev:cli
 4. 逐文件用同目录临时文件替换，写入前持久化恢复记录。若中途退出，`project.recoveryPending` 会阻止相关任务。通过 `recover` 的 `finish` 或 `rollback` 完成或回退。遇到恢复期间新增的未知文件内容时停止，保留记录。多文件操作在恢复前可能暂时显示部分结果。
 5. 撤回后下一次发消息，优先使用保留轮次末尾可分叉的游标。没有合适游标时新开会话，带上保留的文字。部分撤回会排除该轮可能过时的对话内容，开新会话并提示先检查磁盘文件。
 6. 引擎异常退出后，若已拍轮前快照但缺轮末快照，重启时补拍并标记 `mayIncludeUserChanges`。`undo_preview.requiresConfirmation` 会提示调用方。用户确认可能包含自己的改动后，显式传 `confirmMixedChanges: true` 才能撤回。离线目录等再次可用后重开再补拍。转接器单独崩溃时，引擎仍会拍轮末快照。
+
+7. `task_changes` 和 `task_diff` 对比第一轮保留改动前和最后一轮保留改动后的快照，排除已撤回的选择。`rewind` 传目标用户消息的 `entryId`，要求任务已停止或结束。`files: false` 仅移除该条及其后的对话和轮次。`files: true` 会先核对所有涉及的文件，混合改动需 `confirmMixedChanges`，跨轮的手动编辑和最终文件冲突需传 `overwrite`。有未确认的冲突时文件与对话都不变。多轮共用一个恢复日志，写完后才移除对话。收到 `entries_removed` 时重新查询 `conversation` 同步轮次，下一句话会从保留的历史新开会话。
+
+## 接入带文件的工具
+
+`EngineOptions.resolveSeed` 接收 `seedId` 和 `AbortSignal`，返回 `Promise<Seed>`。工具服务提供工具名和每个文件的相对路径、原始字节。函数应响应取消信号。示例使用内存里的文件。
+
+```ts
+const resolveSeed: EngineOptions["resolveSeed"] = async (id, signal) => {
+  signal.throwIfAborted();
+  if (id !== "sample") throw new Error("unknown_seed");
+  return {
+    name: "整理表格",
+    files: [{ path: "模板/说明.txt", data: new TextEncoder().encode("说明") }],
+  };
+};
+```
+
+首轮拍完第一张快照后才读取文件，在项目内的临时目录写完再整体改名。重名、大小写冲突、越界、超过单文件上限、受忽略规则影响或包含 `.gitignore` 时停止，转接器不会启动。`seed_exists` 表示目标已存在，其他读取或检查失败为 `seed_unavailable`。撤回时按普通文件检查冲突，只清理这个工具新建且已空的目录。
 
 ## 快照实测
 

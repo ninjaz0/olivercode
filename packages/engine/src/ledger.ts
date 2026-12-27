@@ -4,6 +4,7 @@ import {
   type Command,
   Entry,
   Project,
+  type QueuedMessage,
   type Receipt,
   type SnapshotProgress,
   Task,
@@ -77,6 +78,16 @@ function cancelEntry(entry: Entry, id?: string): Entry | undefined {
     return { ...entry, question: { ...entry.question, status: "cancelled" } };
 }
 
+export function summarize(row: TurnRecord) {
+  if (!row.changes) return row.summary;
+  const done = new Set(row.turn.undonePaths);
+  const kept = row.turn.undone ? [] : row.changes.filter((c) => !done.has(c.path));
+  return {
+    files: kept.length,
+    additions: kept.reduce((n, c) => n + (c.additions ?? 0), 0),
+    deletions: kept.reduce((n, c) => n + (c.deletions ?? 0), 0),
+  };
+}
 export class Ledger {
   readonly db: Store;
   constructor(db: Store) {
@@ -99,6 +110,16 @@ export class Ledger {
         recoveryPending: false,
       },
     );
+  }
+  folder(root: string, missing: boolean) {
+    const project = this.project(root);
+    if (project.missing === missing) return;
+    this.db.transaction(() => {
+      this.saveProject({ ...project, missing });
+      for (const task of this.db.all("tasks"))
+        if (pathKey(task.projectDir) === pathKey(root))
+          this.saveTask({ ...task, folderMissing: missing });
+    });
   }
   saveProject(project: Project) {
     this.db.put("projects", pathKey(project.projectDir), project);
@@ -149,10 +170,33 @@ export class Ledger {
     const first = outstanding(this.db.all("entries", task.taskId))[0];
     const state =
       first?.kind === "approval" ? "awaiting_approval" : first ? "awaiting_answer" : "running";
+    task.pending =
+      first?.kind === "approval"
+        ? first.approval.title
+        : first?.kind === "question"
+          ? first.question.message
+          : undefined;
     if (first) task.unread = true;
     if (task.state !== state) this.move(task, this.turn(task.taskId, task.turnId), state);
+    else this.saveTask(task);
   }
-  finish(task: Task, to: TaskState, reason: string, resetsAt?: string) {
+  queue(taskId: string) {
+    return this.db.get("queues", taskId) ?? [];
+  }
+  saveQueue(taskId: string, messages: QueuedMessage[]) {
+    this.db.put("queues", taskId, messages, taskId);
+    this.db.publish({ type: "queue", taskId, messages });
+  }
+  pause(taskId: string) {
+    const list = this.queue(taskId);
+    if (list.some((m) => !m.paused))
+      this.saveQueue(
+        taskId,
+        list.map((m) => ({ ...m, paused: true })),
+      );
+  }
+  finish(task: Task, to: TaskState, reason: string, resetsAt?: string, advance = false) {
+    if (to !== "completed" && !(advance && to === "stopped")) this.pause(task.taskId);
     const row = this.turn(task.taskId, task.turnId);
     for (const e of this.db.all("entries", task.taskId)) {
       const cancelled = cancelEntry(e);
@@ -161,7 +205,12 @@ export class Ledger {
     task.unread = true;
     task.reason = reason;
     task.resetsAt = resetsAt;
-    Object.assign(row.turn, { endedAt: Date.now(), reason, resetsAt });
+    task.endedAt = Date.now();
+    task.pending = undefined;
+    task.waitingFor = undefined;
+    Object.assign(row.turn, { endedAt: task.endedAt, reason, resetsAt });
+    if (row.plan.compact && to === "completed")
+      this.saveEntry({ ...entryBase(task), kind: "divider", divider: "context_compacted" });
     this.move(task, row, to);
     const intent = requireValue(this.db.get("commands", row.plan.commandId));
     this.receipt(
@@ -172,6 +221,7 @@ export class Ledger {
   }
   interrupt() {
     this.db.transaction(() => {
+      for (const task of this.db.all("tasks")) this.pause(task.taskId);
       for (const task of this.db.all("tasks"))
         if (active(task.state) || task.state === "queued")
           this.finish(task, "interrupted", "interrupted");
@@ -236,6 +286,16 @@ export class Ledger {
           });
           break;
         }
+        case "commands": {
+          task.commands = event.commands;
+          this.saveTask(task);
+          const agent = this.db.get("agents", task.agentId);
+          if (agent) {
+            agent.status.capabilities.compact = task.commands.some((c) => c.name === "compact");
+            this.saveAgent(agent);
+          }
+          break;
+        }
         case "config": {
           task.configOptions = event.configOptions;
           this.saveTask(task);
@@ -259,7 +319,16 @@ export class Ledger {
                   : e.kind === "plan" && event.planId === e.planId),
             );
           if (event.type === "plan") {
-            row.turn.steps = event.steps;
+            row.turn.steps = event.removed ? [] : event.steps;
+            const steps = row.turn.steps;
+            const next =
+              steps.find((s) => s.status === "in_progress") ??
+              steps.find((s) => s.status === "pending") ??
+              steps.at(-1);
+            task.progress = next
+              ? { current: steps.indexOf(next) + 1, total: steps.length, label: next.content }
+              : undefined;
+            this.saveTask(task);
             this.saveEntry({ ...(old ?? base), kind: "plan", ...event });
           } else {
             row.turn.usage = event.usage;

@@ -73,6 +73,8 @@ export const AppSettings = z.object({
     .object({
       columns: z.union([z.literal(2), z.literal(3)]).default(2),
       taskIds: z.array(id).default([]),
+      // False until the user first moves something, so an empty board stays empty after that.
+      arranged: z.boolean().default(false),
     })
     .prefault({}),
   welcomed: z.boolean().default(false),

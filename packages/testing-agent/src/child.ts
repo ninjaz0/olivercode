@@ -9,6 +9,8 @@ import {
   ndJsonStream,
   type PromptResponse,
   RequestError,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
   type SessionConfigOption,
   type SessionUpdate,
 } from "@agentclientprotocol/sdk/unstable";
@@ -26,7 +28,7 @@ log(`start ${process.pid}`);
 const quota = {
   pools: script.noQuotaData
     ? []
-    : [{ poolId: "test", meters: [{ meterId: "daily", usedPercent: 32 }] }],
+    : [{ poolId: "test", meters: [{ meterId: "daily", usedPercent: script.usedPercent ?? 32 }] }],
 };
 const configOptions: SessionConfigOption[] = [
   {
@@ -74,6 +76,7 @@ const configOptions: SessionConfigOption[] = [
   },
 ];
 let stopped = false;
+let reviewGate = Promise.withResolvers<void>();
 let login = "authenticated";
 let wake = () => {};
 const forever = () => new Promise<never>(() => {});
@@ -93,9 +96,27 @@ const app = new AgentApp()
             sessionCapabilities: { fork: {}, options: {} },
             auth: { logout: {}, status: {} },
           },
-      _meta: script.basic ? {} : { steering: { supported: true } },
+      _meta: script.basic
+        ? {}
+        : {
+            steering: { supported: !script.noSteer },
+            olivercode: { autoReview: !!script.review },
+          },
     };
   })
+  .onRequest(
+    "_olivercode/review_permission",
+    z.object({ sessionId: z.string(), toolCallId: z.string() }),
+    async () => {
+      log("review");
+      if (script.reviewAfter) await reviewGate.promise;
+      log("review returned");
+      return {
+        optionId:
+          script.review === "allow" ? "allow:1" : script.review === "reject" ? "deny" : undefined,
+      };
+    },
+  )
   .onRequest("auth/status", () => ({ state: login }))
   .onRequest("logout", () => {
     login = "unauthenticated";
@@ -112,7 +133,7 @@ const app = new AgentApp()
     return quota;
   })
   .onRequest("session/options", () => ({ configOptions }))
-  .onRequest("session/new", ({ params }) => {
+  .onRequest("session/new", async ({ params, client }) => {
     for (const { configId, value } of params.configOptions ?? []) {
       const item = configOptions.find((o) => o.id === configId);
       if (!item || typeof item.currentValue !== typeof value)
@@ -122,6 +143,14 @@ const app = new AgentApp()
     }
     const sessionId = randomUUID();
     log(`new ${sessionId}`);
+    if (script.compact)
+      await client.notify("session/update", {
+        sessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "compact", description: "压缩上下文" }],
+        },
+      });
     return { sessionId, configOptions };
   })
   .onRequest("session/set_config_option", ({ params }) => {
@@ -159,6 +188,7 @@ const app = new AgentApp()
     }),
     ({ params }) => {
       log(`steer ${params.prompt[0]?.text}`);
+      if (script.reviewAfter === "steer") reviewGate.resolve();
       if (params.prompt.length > 1) log(`steer-files ${JSON.stringify(params.prompt)}`);
       return { outcome: "injected" };
     },
@@ -176,6 +206,8 @@ const app = new AgentApp()
       .split("\n")
       .filter((line) => line === "prompt").length;
     log("prompt");
+    if (params.prompt[0]?.type === "text" && params.prompt[0].text === "/compact")
+      log(`compact ${sessionId}`);
     if (params.prompt.length > 1) log(`files ${JSON.stringify(params.prompt)}`);
     stopped = false;
     for (const step of script.turns[index] ?? []) {
@@ -195,6 +227,12 @@ const app = new AgentApp()
             await update({ sessionUpdate: "agent_message_chunk", content: first });
           break;
         }
+        case "commands":
+          await update({
+            sessionUpdate: "available_commands_update",
+            availableCommands: step.names.map((name) => ({ name, description: name })),
+          });
+          break;
         case "config":
           await update({
             sessionUpdate: "config_option_update",
@@ -259,11 +297,22 @@ const app = new AgentApp()
           break;
         }
         case "permission": {
-          const response = await client.request("session/request_permission", {
+          reviewGate = Promise.withResolvers<void>();
+          const response = await client.request<
+            RequestPermissionResponse,
+            RequestPermissionRequest
+          >("session/request_permission", {
             sessionId,
             toolCall: {
               title: step.title ?? "允许写文件？",
-              toolCallId: "tool",
+              toolCallId: step.toolId ?? "tool",
+              kind: step.kind,
+              locations: step.paths?.map((path) => ({ path })),
+              content: step.diffs?.map((path) => ({
+                type: "diff" as const,
+                path,
+                newText: "新内容",
+              })),
               rawInput: step.input,
             },
             options: [
@@ -272,6 +321,7 @@ const app = new AgentApp()
             ],
           });
           log(`permission ${JSON.stringify(response.outcome)}`);
+          if (script.reviewAfter === "permission") reviewGate.resolve();
           if (response.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
           if (response.outcome.optionId !== "allow:1") return { stopReason: "end_turn" };
           break;
