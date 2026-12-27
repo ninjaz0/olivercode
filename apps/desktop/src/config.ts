@@ -29,14 +29,15 @@ export const Runtime = z.strictObject({
 });
 export type Runtime = z.infer<typeof Runtime>;
 
-export function appDirectory(appData: string) {
+export function appDirectory(fallback: () => string) {
   // Resolve the OS user's home, independently of Chromium's --user-data-dir.
+  // Electron's appData lookup can throw before a new Windows profile exists.
   const base =
     process.platform === "darwin"
       ? join(homedir(), "Library", "Application Support")
       : process.platform === "win32" && process.env.APPDATA && isAbsolute(process.env.APPDATA)
         ? process.env.APPDATA
-        : appData;
+        : fallback();
   const path = join(base, "OliverCode");
   mkdirSync(path, { recursive: true, mode: 0o700 });
   return realpathSync.native(path);

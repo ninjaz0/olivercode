@@ -26,7 +26,9 @@ import { channel, type Push, parseEvent } from "./wire.ts";
 type ShellEvent = z.infer<typeof ShellApi.events>;
 const mac = process.platform === "darwin";
 app.setName(text.app);
-const dataDir = app.isPackaged ? appDirectory(app.getPath("appData")) : devDirectory(__dirname);
+const dataDir = app.isPackaged
+  ? appDirectory(() => app.getPath("appData"))
+  : devDirectory(__dirname);
 app.setPath("userData", dataDir);
 app.setPath("sessionData", dataDir);
 app.setPath("crashDumps", dataDir);
