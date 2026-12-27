@@ -4,8 +4,12 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: windows-latest
-    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,18 +22,20 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Compile the Windows process launcher with MSVC
         if: runner.os == 'Windows'
-        run: node packages/launcher/build.ts --arm64 --probes
-
-      - name: Require the launcher before packaging and exercise a local installer
-        run: |
-          node -e "const p=require('node:child_process').spawnSync(process.execPath,['apps/desktop/local/pack.ts'],{encoding:'utf8'}); if(p.status!==1 || !p.stderr.includes('缺少 Windows 启动器'))throw Error('pack guard');console.log('OC-missing-binary refused')"
-          node --test packages/setup/test/install.test.ts
+        run: node packages/launcher/build.ts --arm64
+      - run: pnpm typecheck
+      - run: pnpm lint
+      # A lint failure must not hide what the tests would have found.
+      - run: pnpm test
+        if: ${{ !cancelled() }}
+      - run: pnpm dev:cli
+        if: ${{ !cancelled() }}
       - name: Prepare Electron from the locked dependency
         if: ${{ !cancelled() }}
         run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
-      - name: Build the Windows package for console checks
+      - name: Build the UI and desktop, then test the real Electron window
         if: ${{ !cancelled() }}
-        run: pnpm app:local
-      - name: Check default browser ownership in packaged ConPTY on a local test page
+        run: pnpm test:desktop
+      - name: Build and exercise the local application without signing or publishing
         if: ${{ !cancelled() }}
-        run: node packages/launcher/test/measure.ts
+        run: pnpm test:app
