@@ -18,7 +18,7 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm --filter @olivercode/terminal... install --frozen-lockfile
-      - name: Compare Windows shell environments, builtins, child processes and cleanup
+      - name: Measure first cmdlet execution with default and isolated PowerShell module paths
         working-directory: packages/terminal
         shell: bash
         run: |
@@ -40,6 +40,8 @@ jobs:
               PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: cwd, TMP: cwd, PS1: "$ ",
             };
             for (const name of extra) if (process.env[name]) env[name] = process.env[name];
+            if (mode.includes("system-modules")) env.PSModulePath = join(loginShell().file, "..", "Modules");
+            if (mode.includes("system-bin")) env.PATH = join(process.env.SystemRoot, "System32");
             const stats = {mode};
             const start = performance.now();
             const now = () => Math.round(performance.now() - start);
@@ -54,7 +56,8 @@ jobs:
               stamp("firstData");
               raw += part;
               if (/PS [^\r\n]*>/.test(scrub())) stamp("prompt");
-              if (/(?:^|[^0-9])42(?![0-9])/.test(scrub())) stamp("result");
+              if (/\b42\b/.test(scrub())) stamp("result");
+              if (/\b12345678\b/.test(scrub())) stamp("beforeCmdlet");
               if (/\x1b\[(?:0?c|6n)/.test(raw)) stamp("query");
             });
             shell.onExit(e => {
@@ -65,7 +68,7 @@ jobs:
             shell.write(command + "\r");
             shell.resize(80, 20);
             try {
-              while (!stats.exited && !stats.result && now() < (mode === "baseline" ? 40000 : 11500)) await delay(25);
+              while (!stats.exited && !stats.result && now() < 55000) await delay(25);
               await delay(120);
               stats.ran = (await readFile(join(cwd, "ran")).catch(() => null)) !== null;
               if (!stats.exited) {
@@ -77,30 +80,23 @@ jobs:
                 stamp("taskkill");
                 await endTree(shell.pid, () => !!stats.exited, ended.promise);
               }
-              stats.output = scrub().replace(/\s+/g, " ").slice(-360);
+              stats.output = scrub().replace(/\s+/g, " ").slice(-540);
             } finally {
               await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
             }
             console.log("MEASURE " + JSON.stringify(stats));
           }
-          const core = ["ComSpec","windir","ProgramFiles","ProgramFiles(x86)","SystemDrive","PATHEXT","ProgramData","PUBLIC","OS","PROCESSOR_ARCHITECTURE","USERNAME","COMPUTERNAME","NUMBER_OF_PROCESSORS"];
           const cmd = "Write-Output (21+21)";
           console.log("BEFORE " + JSON.stringify(resources()));
+          await probe("system-modules", cmd);
           await Promise.all([
             probe("baseline", cmd),
-            probe("standard-env", cmd, [...core, "PSModulePath"]),
-            probe("standard-minus-ps", cmd, core),
-            probe("module-path", cmd, ["PSModulePath"]),
-            probe("arithmetic", "21+21"),
+            probe("system-bin", cmd),
+            probe("qualified", "Microsoft.PowerShell.Utility\\Write-Output (21+21)"),
+            probe("timed", "[Console]::WriteLine(12345677+1);Write-Output (21+21)"),
+            probe("console", "[Console]::WriteLine(21+21)"),
           ]);
-          await Promise.all([
-            probe("console", "[IO.File]::WriteAllText('ran','y');[Console]::WriteLine(21+21)"),
-            probe("no-editor", cmd, [], ["-NoExit", "-Command", "Remove-Module PSReadLine -ErrorAction Ignore"]),
-            probe("exit", "exit 7"),
-            probe("script", cmd, [], ["-NoExit", "-Command", "[Console]::WriteLine(21+21)"]),
-            probe("absolute", "& $PSHOME\\powershell.exe -NoProfile -Command 21+21"),
-          ]);
-          await delay(2500);
+          await probe("system-modules-warm", cmd);
+          await delay(2300);
           console.log("AFTER " + JSON.stringify(resources()));
-          setTimeout(() => { throw new Error("PTY resources are keeping Node alive"); }, 3000).unref();
           SCRIPT
