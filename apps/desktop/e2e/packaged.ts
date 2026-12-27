@@ -9,6 +9,7 @@ import { AppSettings } from "@olivercode/contracts";
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment } from "../src/config.ts";
+import { windowsJobs } from "./windows-jobs.ts";
 
 const release = resolve(import.meta.dirname, "../../../release");
 const mac = process.platform === "darwin";
@@ -64,8 +65,11 @@ function launchOptions() {
     },
   };
 }
-async function launch() {
-  desktop = await _electron.launch(launchOptions());
+async function launch(copy?: string) {
+  desktop = await _electron.launch({
+    ...launchOptions(),
+    executablePath: copy ? join(copy, "OliverCode.exe") : executablePath,
+  });
   const identity = await desktop.evaluate(({ app, dialog, Notification }, project) => {
     const changes: boolean[] = [];
     Reflect.set(globalThis, "loginChanges", changes);
@@ -96,7 +100,12 @@ async function launch() {
       code: app.getAppPath(),
     };
   }, project);
-  expect(identity).toEqual({ packaged: true, name: "OliverCode", data, code });
+  expect(identity).toEqual({
+    packaged: true,
+    name: "OliverCode",
+    data,
+    code: copy ? join(copy, "resources/app") : code,
+  });
   page = await desktop.firstWindow();
   page.on("pageerror", (e) => errors.push(e.message));
   await expect(page.getByRole("banner").getByText("模拟", { exact: true })).toBeVisible();
@@ -287,3 +296,19 @@ test("从打包目录载入工具箱、保存子进程、原生终端和转接�
   await quit(app);
   await expect.poll(() => processState(pid)).not.toBe("running");
 });
+
+if (process.platform === "win32")
+  windowsJobs(base, async (dir) => {
+    const app = await launch(dir);
+    await button("开始").click();
+    return {
+      app,
+      page,
+      root,
+      project,
+      env: launchOptions().env,
+      forget: () => {
+        desktop = undefined;
+      },
+    };
+  });
