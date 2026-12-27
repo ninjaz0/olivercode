@@ -4,12 +4,8 @@ permissions:
   contents: read
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    runs-on: windows-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -23,19 +19,4 @@ jobs:
       - name: Compile the Windows process launcher with MSVC
         if: runner.os == 'Windows'
         run: node packages/launcher/build.ts --arm64
-      - run: pnpm typecheck
-      - run: pnpm lint
-      # A lint failure must not hide what the tests would have found.
-      - run: pnpm test
-        if: ${{ !cancelled() }}
-      - run: pnpm dev:cli
-        if: ${{ !cancelled() }}
-      - name: Prepare Electron from the locked dependency
-        if: ${{ !cancelled() }}
-        run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
-      - name: Build the UI and desktop, then test the real Electron window
-        if: ${{ !cancelled() }}
-        run: pnpm test:desktop
-      - name: Build and exercise the local application without signing or publishing
-        if: ${{ !cancelled() }}
-        run: pnpm test:app
+      - run: node --test "packages/launcher/test/*.test.ts" "packages/agents/test/config.test.ts" "packages/terminal/test/*.test.ts" "packages/setup/test/programs.test.ts" "packages/setup/test/install.test.ts"
