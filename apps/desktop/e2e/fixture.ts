@@ -12,6 +12,13 @@ export async function fixture(dir: string, data: string, kind: "engine" | "ui") 
   });
   await copyFile(join(dir, "package.json"), join(desktop, "package.json"));
   if (kind === "engine") {
+    const saver = join(desktop, "dist", "replace.mjs");
+    await writeFile(
+      saver,
+      `import { appendFileSync as trackPid } from "node:fs";
+    trackPid(${JSON.stringify(join(data, "savers"))}, process.pid + "\\n");
+    ${await readFile(saver, "utf8")}`,
+    );
     const main = join(desktop, "dist", "main.cjs");
     await writeFile(
       main,
