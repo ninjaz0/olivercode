@@ -144,3 +144,31 @@
 .ai-setup .sw:focus-visible {
   outline-offset: 2px;
 }
+.ai-signin.sheet {
+  max-width: calc(100% - 32px);
+}
+.ai-signin h3 {
+  margin-bottom: 14px;
+  overflow-wrap: anywhere;
+}
+.ai-signin h3 + p {
+  margin: -8px 0 14px;
+}
+.ai-console {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  height: clamp(150px, 100vh - 268px, 362px);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--tm);
+}
+.ai-console > .spin {
+  align-self: center;
+}
+.ai-console > .term-screen {
+  border-radius: inherit;
+}
+.ai-console + :is([role="status"], [role="alert"]) {
+  margin-top: 12px;
+}

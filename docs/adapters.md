@@ -4,7 +4,7 @@
 
 ## 证据和复现范围
 
-按[桌面锁文件](../apps/desktop/adapters/pnpm-lock.yaml#L602-L624)装到独立临时目录，使用离线缓存、冻结锁文件、禁用安装脚本。只读发布包的 JavaScript。没有加载或运行真实转接器、CLI，没有检查电脑上的账号文件。以下是普通 v1 客户端的代码路径，省略 JetBrains AIR 专属协议和 ACP v2。行号从 1 开始，针对 npm 发布文件，更新版本后须重查。
+按[桌面锁文件](../apps/desktop/adapters/pnpm-lock.yaml#L602-L624)装到独立临时目录，使用离线缓存、冻结锁文件、禁用安装脚本。检查转接器发布包的 JavaScript，第 6 节还核对了最低版本 CLI 发布文件中的参数定义。没有加载或运行真实转接器、CLI，没有检查电脑上的账号文件。以下是普通 v1 客户端的代码路径，省略 JetBrains AIR 专属协议和 ACP v2。行号从 1 开始，针对 npm 发布文件，更新版本后须重查。
 
 | 简写 | 版本和文件 |
 | --- | --- |
@@ -80,13 +80,44 @@
 
 ## 6. 登录、取消和存储
 
+### 通过内置终端登录
+
+只有安装服务确认程序已启用、版本可用、状态为 `ready` 的内置 AI 才可能返回 `terminalLogin=true`。页面只能给出 AI 编号、终端编号和尺寸。[安装服务](../packages/setup/src/index.ts)在本地调用 `getLogin(setup, agentId)`，从[固定配置](../packages/setup/src/programs.ts)取出程序、登录参数和环境，再检查可执行文件实际路径。不会把用户给 ACP 设置的启动参数拼到登录命令里。程序查不到、已关闭或没有终端入口时不启动。未提供回调时 `terminal.login` 返回 `unsupported`。
+
+| AI | 终端入口 | 核对依据和限制 |
+| --- | --- | --- |
+| Claude Code | `claude auth login --claudeai` | [官方 CLI 参考](https://code.claude.com/docs/en/cli-reference)列出 auth login。[更新记录](https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md#2141)在 2.1.41 加入该子命令。另取最低支持版本 2.1.327 的 [Windows x64 发布包](https://registry.npmjs.org/@anthropic-ai%2Fclaude-code-win32-x64/2.1.327)和 [macOS arm64 发布包](https://registry.npmjs.org/@anthropic-ai%2Fclaude-code-darwin-arm64/2.1.327)，核对 npm 完整性后只读程序里的选项定义。两者都注册了 `--claudeai`，订阅登录也是默认行为。与 `auth-methods.js` 47–53 一致。未逐一检查其他架构，未运行 CLI。低于 2.1.327 先升级。如果将来版本移除该开关，应改用官方的 `claude auth login`，不能把任意失败当成缺少参数自动重试。 |
+| Codex | `terminalLogin=false` | 使用上面的 ACP 浏览器登录。按 [Codex 命令参考](https://developers.openai.com/codex/cli/reference/#codex-login)在配置里保留 `codex login` 备用，当前不会由页面触发。 |
+| Antigravity | `agy login` | [Google 命令参考](https://antigravity.google/docs/cli/reference/)明确列出独立登录。这里不传 ACP 或无浏览器参数。 |
+| WorkBuddy | `codebuddy`，无参数 | 项目安装的命令是 CodeBuddy Code。[腾讯官方快速入门](https://www.codebuddy.cn/docs/cli/quickstart)说明首次启动显示登录选择，[交互命令](https://www.codebuddy.cn/docs/cli/slash-commands)提供 `/login`。未确认有独立的非交互登录子命令。启动原生交互界面后由用户操作，不自动输入指令。登录完成后它可能继续等待输入。此时退出命令行程序会触发自动检查。若用户主动取消窗口，需手动重新检查。 |
+| Trae | `traecli login` | [官方排查表](https://docs.trae.cn/cli_troubleshooting?lang=zh)列出独立登录命令。[快速开始](https://docs.trae.cn/cli_get-started-with-trae-cli?lang=zh)还说明首次启动的引导和交互式 `/login`。不使用个人令牌参数。 |
+| 用户添加的 AI | `terminalLogin=false` | 未配置可信的独立登录命令。不会执行用户给 ACP 指定的程序作为登录窗口。 |
+
+**主程序接线。** 创建安装服务时可把外部 AI 的代理、证书和配置目录环境作为 `SetupOptions.loginEnv` 传入，和转接器使用同一份经过筛选的环境。设置的 HOME、USERPROFILE、XDG_CONFIG_HOME 和各程序单独配置的环境只在本地服务之间传递。PATH 使用排除项目目录后的列表。内置终端的登录回调可直接设为 `loginCommand: agentId => getLogin(setup, agentId)`。不把返回对象传给页面或日志。仅在允许真实 AI 的模式接线。登录窗口自行发起 `inspect`，主程序不重复发送。
+
+**窗口与终端编号。** 每次新开窗口由界面分配 `terminalId`。服务在回包和 `terminal` 事件里原样带回 `terminalId` 和 `loginAgentId`。相同 AI 和终端编号的重复请求共用启动结果。页面重载后新编号会先关闭同一 AI 的旧终端并等进程清理完成，再启动新终端。若旧终端未能清理，新登录不会启动。恢复目录或解除占用后可以重试。编号已由其他 AI 或项目终端占用时拒绝请求。不同 AI 彼此独立。
+
+**退出与检查。** 程序自行退出时发 `terminal`，带 `running: false` 和退出码。窗口用新命令编号发一次 `inspect`，再查询 `agents`，确认状态为 `authenticated` 后才关窗。关窗、换号或十分钟超时结束运行中的程序时只发 `closed`，带原终端编号。用户主动取消时窗口先取消订阅，不触发检查。窗口仍打开时收到意外关闭也会检查一次。
+
+**输出和工作目录。** [终端服务](../packages/terminal/src/index.ts)在软件数据目录里为每次登录创建独立空目录，不使用或信任项目。直接在 PTY 上启动厂商程序，Windows 批处理复用 [cmd 参数处理](../packages/terminal/src/login.ts)。通用列表和本地网址探测都排除登录窗口。初始输出只在内存中等第一次 replay，取出后清空，随后只发实时数据。未读取的回放在进程退出时也清空。关闭或十分钟到期会尝试结束进程树并清理临时目录。只清理软件为本次登录创建的工作目录。官方程序自行管理凭据和外部浏览器，关窗不保证撤销已经完成的授权。
+
+**显示和链接。** [过滤器](../packages/terminal/src/output.ts)保留全屏、方向键模式、颜色和光标移动。仅登录终端允许光标位置查询交给 xterm 回答。ConPTY 启动时已回答的同一个查询不会再发给界面。保留 HTTP 和 HTTPS 的 OSC 8 链接，丢弃控制字符、含账号密码的链接和自定义参数。继续阻止改标题、写剪贴板和其余主机控制。裸网址仍是普通文本。界面在用户点击时校验裸网址和 OSC 8 链接，再交给 `shell.openUrl` 打开。终端服务不自动打开链接，不记录链接、终端输入或输出。窗口销毁时清空界面自己的终端缓冲。
+
+### 外部登录以后
+
+Claude 的 `auth/status` 在已知身份时可以先返回缓存，再后台探测并发 `auth/status_update`。在特定条件下下一轮会重建查询，不能假设全部已有会话都切到新账号。依据为 `auth-status-reporter.js` 97–124 和 V 1077–1118、1315–1316、1659–1674。Codex 的状态查询会读 app-server，超时可能未知，见 C 39865、40028、58195–58218。其他厂商能否热更新已有进程中的凭据尚未确认。
+
+[调度器](../packages/engine/src/scheduler.ts)在显式 `inspect`、`login`、`logout` 时释放该 AI 的空闲连接。即便之前和现在都显示已登录，账号也可能不同。正在运行的旧连接继续本轮，但不能覆盖新探测到的全局登录状态或留作下一轮复用。用户再次发送时用新进程恢复原会话。仅刷新额度不会触发此操作。未实现 ACP 身份查询的厂商可能仍显示未知，不能从退出码猜测。没有自动重发任务或切换账号。
+
+### 通过 ACP 登录和凭据存储
+
 | 环节 | 发布包里的实际路径和依据 | OliverCode 的处理与限制 |
 | --- | --- | --- |
 | Codex 登录 | `api-key` 需要 `_meta["api-key"].apiKey` 或已有环境中的 CODEX_API_KEY、OPENAI_API_KEY。`chat-gpt` 在未设 NO_BROWSER 时提供，已登录且刷新成功可直接结束，否则由 app-server 启动流程，转接器用系统浏览器打开 authUrl。`chat-gpt-device-code` 需要 URL 提问能力，`gateway` 需要 `auth._meta.gateway=true`。C 35854–35899、39691–39797。 | 只列出对方提供的 `chat-gpt`。不索取密钥，未声明 URL 表单或网关能力。未宣告浏览器登录时没有可点的方法。 |
 | Codex 状态和取消 | `auth/status` 可为 authenticated、unauthenticated、not_required 或 unknown。登录等待匹配的 `account/login/completed`，未完成时尝试 `account/login/cancel`，后一个登录可替换前一个并使其返回 -32000。退出调用 `account/logout`。C 37239–37252、38759–38806、39852–39858、49674–49681、57739–57776、57814–57820、58195–58211、58307–58327。 | 查询并接收 `auth/status_update`，只留状态，不存返回的账号对象。取消时结束等待并关闭专用进程，不主动退出账号。不能保证浏览器关闭、服务端收到取消或撤销已经完成的授权。 |
 | Codex 存储 | C 38759–38806、39691–39729、39852–39858 把账号交给 app-server。锁定的内置 CLI 在 [storage.rs 第 163–164 行](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/login/src/auth/storage.rs#L163-L164)定义文件位置 `$CODEX_HOME/auth.json`，在[第 929–945 行](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/login/src/auth/storage.rs#L929-L945)按设置选择文件、系统凭据库、自动选择或临时存储。 | 不检查本机存储方式。外部 CLI 的版本和配置可能不同。 |
-| Claude 登录 | V 521–549、607–610、1064–1074，`auth-methods.js` 20–64。需声明 `auth.terminal` 或旧式 `_meta["terminal-auth"]` 才有终端方法。本地 `claude-ai-login` 和 `console-login` 分别启动 `--cli auth login --claudeai` 与 `--cli auth login --console`。无浏览器或远程环境下订阅登录改为 `claude-login`，启动 `--cli`，用户在终端内用 `/login`。订阅入口还可能被隐藏，见 `hide-claude-auth.js` 37–53。直接调用 authenticate 只支持协商过的 gateway 和 gateway-bedrock。 | 未声明终端或网关能力，**Claude 通常没有应用内登录方法**。终端登录可能再由 CLI 打开浏览器。当前要由用户在官方 CLI 登录，再回软件重新检查。[任务页](../apps/ui/src/pages/task/Needs.tsx#L120-L148)在没有方法时打开设置。 |
-| Claude 状态和存储 | V 511–520、1160–1200，`auth-status.js` 75–95，`auth-status-reporter.js` 63–82、218–247、313–328，`paths.js` 3–5，`v1/client-connection.js` 42–45。转接器用 CLI 的 `auth status --json`、`auth logout`，发 unknown、unauthenticated 或 authenticated。凭据由 CLI 的钥匙串或配置目录管理。配置目录取 CLAUDE_CONFIG_DIR 或默认的 `~/.claude`。 | 只接收状态。没有启动终端登录，也就没有代替用户关闭外部终端的能力。两家退出后均重新查状态，环境里已有其他登录来源时可能仍显示已登录。 |
+| Claude 登录 | V 521–549、607–610、1064–1074，`auth-methods.js` 20–64。需声明 `auth.terminal` 或旧式 `_meta["terminal-auth"]` 才有终端方法。本地 `claude-ai-login` 和 `console-login` 分别启动 `--cli auth login --claudeai` 与 `--cli auth login --console`。无浏览器或远程环境下订阅登录改为 `claude-login`，启动 `--cli`，用户在终端内用 `/login`。订阅入口还可能被隐藏，见 `hide-claude-auth.js` 37–53。直接调用 authenticate 只支持协商过的 gateway 和 gateway-bedrock。 | 未声明 ACP 终端或网关能力，所以 loginMethods 仍为空。应用内登录改用上面的独立终端。由 CLI 决定是否打开浏览器。 |
+| Claude 状态和存储 | V 511–520、1160–1200，`auth-status.js` 75–95，`auth-status-reporter.js` 63–82、218–247、313–328，`paths.js` 3–5，`v1/client-connection.js` 42–45。转接器用 CLI 的 `auth status --json`、`auth logout`，发 unknown、unauthenticated 或 authenticated。凭据由 CLI 的钥匙串或配置目录管理。配置目录取 CLAUDE_CONFIG_DIR 或默认的 `~/.claude`。 | 只接收状态。独立登录通过 terminal.close 取消。两家退出后均重新查状态，环境里已有其他登录来源时可能仍显示已登录。 |
 
 `cancel_login` 使用原登录命令的编号。取消后回执为 cancelled，保留最后确认的状态，稍后可重新检查。命令取消与账号退出是两项独立操作。见[登录队列](../packages/engine/src/index.ts)和[请求取消与超时](../packages/agents/src/acp.ts)。
 
@@ -121,6 +152,20 @@
 | 标准输出 | Codex ACP 入口按行输出 JSON，app-server 单独接管道。可选 APP_SERVER_LOGS。C 28599–28638、28735–28743、28813–28853、62152–62159、62180。Claude ACP 把常用 console 方法改到 stderr，CLAUDE_AGENT_LOGS 可另写日志。终端透传和版本命令是独立入口。`index.js` 12–98，`serve.js` 19–34。 | 正常 v1 路径未见主动混写普通文本。第三方包装脚本仍可能污染 stdout。[传输层](../packages/agents/src/transport.ts)按坏行处理。调试日志可能带请求或认证配置，试跑不启用、不收集。 |
 | 停止 | Codex 有 app-server 监督进程逻辑，可在后续请求时重启。输入关闭时尝试关子进程，先结束 stdin，再发 SIGTERM，超时后也可能只关闭管道。C 50327–50335、50917、51001–51006、51149–51169、62177–62179。Claude 中断当前查询并支持 close。V 5834–5847、6098–6116、6212。 | [客户端](../packages/agents/src/acp.ts)先取消未决请求，再发 `session/cancel`，默认等 1.5 秒。[进程管理](../packages/agents/src/process.ts)在 POSIX 清理自己启动的进程组，在 Windows 对仍存活的根 PID 调用系统 `taskkill.exe /PID … /T /F`。根进程先退、脱离进程组、跨权限或另开独立进程都有残留风险。当前没有 Windows Job Object。未在原生 Windows 验证。 |
 
+### Windows 在根进程先退时怎样收尾（待决定，未实现）
+
+现状有两条路径。[ACP](../packages/agents/src/process.ts)通过 Node 子进程启动，[终端](../packages/terminal/src/tree.ts)通过 node-pty 的 ConPTY 启动。两者都可以用当前进程句柄或已知的退出事件判断根进程是否还活着。根进程仍在时，按本次启动的 PID 用 taskkill 清理。根进程已经退出时，不能仅靠以前记下的 PID 去结束一个可能完全无关的程序。终端登录沿用此限制。
+
+| 方案 | 做法 | 代价和保证 |
+| --- | --- | --- |
+| 纯 Node 加系统 PowerShell / WMI | 先通过 [Win32_ProcessStartTrace](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/krnlprov/win32-processstarttrace) 和退出事件开始订阅，再启动程序。仅在内存中记属于这次启动的 PID、父 PID、创建时间和会话。关闭时结合进程快照按后代优先核实身份。未能证实归属时保留并报告，不能按程序名清理。 | 无需发布新的二进制。要维护常驻订阅或为每次启动付出 PowerShell 冷启动时间。组策略可能禁用运行环境。事件存在延迟、遗漏与跨权限读取失败的可能。[父 PID 会被复用](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process#properties)。单凭事后查询无法补齐短命中间进程。主程序崩溃后也没有自动清理保证。 |
+| PowerShell 加 Win32 调用 | 通过 PowerShell 的 Add-Type 或系统已有的 .NET 运行时调用下列 Job Object API。要让辅助进程从一开始就负责创建子进程和持有作业句柄，并在父进程或控制管道退出时关闭它。 | 可以不在 npm 中加入原生模块，但实际仍依赖 Win32 调用。动态编译、受限语言模式、企业策略、启动耗时、终端句柄转交和异常路径都会增加部署与调试成本。仅在启动后按 PID 补绑作业仍有竞态。 |
+| 随软件发布小型 Windows 启动器，推荐 | 每次启动单独建一个不允许句柄继承的匿名 Job Object，打开 [JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。优先用 [PROC_THREAD_ATTRIBUTE_JOB_LIST](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) 在创建子进程时加入作业。备用路径用 [CREATE_SUSPENDED](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags) 创建，再 [AssignProcessToJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)，成功后才恢复主线程。绑定失败时结束尚未运行的子进程并报告。 | 需要 Windows x64、arm64 构建、签名、打包和原生测试。独立 exe 不依赖 Node ABI。用现有 stdin、stdout、stderr 或伪终端，不改写协议。控制通道须独立，避免把认证信息送入控制日志。父进程崩溃时由启动器监测父进程句柄或专用管道关闭后释放作业。 |
+
+**建议实施边界。** 先保留协议取消和限时收尾。由启动器作为 Node 或 node-pty 的直接子进程，真正的 CLI、转接器和批处理宿主都在同一个作业内。启动器本身在作业外，独占最后一个作业句柄，等待根进程退出、正常关闭请求或父进程消失。最终关闭句柄，结清同一作业的其余进程，同时把根进程退出码传回。如果改为直接补丁，node-pty 1.1.0 的 `src/win/conpty.cc` 第 383–426 行现在只设置 PSEUDOCONSOLE 属性，需增加作业属性并重新编译两种架构的预构建文件，且仍要另行处理普通 Node 子进程。
+
+**不能过度承诺。** 按 [Windows 作业继承规则](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)创建的普通后代通常随作业退出。不要开启允许脱离的标志。对已有上层作业、显式脱离、由系统服务或 WMI 代启动的进程、权限变化以及另行打开的系统浏览器要单独判断。不能扫描并关闭用户原有的浏览器。验收应覆盖根进程立即退出但孙进程还在、窗口取消、超时、主进程异常退出、嵌套作业和权限失败、并行两个登录不会互相影响，以及外部同名程序保持运行。上述方案都尚未接入，本轮没有增加 Windows 原生依赖。
+
 ## 仍需真实账号确认的项目和试跑预算
 
 以下是**申请许可用的方案，本次没有执行**。每家单独确认，只用获准账号、指定模型和新建空目录。外部 CLI 可能读取用户设置、记入历史并联网。只记录是否弹窗、状态、去掉内容的字段名与计数，不保存账号信息、登录链接、原始日志和提示词之外的本地材料。若实际模式不符、出现目录外操作、要求新授权或遇到计费异常，立即停止，不自动重试。
@@ -136,6 +181,6 @@
 | 5. 提问和表单 | 请先用内置提问工具给两个选项，只回复所选词。若退化成文字问题，记为未验证。 | 1 轮，约 1–3 次模型请求，不为触发表单连续追问。 |
 | 6. 插话、停止和清理 | 要求在临时目录做两步简单编辑，第一步时插话并停止。检查迟到消息、磁盘改动、只属于本次试跑的进程是否退出。在 Windows 上需另做一次。 | 每个平台 1 轮和 1 次插话，约 1–4 次模型请求。停止前的消耗仍可能计入。 |
 | 7. 按游标另开会话 | 从已成功的一轮分叉，只问上一轮留下的样例文字。核对原会话未被更改。 | 1 轮，约 1–2 次模型请求。 |
-| 8. 额度、恢复时间和错误 | 每组结束查一次额度。真实 -32003、上下文满、服务端拒绝和断网只在自然发生时记录。登录取消需获准的独立测试账号和一次交互，由本人操作。 | 0 条额外模型消息。不为测试耗尽额度、塞满上下文、撤销已有登录或制造断网。 |
+| 8. 额度、恢复时间和错误 | 每组结束查一次额度。真实 -32003、上下文满、服务端拒绝和断网只在自然发生时记录。独立终端另用获准的测试账号各检查一次关窗取消和成功登录，浏览器授权与验证码都由本人操作。核对关窗后账号状态和下一轮连接。 | 0 条额外模型消息。不为测试耗尽额度、塞满上下文、撤销已有登录或制造断网。 |
 
 初次建议只做第 1–3 项，每家最多发两条任务消息，约 2–7 次模型请求。若两家都做，共四条任务消息。其余项等首批结果和新的许可。回放能验证协议处理，不能证明账号实际能用哪些权限、模型会选择哪个工具、额度何时刷新或真实进程是否完全退出。

@@ -2,6 +2,8 @@
 
 核对日期为 2026-12-27。下列命令摘自厂商的安装文档，未在本机执行。最低版本指使用 ACP 接入时对厂商命令行的要求。厂商文档没有给出数字的地方标为「未查到」。
 
+应用内可用的终端登录命令、环境传递、退出与重新检查见[转接器核对表第 6 节](adapters.md#6-登录取消和存储)。登录入口只对启用且版本可用的内置程序开放。
+
 ## Codex
 
 [OpenAI 安装说明](https://github.com/openai/codex#installing-and-running-codex-cli)给出的 Windows 命令如下。

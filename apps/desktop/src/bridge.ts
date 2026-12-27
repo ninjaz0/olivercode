@@ -41,7 +41,9 @@ interface Options {
   preview: ReturnType<typeof createPreview>;
   log: LocalLog;
   settings(): AppSettings;
+  setRealAI(enabled: boolean): Promise<void>;
   quit(): void;
+  quitReady(id: number): void;
   quitSheet(shown: boolean, dirty: boolean): void;
   accepting(): boolean;
 }
@@ -66,7 +68,18 @@ export function attachBridge(options: Options) {
   const toolFolders = new Set<string>();
   const programs = new Set<string>();
   const saves = new Set<string>();
+  let pending = 0;
+  let switchingPage: number | undefined;
   const ok = { ok: true } as const;
+
+  async function hold<T>(work: () => Promise<T>) {
+    pending++;
+    try {
+      return await work();
+    } finally {
+      pending--;
+    }
+  }
 
   async function save(name: string, extension: string) {
     const result = await dialog.showSaveDialog(win, {
@@ -99,7 +112,13 @@ export function attachBridge(options: Options) {
     async info() {
       const platform =
         process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux";
-      return { version: app.getVersion(), platform, titleBar, homeDir: app.getPath("home") };
+      return {
+        version: app.getVersion(),
+        platform,
+        titleBar,
+        homeDir: app.getPath("home"),
+        ...(app.isPackaged && { realAI: host.realAI }),
+      };
     },
     async pickFolder() {
       const result = await dialog.showOpenDialog(win, {
@@ -163,9 +182,15 @@ export function attachBridge(options: Options) {
       options.quit();
       return ok;
     },
-    // The desktop line replaces this with the confirmed switch.
-    async setRealAI() {
-      throw new ServiceError("unsupported");
+    async setRealAI({ enabled }) {
+      if (switchingPage !== undefined) throw new ServiceError("busy");
+      switchingPage = navigation;
+      try {
+        await options.setRealAI(enabled);
+        return ok;
+      } finally {
+        switchingPage = undefined;
+      }
     },
     ...preview.handlers,
   };
@@ -297,12 +322,9 @@ export function attachBridge(options: Options) {
 
   async function dispatch(call: Call) {
     if (call.service === "shell") return invoke(handlers, call);
+    if (call.service === "terminal" && call.method === "login" && !host.realAI)
+      throw new ServiceError("simulation_only");
     if (call.service === "setup") return setup(call);
-    if (call.service === "settings" && call.method === "set") {
-      const { launchAtLogin } = call.input as { launchAtLogin?: unknown };
-      if (typeof launchAtLogin === "boolean" && launchAtLogin !== options.settings().launchAtLogin)
-        return changeLogin(call, launchAtLogin);
-    }
     const grants: Grants = {};
     if (call.service === "engine") {
       const input = call.input as Request;
@@ -347,6 +369,26 @@ export function attachBridge(options: Options) {
     return result;
   }
 
+  function route(call: Call) {
+    if (call.service === "shell" && call.method === "setRealAI") return dispatch(call);
+    // Ordinary preferences are shared and the worker drains its write queue
+    // on shutdown. Only changes to the OS login item need a native prompt.
+    if (call.service === "settings") {
+      const { launchAtLogin } = call.input as { launchAtLogin?: unknown };
+      if (typeof launchAtLogin === "boolean" && launchAtLogin !== options.settings().launchAtLogin)
+        return hold(() => changeLogin(call, launchAtLogin));
+      return host.call(call);
+    }
+    if (call.service === "engine") {
+      // Opening AI settings starts an inspection. It carries no picker
+      // grants or task intent and Host.call pins it to the original worker.
+      const input = call.input as Request;
+      if (!("commandId" in input) || input.type === "inspect" || input.type === "refresh_quota")
+        return dispatch(call);
+    }
+    return hold(() => dispatch(call));
+  }
+
   function ours(event: IpcMainInvokeEvent | IpcMainEvent) {
     const frame = event.senderFrame;
     return (
@@ -360,7 +402,7 @@ export function attachBridge(options: Options) {
   ipcMain.handle(channel.file, async (event, raw: unknown) => {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
     try {
-      const value = await grantFile(FilePath.parse(raw));
+      const value = await hold(() => grantFile(FilePath.parse(raw)));
       return { ok: true, value };
     } catch (error) {
       const code = errorCode(error);
@@ -370,7 +412,7 @@ export function attachBridge(options: Options) {
   });
   ipcMain.handle(channel.call, async (event, raw: unknown) => {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
-    const reply = await respond(raw, dispatch);
+    const reply = await respond(raw, route);
     if (!reply.ok) void log.rejected(raw, new ServiceError(reply.code));
     else {
       const receipt = reply.value as Partial<Extract<Response, { type: "receipt" }>> | null;
@@ -378,6 +420,9 @@ export function attachBridge(options: Options) {
         void log.rejected(raw, new ServiceError(receipt.error ?? "operation_failed"));
     }
     return reply;
+  });
+  ipcMain.on(channel.quit, (event, id: unknown) => {
+    if (ours(event) && typeof id === "number" && Number.isSafeInteger(id)) options.quitReady(id);
   });
   ipcMain.on(channel.layer, (event, blocked: unknown, quit: unknown, dirty: unknown) => {
     if (
@@ -403,4 +448,7 @@ export function attachBridge(options: Options) {
     preview.layer(true);
     preview.close();
   });
+  // No outstanding picker, native prompt, or validated call may carry a
+  // grant from this document over to the replacement worker.
+  return { canSwitch: () => switchingPage === navigation && pending === 0 };
 }

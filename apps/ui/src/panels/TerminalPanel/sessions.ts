@@ -25,7 +25,9 @@ export function useTerminals({ workDir: projectDir, taskId }: Task): Sessions {
     let disposed = false;
     let pending: Update[] | undefined = [];
     const belongs = (info: TerminalInfo) =>
-      (!info.taskId || info.taskId === taskId) && info.projectDir === projectDir;
+      !info.loginAgentId &&
+      (!info.taskId || info.taskId === taskId) &&
+      info.projectDir === projectDir;
     const apply = (old: TerminalInfo[], event: Update) => {
       if (event.type === "closed") return old.filter((x) => x.terminalId !== event.terminalId);
       if (!belongs(event.terminal)) return old;
@@ -42,7 +44,7 @@ export function useTerminals({ workDir: projectDir, taskId }: Task): Sessions {
     void terminal.list({ projectDir }).then(
       ({ terminals }) => {
         if (disposed) return;
-        const base = terminals.filter((x) => !x.taskId || x.taskId === taskId);
+        const base = terminals.filter((x) => !x.loginAgentId && (!x.taskId || x.taskId === taskId));
         setSessions(pending?.reduce(apply, base) ?? base);
         pending = undefined;
       },

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { AgentEvent } from "@olivercode/agents";
 import { type Script, testingAgent, trace } from "../src/index.ts";
+import { waitFor } from "./wait.ts";
 
 function fixture(t: TestContext, script: Script) {
   const root = mkdtempSync(join(tmpdir(), "acp-"));
@@ -46,7 +47,7 @@ test("v1 handshake, model selection, chunks, steering, permissions, elicitation,
   const id = await agent.newSession();
   await agent.setModel("default");
   const run = agent.prompt("开始");
-  await t.waitFor(() => assert.ok(events.some((e) => e.type === "approval")));
+  await waitFor(t, () => assert.ok(events.some((e) => e.type === "approval")));
   const event = events.find((e) => e.type === "approval");
   assert.deepEqual(event?.approval.options[0], {
     optionId: "allow:1",
@@ -56,7 +57,7 @@ test("v1 handshake, model selection, chunks, steering, permissions, elicitation,
   assert.throws(() => agent.approve(event?.approval.requestId ?? "", "bogus"));
   await agent.steer("补一句");
   agent.approve(event?.approval.requestId ?? "", "allow:1");
-  await t.waitFor(() => assert.ok(events.some((e) => e.type === "question")));
+  await waitFor(t, () => assert.ok(events.some((e) => e.type === "question")));
   const question = events.find((e) => e.type === "question");
   agent.answer(question?.question.requestId ?? "", { name: "正文" });
   assert.equal(await run, "end_turn");
@@ -101,7 +102,7 @@ test("stop replies cancelled on the wire", async (t) => {
   await agent.status();
   await agent.newSession();
   const run = agent.prompt("x");
-  await t.waitFor(() => assert.ok(events.some((e) => e.type === "approval")));
+  await waitFor(t, () => assert.ok(events.some((e) => e.type === "approval")));
   await agent.stop();
   assert.equal(await run, "cancelled");
   assert.ok(trace(data).some((line) => line.includes('"outcome":"cancelled"')));
@@ -127,7 +128,7 @@ test("permission details merge by tool id, limit raw text, and never infer an op
     events.length = 0;
     const run = agent.prompt("test");
     const approval = () => events.find((e) => e.type === "approval")?.approval;
-    await t.waitFor(() => assert.ok(approval()));
+    await waitFor(t, () => assert.ok(approval()));
     const item = approval();
     assert.ok(item);
     if (i === 0) {

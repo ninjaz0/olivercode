@@ -4,7 +4,8 @@ import { useClient } from "../../../app/client.tsx";
 import { Button, Done, Icon, Meter, Spinner } from "../../../kit/basic.tsx";
 import type { IconName } from "../../../kit/icons.ts";
 import { Sheet } from "../../../kit/overlay.tsx";
-import { openAgent } from "./login.ts";
+import { LoginDialog } from "./LoginDialog.tsx";
+import { loginMethod, openAgent } from "./login.ts";
 import { copy } from "./text.ts";
 import type { View } from "./useSetup.ts";
 import "./setup.css";
@@ -224,14 +225,16 @@ export function AccountButtons({
 }) {
   const { agentId: id } = agent;
   const status = view.engineAgents.get(id)?.status;
-  const [chooser, setChooser] = useState(false);
   const busy = view.busy.get(id);
   const attempt = view.states.get(id);
   const recovery = view.recovery.get(id);
-  const login = (methodId: string) => {
-    setChooser(false);
-    view.startLogin(id, methodId);
-  };
+  if (attempt?.state === "terminal")
+    return (
+      <>
+        <Loading>{copy.loggingIn}</Loading>
+        <LoginDialog name={agent.name} attempt={attempt} />
+      </>
+    );
   if (view.installs.has(id)) return <Progress view={view} id={id} />;
   if (attempt?.state === "pending")
     return (
@@ -281,8 +284,9 @@ export function AccountButtons({
       {copy.check}
     </Button>
   );
-  if (!status || view.errors.get(id) === copy.failedInspect) return recheck;
-  if (status.login === "authenticated" || status.login === "not_required") {
+  if (!agent.terminalLogin && (!status || view.errors.get(id) === copy.failedInspect))
+    return recheck;
+  if (status?.login === "authenticated" || status?.login === "not_required") {
     if (chooseProgram)
       return status.login === "authenticated" && status.capabilities.logout ? (
         <Button size="sm" onClick={() => void view.perform(id, "logout")}>
@@ -296,47 +300,19 @@ export function AccountButtons({
       </span>
     );
   }
-  const methods = status.loginMethods;
-  const first = methods[0];
-  if (!first && chooseProgram && status.login === "unknown") return recheck;
-  if (!first)
+  const method = loginMethod(agent.terminalLogin, status);
+  if (!method) {
+    if (chooseProgram && status?.login === "unknown") return recheck;
     return (
       <>
-        {status.login === "unauthenticated" ? copy.loginElsewhere : copy.loginUnknown}
+        {status?.login === "unauthenticated" ? copy.loginElsewhere : copy.loginUnknown}
         {recheck}
       </>
     );
+  }
   return (
-    <>
-      <Button
-        size="sm"
-        kind="primary"
-        onClick={() => (methods.length === 1 ? login(first.id) : setChooser(true))}
-      >
-        {copy.login}
-      </Button>
-      {chooser && (
-        <Sheet
-          label={copy.chooseLogin}
-          width={400}
-          className="ai-sheet"
-          onClose={() => setChooser(false)}
-        >
-          <h3>{copy.chooseLogin}</h3>
-          {methods.map(({ id, name }) => (
-            <button className="pk" type="button" key={id} onClick={() => login(id)}>
-              <span className="el">{name}</span>
-              <span className="sp" />
-              <Icon name="cr" size="s" />
-            </button>
-          ))}
-          <div className="bs">
-            <Button size="lg" onClick={() => setChooser(false)}>
-              {copy.cancel}
-            </Button>
-          </div>
-        </Sheet>
-      )}
-    </>
+    <Button size="sm" kind="primary" onClick={() => view.startLogin(id, method)}>
+      {copy.login}
+    </Button>
   );
 }

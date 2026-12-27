@@ -91,7 +91,7 @@ function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">
 }
 
 export class Host {
-  private readonly config: Runtime;
+  private config: Runtime;
   private readonly hooks: Hooks;
   private worker?: ReturnType<typeof launch>;
   private opening?: Promise<void>;
@@ -101,7 +101,18 @@ export class Host {
     this.hooks = hooks;
   }
 
-  start() {
+  get realAI() {
+    return this.config.ai.mode === "external";
+  }
+
+  start(config?: Runtime) {
+    if (config) {
+      if (this.worker || this.opening) throw new ServiceError("busy");
+      this.config = config;
+      // A different database has its own sequence space. Never replay the
+      // previous database's cursor against it.
+      this.seq = undefined;
+    }
     if (this.opening) return this.opening;
     const opening = this.connect().catch((error) => {
       if (this.opening === opening) this.opening = undefined;

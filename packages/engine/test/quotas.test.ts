@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { trace } from "@olivercode/testing-agent";
+import { waitFor } from "../../testing-agent/test/wait.ts";
 import { hasQuota } from "../src/reminders.ts";
 import { fixture } from "./fixture.ts";
 
@@ -79,7 +80,7 @@ for (const scenario of ["task", "global", "unknown", "empty", "revoked", "stop",
     assert.ok(trace(agentDir).filter((l) => l === "quota").length >= 2);
     const again = scenario === "task" || scenario === "global";
     if (again) await wait("quota_exhausted");
-    await t.waitFor(async () => {
+    await waitFor(t, async () => {
       const result = await conversation();
       assert.equal(result.task.state, "quota_exhausted");
       assert.equal(result.task.box, "active");

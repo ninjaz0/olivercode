@@ -195,11 +195,20 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
         );
     }
   }
+  function clearNotices() {
+    for (const item of notices.values()) {
+      item.removeAllListeners("click");
+      item.removeAllListeners("action");
+      item.close();
+    }
+    notices.clear();
+  }
   return {
     refresh,
     setBadge,
     update,
     load(items: Task[]) {
+      clearNotices();
       tasks.clear();
       limited.clear();
       for (const task of items) {
@@ -220,7 +229,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
     },
     close() {
       awake(false);
-      for (const item of notices.values()) item.close();
+      clearNotices();
       setBadge(0);
       tray.destroy();
     },

@@ -1,13 +1,21 @@
-import type { EnginePort } from "@olivercode/contracts";
+import type { AgentStatus, AppClient, EnginePort } from "@olivercode/contracts";
 import { useSyncExternalStore } from "react";
 import { go } from "../../../app/route.ts";
 import { issue } from "../../../composer/model.ts";
 import { errorCode, words } from "../../../composer/text.ts";
+import { type LoginWindow, openLoginWindow } from "./terminalLogin.ts";
 import { copy } from "./text.ts";
 
 export function openAgent(agentId: string) {
   go({ page: "settings", section: `ai/agent/${agentId}` });
 }
+
+export function loginMethod(terminalLogin: boolean, status?: AgentStatus) {
+  if (terminalLogin) return { type: "terminal" } as const;
+  const first = status?.loginMethods[0];
+  if (first) return { type: "browser", methodId: first.id } as const;
+}
+export type LoginMethod = NonNullable<ReturnType<typeof loginMethod>>;
 
 export type AccountAction = "inspect" | "refresh_quota" | "logout" | "login";
 export interface Failure {
@@ -37,10 +45,15 @@ export function accountFailure(action: AccountAction, error: unknown) {
   if (code === "timeout" && (action === "inspect" || action === "refresh_quota")) return "unknown";
 }
 type Login =
+  | LoginWindow
   | { state: "pending"; commandId: string; cancelling: boolean; cancelFailed?: boolean }
   | { state: "cancelled"; commandId: string }
   | { state: "failed"; methodId: string; failure: Failure }
   | { state: "done" };
+
+export function loggingIn(login?: Login) {
+  return login?.state === "pending" || login?.state === "terminal";
+}
 
 // A sign-in can outlive every mounted page. Only the matching command may finish it.
 class Logins {
@@ -62,10 +75,16 @@ class Logins {
     for (const fn of this.listeners) fn();
   }
   clear(id: string) {
-    if (this.state.has(id) && this.state.get(id)?.state !== "pending") this.set(id);
+    if (this.state.has(id) && !loggingIn(this.state.get(id))) this.set(id);
+  }
+  signIn(agentId: string, method: LoginMethod, terminal: AppClient["terminal"]) {
+    if (loggingIn(this.state.get(agentId))) return;
+    if (method.type === "terminal")
+      openLoginWindow(this.engine, terminal, agentId, (value) => this.set(agentId, value));
+    else void this.start(agentId, method.methodId);
   }
   async start(agentId: string, methodId: string) {
-    if (this.state.get(agentId)?.state === "pending") return;
+    if (loggingIn(this.state.get(agentId))) return;
     const commandId = crypto.randomUUID();
     this.set(agentId, { state: "pending", commandId, cancelling: false });
     try {
@@ -86,6 +105,7 @@ class Logins {
   }
   async cancel(agentId: string) {
     const login = this.state.get(agentId);
+    if (login?.state === "terminal") return login.close();
     if (login?.state !== "pending" || login.cancelling) return;
     const { commandId } = login;
     const cancelling = { ...login, cancelling: true, cancelFailed: false };

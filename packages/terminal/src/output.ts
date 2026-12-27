@@ -1,13 +1,43 @@
-// Only forward complete display instructions. Do not let the renderer answer terminal
-// queries, open links or dispatch host commands, including sequences split across reads.
+// Project terminals accept only complete display instructions. Sign-in adds
+// cursor position queries and explicit web links, never host commands.
 const display =
   /^(?:[\d;:]*[ABCDEFGHJKLMPSTXZ`adefghilmrsu@]|\?(?:1|7|12|25|47|1047|1048|1049|2004)[hl])$/;
 const control = /[\p{Cc}\p{Bidi_Control}]/gu;
 
+const closeLink = "\x1b]8;;\x1b\\";
+function loginLink(body: string) {
+  if (!body.startsWith("8;")) return "";
+  const separator = body.indexOf(";", 2);
+  if (separator < 0) return "";
+  const target = body.slice(separator + 1);
+  if (!/^https?:\/\//i.test(target) || /[\s\\\p{Cc}\p{Bidi_Control}]/u.test(target))
+    return closeLink;
+  const url = URL.parse(target);
+  if (!url?.hostname || url.username || url.password) return closeLink;
+  // Drop caller-supplied OSC parameters (including link identities).
+  return `\x1b]8;;${url.href}\x1b\\`;
+}
+
 export class OutputFilter {
+  private readonly login: boolean;
+  private cursorAnswered = false;
+  private body?: string;
+  constructor(login = false) {
+    this.login = login;
+  }
+  // ConPTY may ask before the CLI starts. Do not also ask xterm to answer.
+  answeredStartupCursor() {
+    this.cursorAnswered = true;
+  }
   private state: "text" | "escape" | "csi" | "string" | "end" | "charset" = "text";
   private params = "";
   private osc = false;
+  clear() {
+    this.body = undefined;
+    this.params = "";
+    this.state = "text";
+    this.cursorAnswered = false;
+  }
   push(data: string) {
     let result = "";
     let start = 0;
@@ -25,9 +55,17 @@ export class OutputFilter {
           char === "\x9c" ||
           (char === "\x07" && this.osc) ||
           (this.state === "end" && char === "\\")
-        )
+        ) {
+          if (this.body !== undefined) result += loginLink(this.body);
+          this.body = undefined;
           this.state = "text";
-        else this.state = char === "\x1b" ? "end" : "string";
+        } else {
+          if (this.body !== undefined) {
+            if (this.state === "end" || this.body.length >= 8192) this.body = undefined;
+            else if (char !== "\x1b") this.body += char;
+          }
+          this.state = char === "\x1b" ? "end" : "string";
+        }
         continue;
       }
       if (char === "\x1b") {
@@ -43,6 +81,7 @@ export class OutputFilter {
       if ("\x90\x98\x9d\x9e\x9f".includes(char) || (esc && "]PX^_".includes(char))) {
         this.state = "string";
         this.osc = char === "]" || char === "\x9d";
+        this.body = this.login && this.osc ? "" : undefined;
         continue;
       }
       if (esc) {
@@ -51,7 +90,12 @@ export class OutputFilter {
       } else if (this.state === "charset") this.state = "text";
       else if (this.state === "csi") {
         if (char >= "@" && char <= "~") {
-          if (display.test(this.params + char)) result += `\x1b[${this.params}${char}`;
+          const sequence = this.params + char;
+          if (display.test(sequence)) result += `\x1b[${sequence}`;
+          else if (this.login && (sequence === "6n" || sequence === "?6n")) {
+            if (!this.cursorAnswered) result += `\x1b[${sequence}`;
+            this.cursorAnswered = false;
+          }
           this.state = "text";
         } else if (this.params.length < 128 && char >= " " && char <= "?") this.params += char;
         else this.state = "text";
@@ -76,9 +120,20 @@ export class Replay {
   private lines = 0;
   private tail = "";
   seq = 0;
+  private liveOnly = false;
+  // Login windows retain only the prefix before the first subscriber sync.
+  // Keep the sequence increasing so subsequent live events are ordered.
+  forget() {
+    this.liveOnly = true;
+    for (const chunk of this.chunks) chunk.bytes.fill(0);
+    this.chunks = [];
+    this.head = this.bytes = this.lines = 0;
+    this.tail = "";
+  }
   append(data: string) {
     if (!data) return;
     this.seq++;
+    if (this.liveOnly) return;
     const bytes = Buffer.from(data);
     const lines = countLF(bytes);
     this.bytes += bytes.length;

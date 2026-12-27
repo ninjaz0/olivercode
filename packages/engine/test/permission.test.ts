@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { Approval } from "@olivercode/contracts";
 import { trace } from "@olivercode/testing-agent";
+import { waitFor } from "../../testing-agent/test/wait.ts";
 import { editTarget, safeEdit } from "../src/permission.ts";
 import { fixture, temporary } from "./fixture.ts";
 
@@ -88,7 +89,7 @@ test("edit permits only known edits, a bundled command stays pending until all, 
     text: "编辑",
   });
   await wait("awaiting_approval");
-  await t.waitFor(() => assert.ok(trace(agentDir).some((l) => l.includes("allow:1"))));
+  await waitFor(t, () => assert.ok(trace(agentDir).some((l) => l.includes("allow:1"))));
   const pending = await wait("awaiting_approval");
   assert.equal(pending.task.pending, "附带命令");
   assert.equal(pending.task.commands[0]?.name, "help");
@@ -116,12 +117,12 @@ for (const conflict of ["manual", "stop", "mode", "none"] as const)
     const a = first.entries.find((e) => e.kind === "approval");
     assert.ok(a?.kind === "approval");
     await send({ type: "set_permission", commandId: "a", taskId: "t", permission: "auto" });
-    await t.waitFor(() => assert.ok(trace(agentDir).includes("review")));
+    await waitFor(t, () => assert.ok(trace(agentDir).includes("review")));
     if (conflict === "mode") {
       await send({ type: "set_permission", commandId: "ask", taskId: "t", permission: "ask" });
       const sent = await send({ type: "steer", commandId: "more", taskId: "t", text: "补充" });
       assert.ok(sent.type === "receipt" && sent.status === "done");
-      await t.waitFor(() => assert.ok(trace(agentDir).includes("review returned")));
+      await waitFor(t, () => assert.ok(trace(agentDir).includes("review returned")));
       const pending = await wait("awaiting_approval");
       assert.equal(pending.entries.find((e) => e.kind === "approval")?.approval.status, "pending");
     }

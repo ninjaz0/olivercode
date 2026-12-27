@@ -4,6 +4,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  Menu,
   nativeTheme,
   powerMonitor,
   screen,
@@ -13,6 +14,7 @@ import type { z } from "zod";
 import { attachBridge } from "./bridge.ts";
 import { appDirectory, devDirectory, runtime } from "./config.ts";
 import { Host } from "./host.ts";
+import { createModeSwitch, readRealAI, rememberMode } from "./modes.ts";
 import { declareScheme, home, isolated, lockContents, serveUI } from "./pages.ts";
 import { createPreview } from "./preview.ts";
 import { createQuitFlow } from "./quit.ts";
@@ -26,7 +28,9 @@ import { channel, type Push, parseEvent } from "./wire.ts";
 type ShellEvent = z.infer<typeof ShellApi.events>;
 const mac = process.platform === "darwin";
 app.setName(text.app);
-const dataDir = app.isPackaged ? appDirectory(app.getPath("appData")) : devDirectory(__dirname);
+const dataDir = app.isPackaged
+  ? appDirectory(() => app.getPath("appData"))
+  : devDirectory(__dirname);
 app.setPath("userData", dataDir);
 app.setPath("sessionData", dataDir);
 app.setPath("crashDumps", dataDir);
@@ -69,16 +73,19 @@ async function start() {
   });
   if (saved?.maximized) win.maximize();
   lockContents(win.webContents, () => false);
-  const config = runtime(dataDir, __dirname, app.isPackaged);
+  const config = (confirmed: boolean) => runtime(dataDir, __dirname, app.isPackaged, confirmed);
   let settings = AppSettings.parse({});
   let accepting = false;
+  let replacing = false;
   let shuttingDown = false;
   let finished = false;
   let closing = false;
   const keys = new QuitKeys();
 
   function publish(push: Push) {
-    if (!win.isDestroyed() && win.webContents.getURL() === home)
+    // Crash recovery replays events into the same document. Mode changes must
+    // keep the new database's events away from the previous document.
+    if (!replacing && !win.isDestroyed() && win.webContents.getURL() === home)
       win.webContents.send(channel.event, parseEvent(push));
   }
   const shell = (event: ShellEvent) => publish({ service: "shell", event });
@@ -107,12 +114,14 @@ async function start() {
   }
   let dirty = false;
   let quitSheet = false;
+  let unresponsive = false;
   const quitFlow = createQuitFlow({
     canAskUI() {
-      if (win.webContents.isCrashed() || !accepting) return false;
+      if (unresponsive || win.webContents.isCrashed() || !accepting) return false;
       if (dirty && (!win.isVisible() || win.isMinimized())) show();
       return win.isVisible() && !win.isMinimized();
     },
+    probe: (id) => win.webContents.send(channel.quit, id),
     askUI: () => shell({ type: "quit_requested" }),
     async askSystem() {
       if (dirty) return false;
@@ -134,7 +143,8 @@ async function start() {
       accepting = false;
       recovery.close();
       rendererRecovery.close();
-      setImmediate(() => void finish());
+      const stopped = modes.close();
+      setImmediate(() => void finish(stopped));
     },
   });
   attachKeys(win.webContents);
@@ -148,7 +158,7 @@ async function start() {
       shell({ type: "notice", title, body, taskId });
     },
   });
-  const host = new Host(config, {
+  const host = new Host(config(false), {
     ready(snapshot) {
       settings = snapshot.settings;
       system.load(snapshot.tasks);
@@ -178,7 +188,7 @@ async function start() {
   const recovery = createRecovery({
     start: () => host.start(),
     recovered() {
-      accepting = true;
+      if (!replacing) accepting = true;
       void log.write("engine_recovered");
     },
     async notify(signal) {
@@ -249,11 +259,11 @@ async function start() {
     );
   }
 
-  async function finish() {
+  async function finish(stopped: Promise<void>) {
     keys.reset();
     preview.close();
     try {
-      await Promise.all([save(), host.close()]);
+      await Promise.all([save(), stopped.finally(() => host.close())]);
     } catch {
       await log.write("shutdown_failed");
       if (!shuttingDown)
@@ -300,7 +310,13 @@ async function start() {
   win.on("minimize", () => {
     if (!quitSheet) void quitFlow.fallback();
   });
-  win.on("unresponsive", () => void quitFlow.fallback());
+  win.on("unresponsive", () => {
+    unresponsive = true;
+    void quitFlow.fallback();
+  });
+  win.on("responsive", () => {
+    unresponsive = false;
+  });
   win.on("focus", windowEvent);
   win.on("blur", windowEvent);
   win.on("resize", moved);
@@ -309,6 +325,20 @@ async function start() {
   screen.on("display-metrics-changed", reposition);
   nativeTheme.on("updated", applyTheme);
   win.webContents.on("page-title-updated", (event) => event.preventDefault());
+  // The page cannot read the clipboard. The system menu pastes on the user's own click.
+  win.webContents.on("context-menu", (_event, { isEditable, editFlags, selectionText }) => {
+    if (!isEditable && !selectionText.trim()) return;
+    const items: Electron.MenuItemConstructorOptions[] = isEditable
+      ? [
+          { role: "cut", label: text.cut, enabled: editFlags.canCut },
+          { role: "copy", label: text.copy, enabled: editFlags.canCopy },
+          { role: "paste", label: text.paste, enabled: editFlags.canPaste },
+          { type: "separator" },
+          { role: "selectAll", label: text.selectAll, enabled: editFlags.canSelectAll },
+        ]
+      : [{ role: "copy", label: text.copy, enabled: editFlags.canCopy }];
+    Menu.buildFromTemplate(items).popup({ window: win });
+  });
   win.webContents.on("will-prevent-unload", (event) => {
     if (closing) event.preventDefault();
   });
@@ -317,16 +347,61 @@ async function start() {
     quitSheet = false;
     void log.write("renderer_failed");
     preview.close();
-    void quitFlow.fallback();
-    if (!closing) rendererRecovery.crashed();
+    void quitFlow.lost();
+    if (!closing && !replacing) rendererRecovery.crashed();
   });
   win.webContents.on("did-finish-load", () => {
+    unresponsive = false;
     void win.webContents.insertCSS(
       ".hd{app-region:drag}.hd :is(button,input,select,textarea,a,[role=button]){app-region:no-drag}",
     );
     windowEvent();
   });
-  attachBridge({
+  const modes = createModeSwitch(app.isPackaged, {
+    current: () => host.realAI,
+    available: () =>
+      accepting &&
+      !dirty &&
+      !quitFlow.pending() &&
+      !unresponsive &&
+      win.isVisible() &&
+      !win.isMinimized() &&
+      bridge.canSwitch(),
+    count: system.count,
+    prompt,
+    async stop() {
+      accepting = false;
+      replacing = true;
+      preview.close();
+      system.load([]);
+      await host.close();
+    },
+    start: (enabled) => host.start(config(enabled)),
+    remember: (enabled) => rememberMode(dataDir, enabled),
+    async reload() {
+      // Only a newly committed document may use the replacement worker.
+      const resume = () => {
+        replacing = false;
+        if (!closing) accepting = true;
+      };
+      win.webContents.once("did-navigate", resume);
+      try {
+        await win.loadURL(home);
+      } catch {
+        if (!closing) rendererRecovery.crashed();
+      }
+    },
+    failed(recovered) {
+      void log.write("engine_failed");
+      void prompt({
+        type: "error",
+        message: recovered ? text.modeFailed : text.modeSaveFailed,
+      }).finally(() => {
+        if (!recovered) quitFlow.shutdown();
+      });
+    },
+  });
+  const bridge = attachBridge({
     win,
     host,
     system,
@@ -334,7 +409,9 @@ async function start() {
     log,
     dataDir,
     settings: () => settings,
+    setRealAI: modes.change,
     quit: quitFlow.fromUI,
+    quitReady: quitFlow.ready,
     quitSheet(visible, editing) {
       dirty = editing;
       quitSheet = visible;
@@ -342,7 +419,19 @@ async function start() {
     },
     accepting: () => accepting,
   });
-  await host.start();
+  const remembered = app.isPackaged && (await readRealAI(dataDir));
+  if (closing) return;
+  if (remembered) {
+    try {
+      await host.start(config(true));
+    } catch {
+      if (closing) return;
+      await rememberMode(dataDir, false);
+      await host.start(config(false));
+      void log.write("engine_failed");
+      void prompt({ type: "error", message: text.modeFailed });
+    }
+  } else await host.start();
   if (closing) return;
   accepting = true;
   await win.loadURL(home);

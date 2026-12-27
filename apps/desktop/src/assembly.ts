@@ -11,14 +11,15 @@ import {
 } from "@olivercode/contracts";
 import { type Engine, openEngine } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
-import { createSetup } from "@olivercode/setup";
+import { createSetup, getLogin } from "@olivercode/setup";
 import { createTerminals, loginShell } from "@olivercode/terminal";
 import type { Script, Step } from "@olivercode/testing-agent";
 import { createTools } from "@olivercode/tools";
 import { z } from "zod";
-import { adapterEnvironment, type Runtime } from "./config.ts";
+import { adapterEnvironment, modePaths, type Runtime } from "./config.ts";
 import { fileTarget, localPath } from "./policy.ts";
 import { agentProvider, setupOptions } from "./programs.ts";
+import { modeSeeds } from "./seeds.ts";
 import { atomic, createSettings, readJson } from "./storage.ts";
 import type { Grants } from "./transport.ts";
 import { type Call, invoke, type Push } from "./wire.ts";
@@ -70,21 +71,23 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
   current = AppSettings.parse(await settings.handlers.get({}));
   const tools = createTools({ dataDir: join(root, "tools"), builtinDir: config.builtinDir });
   const demo = config.ai.mode === "simulation";
+  const paths = modePaths(root, config.ai.mode);
+  const seeds = await modeSeeds(root, !demo, tools);
   // Startup recovery owns the toolbox until openEngine resolves. No page can
   // enqueue a new prepare operation during the orphan scan.
   engine = await openEngine({
-    dataDir: join(root, "engine"),
+    dataDir: paths.engine,
     gitPath: config.gitPath,
     agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
     maxFileMegabytes: current.maxFileMegabytes,
     keepBackupsDays: current.keepBackupsDays,
     autoResumeQuota: () => current.autoResumeQuota,
-    resolveSeed: tools.resolveSeed,
-    releaseSeed: tools.releaseSeed,
-    listSeeds: tools.listSeeds,
+    resolveSeed: seeds.resolveSeed,
+    releaseSeed: seeds.releaseSeed,
+    listSeeds: seeds.listSeeds,
   });
 
-  const index = join(root, "selected.json");
+  const index = paths.selected;
   const known = new Set(await readJson(index, z.array(z.string()), []));
   const cursor = await engine.request({ type: "events", after: 0, limit: 1 });
   if (cursor.type !== "events") throw new ServiceError("invalid_response");
@@ -143,7 +146,12 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
     tools,
     setup,
     files: createFiles({ scratchDir, isTrusted }),
-    terminal: createTerminals({ isTrusted, shell }),
+    terminal: createTerminals({
+      isTrusted,
+      shell,
+      // Only real AIs have an account. The page names the AI, never the program.
+      ...(!demo && { loginCommand: (agentId) => getLogin(setup, agentId) }),
+    }),
   };
   const unsubscribe = [
     engine.subscribe((event) => {
@@ -165,6 +173,7 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
   ];
 
   async function request(input: Request, grants: Grants): Promise<Response> {
+    if (input.type === "create" && input.seedId) seeds.check(input.seedId);
     if (input.type === "inspect") await updating;
     if ("projectDir" in input && input.projectDir) {
       const dir = input.projectDir;
@@ -222,6 +231,15 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
     async dispatch(call: Call, grants: Grants = {}) {
       if (call.service === "shell") throw new ServiceError("invalid_service");
       if (call.service === "engine") return request(call.input as Request, grants);
+      if (call.service === "terminal" && call.method === "login" && demo)
+        throw new ServiceError("simulation_only");
+      if (call.service === "tools" && call.method === "prepare") {
+        const result = (await invoke(tools.handlers, call)) as Awaited<
+          ReturnType<typeof tools.handlers.prepare>
+        >;
+        await seeds.prepared(result.seedId);
+        return result;
+      }
       if (call.service === "files" || call.service === "terminal") {
         const { projectDir } = call.input as { projectDir?: string };
         if (projectDir && !(await isTrusted(projectDir)))

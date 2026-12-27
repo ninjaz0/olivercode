@@ -2,9 +2,13 @@ import type { AppClient } from "@olivercode/contracts";
 import { missing } from "./missing.ts";
 
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
-export const shellMock = (): AppClient["shell"] =>
+export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] =>
   missing<AppClient["shell"]>("shell", {
     pathForFile: undefined,
+    openUrl: async ({ url }) => {
+      if (!openLoginLink?.(url)) throw new Error("mock_missing: shell.openUrl");
+      return { ok: true };
+    },
     info: async () => {
       const query = new URLSearchParams(location.search);
       const realAI = query.get("realai");

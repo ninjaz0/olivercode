@@ -4,33 +4,94 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { createQuitFlow } from "../src/quit.ts";
 import { createRecovery } from "../src/recovery.ts";
 
-test("quit waits a second for a visible UI, suppresses duplicates and respects cancellation", async (t) => {
+test("4s timeout owns the confirmation even when a stale page answers during or after cancellation", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const events: string[] = [];
+  const answer = Promise.withResolvers<boolean>();
   const quit = createQuitFlow({
     canAskUI: () => true,
+    probe: (id) => events.push(`probe${id}`),
     askUI: () => events.push("ask"),
     askSystem: async () => {
       events.push("native");
-      return false;
+      return answer.promise;
     },
     finish: () => events.push("stop"),
   });
   quit.request();
   quit.request();
-  t.mock.timers.tick(999);
-  assert.deepEqual(events, ["ask"]);
+  t.mock.timers.tick(3999);
+  assert.deepEqual(events, ["probe1"]);
   t.mock.timers.tick(1);
-  await nextTurn();
-  assert.deepEqual(events, ["ask", "native"]);
-  quit.request();
-  quit.sheet(true);
-  t.mock.timers.tick(30000);
-  quit.sheet(false);
+  quit.ready(1);
   quit.request();
   quit.fromUI();
+  assert.deepEqual(events, ["probe1", "native"]);
+  answer.resolve(false);
+  await nextTurn();
+  quit.ready(1);
+  quit.request();
+  quit.ready(1);
+  assert.deepEqual(events, ["probe1", "native", "probe2"]);
+  quit.ready(2);
+  quit.fromUI();
+  assert.deepEqual(events, ["probe1", "native", "probe2", "ask", "stop"]);
+});
+
+test("a slow visible page wins before 4s and keeps its sheet through hiding or losing responsiveness", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events: string[] = [];
+  const quit = createQuitFlow({
+    canAskUI: () => true,
+    probe: (id) => events.push(`probe${id}`),
+    askUI: () => events.push("ask"),
+    askSystem: async () => {
+      events.push("native");
+      return true;
+    },
+    finish: () => events.push("stop"),
+  });
+  quit.request();
+  t.mock.timers.tick(3999);
+  quit.ready(1);
+  quit.ready(1);
+  t.mock.timers.tick(1001);
+  await quit.fallback();
+  quit.sheet(true);
+  await quit.fallback();
+  quit.request();
+  t.mock.timers.tick(30000);
+  assert.deepEqual(events, ["probe1", "ask"]);
+  quit.sheet(false);
+  quit.request();
+  quit.ready(2);
+  quit.fromUI();
   quit.shutdown();
-  assert.deepEqual(events, ["ask", "native", "ask", "ask", "stop"]);
+  assert.deepEqual(events, ["probe1", "ask", "probe2", "ask", "stop"]);
+});
+
+test("unresponsive or hidden pages yield to the system immediately", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const events: string[] = [];
+  let visible = true;
+  const quit = createQuitFlow({
+    canAskUI: () => visible,
+    probe: (id) => events.push(`probe${id}`),
+    askUI: () => assert.fail(),
+    askSystem: async () => {
+      events.push("native");
+      return false;
+    },
+    finish: () => assert.fail(),
+  });
+  quit.request();
+  await quit.fallback();
+  quit.ready(1);
+  visible = false;
+  quit.request();
+  await nextTurn();
+  t.mock.timers.tick(4000);
+  assert.deepEqual(events, ["probe1", "native", "native"]);
 });
 
 test("losing the renderer falls back once, shutdown does not wait for an open dialog", async () => {
@@ -39,6 +100,7 @@ test("losing the renderer falls back once, shutdown does not wait for an open di
     stops = 0;
   const quit = createQuitFlow({
     canAskUI: () => true,
+    probe: () => {},
     askUI: () => {},
     askSystem: () => {
       asks++;
@@ -47,8 +109,9 @@ test("losing the renderer falls back once, shutdown does not wait for an open di
     finish: () => stops++,
   });
   quit.request();
+  quit.ready(1);
   quit.sheet(true);
-  const native = quit.fallback();
+  const native = quit.lost();
   await quit.fallback();
   quit.shutdown();
   assert.equal(stops, 1);

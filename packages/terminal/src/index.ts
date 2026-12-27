@@ -1,6 +1,7 @@
-import { lstatSync, realpathSync } from "node:fs";
-import { userInfo } from "node:os";
-import { isAbsolute, win32 } from "node:path";
+import { lstatSync, mkdtempSync, realpathSync } from "node:fs";
+import { rm } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import { isAbsolute, join, win32 } from "node:path";
 import {
   type Service,
   ServiceError,
@@ -9,6 +10,7 @@ import {
 } from "@olivercode/contracts";
 import { type IPty, spawn } from "node-pty";
 import { conptyStartup } from "./conpty.ts";
+import { type LoginCommand, loginPlan } from "./login.ts";
 import { OutputFilter, Replay } from "./output.ts";
 import { endTree, systemTool } from "./tree.ts";
 import { LocalPages } from "./urls.ts";
@@ -23,6 +25,7 @@ interface Shell {
 export interface TerminalOptions {
   isTrusted: (realProjectDir: string) => boolean | Promise<boolean>;
   shell?: Shell;
+  loginCommand?: (agentId: string) => LoginCommand | undefined | Promise<LoginCommand | undefined>;
 }
 export function loginShell(platform: NodeJS.Platform = process.platform): Shell {
   if (platform === "win32")
@@ -70,7 +73,9 @@ interface Session {
   startup?: ReturnType<typeof conptyStartup>;
   history: Replay;
   flush: () => void;
-  pages: LocalPages;
+  pages?: LocalPages;
+  timeout?: NodeJS.Timeout;
+  cleanup?: Promise<void>;
   exit: Promise<void>;
   closing?: Promise<{ ok: true }>;
   inputs: Promise<unknown>;
@@ -78,11 +83,23 @@ interface Session {
 
 export function createTerminals(options: TerminalOptions): Terminals {
   const sessions = new Map<string, Session>();
-  const opening = new Map<string, symbol>();
+  const opening = new Map<
+    string,
+    symbol | { agentId: string; result: Promise<TerminalInfo>; cancel: () => void }
+  >();
+  const signingIn = new Map<string, Promise<TerminalInfo>>();
   const listeners = new Set<Listener>();
   let closed = false;
   const emit = (event: Parameters<Listener>[0]) => {
-    for (const l of listeners) l(event);
+    // A window can disappear while the PTY is flushing its final output.
+    // A failed notification must not prevent teardown of a sign-in process.
+    for (const listener of listeners) {
+      try {
+        listener(event);
+      } catch {
+        listeners.delete(listener);
+      }
+    }
   };
   const available = () => {
     if (closed) throw new ServiceError("closed");
@@ -97,19 +114,40 @@ export function createTerminals(options: TerminalOptions): Terminals {
     if (!session) throw new ServiceError("terminal_missing");
     return session;
   };
+  function cleanup(session: Session) {
+    if (!session.info.loginAgentId) return;
+    clearTimeout(session.timeout);
+    session.history.forget();
+    session.cleanup ??= (async () => {
+      const { root } = session;
+      if (!lstatSync(root.cwd, { throwIfNoEntry: false })) return;
+      if (!same(root, directory(root.cwd))) throw new ServiceError("unsafe_path");
+      await rm(root.cwd, { recursive: true, force: true, maxRetries: 5 });
+    })().catch((error) => {
+      // A later close or replacement can retry once the directory is available.
+      session.cleanup = undefined;
+      throw error;
+    });
+    return session.cleanup;
+  }
   function attach(child: IPty, root: Root, info: TerminalInfo) {
     const { terminalId } = info;
-    const filter = new OutputFilter();
+    const login = !!info.loginAgentId;
+    const filter = new OutputFilter(login);
     const history = new Replay();
     let pending = "";
     let timer: NodeJS.Timeout | undefined;
     const update = (changes: Partial<TerminalInfo>) => {
       session.info = { ...session.info, ...changes };
-      emit({ type: "terminal", terminal: session.info });
+      // A sign-in closed by the service has a single "closed" notification.
+      // Only a natural exit should trigger the view's exit-status handler.
+      if (!login || !session.closing) emit({ type: "terminal", terminal: session.info });
     };
-    const pages = new LocalPages((urls) => {
-      if (urls.join() !== session.info.urls.join()) update({ urls });
-    });
+    const pages = login
+      ? undefined
+      : new LocalPages((urls) => {
+          if (urls.join() !== session.info.urls.join()) update({ urls });
+        });
     const flush = () => {
       clearTimeout(timer);
       timer = undefined;
@@ -117,14 +155,19 @@ export function createTerminals(options: TerminalOptions): Terminals {
       pending = "";
       if (!data) return;
       history.append(data);
-      pages.observe(data);
+      pages?.observe(data);
       emit({ type: "output", terminalId, seq: history.seq, data });
     };
     const exit = Promise.withResolvers<void>();
     const session: Session = {
       child,
       startup:
-        process.platform === "win32" ? conptyStartup((reply) => child.write(reply)) : undefined,
+        process.platform === "win32"
+          ? conptyStartup((reply) => {
+              if (reply === "\x1b[1;1R") filter.answeredStartupCursor();
+              child.write(reply);
+            })
+          : undefined,
       info,
       root,
       history,
@@ -134,6 +177,12 @@ export function createTerminals(options: TerminalOptions): Terminals {
       inputs: Promise.resolve(),
     };
     sessions.set(terminalId, session);
+    if (login) {
+      session.timeout = setTimeout(() => {
+        void close(session).catch(() => {});
+      }, 10 * 60_000);
+      session.timeout.unref();
+    }
     const data = child.onData((raw) => {
       session.startup?.receive(raw);
       pending += filter.push(raw);
@@ -144,8 +193,11 @@ export function createTerminals(options: TerminalOptions): Terminals {
       session.startup?.finish();
       data.dispose();
       end.dispose();
+      filter.clear();
       flush();
-      pages.close();
+      pages?.close();
+      // The view may still display exit status. Retain no sign-in output.
+      void cleanup(session)?.catch(() => {});
       exit.resolve();
       update({ running: false, exitCode, urls: [] });
     });
@@ -154,11 +206,13 @@ export function createTerminals(options: TerminalOptions): Terminals {
   }
   function close(session: Session) {
     session.startup?.finish();
+    if (session.info.loginAgentId) session.history.forget();
     session.closing ??= (async () => {
       if (session.info.running)
         await endTree(session.child.pid, () => !session.info.running, session.exit);
-      session.pages.close();
+      session.pages?.close();
       session.flush();
+      await cleanup(session);
       sessions.delete(session.info.terminalId);
       emit({ type: "closed", terminalId: session.info.terminalId });
       return { ok: true as const };
@@ -233,9 +287,83 @@ export function createTerminals(options: TerminalOptions): Terminals {
         }
         return info;
       },
-      // The engine line replaces this with the real sign-in window.
-      async login() {
-        throw new ServiceError("not_implemented");
+      async login({ terminalId, agentId, cols, rows }) {
+        available();
+        const provide = options.loginCommand;
+        if (!provide) throw new ServiceError("unsupported");
+        const existing = sessions.get(terminalId);
+        if (existing?.info.loginAgentId === agentId) {
+          if (existing.closing) throw new ServiceError("terminal_stopped");
+          return existing.info;
+        }
+        const pending = opening.get(terminalId);
+        if (pending && typeof pending !== "symbol" && pending.agentId === agentId)
+          return pending.result;
+        if (pending || existing) throw new ServiceError("terminal_exists");
+
+        // A reloaded page chooses a fresh ID. Reserve it before any await,
+        // and serialize replacements per AI, including the previous teardown.
+        const cancelled = Promise.withResolvers<undefined>();
+        const check = () => {
+          available();
+          if (opening.get(terminalId) !== request) throw new ServiceError("terminal_stopped");
+        };
+        const start = async (): Promise<TerminalInfo> => {
+          check();
+          const old = [...sessions.values()].find((s) => s.info.loginAgentId === agentId);
+          if (old) {
+            await close(old);
+            check();
+          }
+          let command: LoginCommand | undefined;
+          try {
+            command = await Promise.race([provide(agentId), cancelled.promise]);
+          } catch {
+            throw new ServiceError("terminal_start_failed");
+          }
+          check();
+          if (!command) throw new ServiceError("unsupported");
+          let cwd: string | undefined;
+          let child: IPty;
+          let root: Root;
+          try {
+            const plan = loginPlan(command, process.platform);
+            const parent = directory(command.cwdParent ?? tmpdir());
+            cwd = mkdtempSync(join(parent.cwd, "login-"));
+            root = directory(cwd);
+            child = spawn(plan.file, plan.args, {
+              name: "xterm-256color",
+              cols,
+              rows,
+              cwd: root.cwd,
+              env: plan.env,
+              useConpty: true,
+            });
+          } catch {
+            if (cwd) await rm(cwd, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
+            throw new ServiceError("terminal_start_failed");
+          }
+          return attach(child, root, {
+            terminalId,
+            loginAgentId: agentId,
+            projectDir: root.cwd,
+            title: "登录",
+            running: true,
+            startedAt: Date.now(),
+            urls: [],
+          }).info;
+        };
+        const previous = signingIn.get(agentId) ?? Promise.resolve();
+        const result = previous.then(start, start);
+        const request = { agentId, result, cancel: () => cancelled.resolve(undefined) };
+        opening.set(terminalId, request);
+        signingIn.set(agentId, result);
+        try {
+          return await result;
+        } finally {
+          if (opening.get(terminalId) === request) opening.delete(terminalId);
+          if (signingIn.get(agentId) === result) signingIn.delete(agentId);
+        }
       },
       async input({ terminalId, data }) {
         const session = get(terminalId);
@@ -244,7 +372,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
           .then(async () => {
             running(session);
             if (session.startup) await session.startup.ready;
-            await trusted(session.root);
+            if (!session.info.loginAgentId) await trusted(session.root);
             running(session);
             try {
               session.child.write(data);
@@ -273,7 +401,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
         if (root) await trusted(root);
         const terminals: TerminalInfo[] = [];
         for (const session of sessions.values()) {
-          if (root && !same(session.root, root)) continue;
+          if (session.info.loginAgentId || (root && !same(session.root, root))) continue;
           if (!root) {
             try {
               await trusted(session.root);
@@ -287,13 +415,18 @@ export function createTerminals(options: TerminalOptions): Terminals {
       },
       async replay({ terminalId }) {
         const session = get(terminalId);
-        await trusted(session.root);
+        available();
+        if (!session.info.loginAgentId) await trusted(session.root);
         if (sessions.get(terminalId) !== session) throw new ServiceError("terminal_missing");
         session.flush();
-        return session.history.snapshot();
+        const replay = session.history.snapshot();
+        if (session.info.loginAgentId) session.history.forget();
+        return replay;
       },
       async close({ terminalId }) {
+        const pending = opening.get(terminalId);
         opening.delete(terminalId);
+        if (pending && typeof pending !== "symbol") pending.cancel();
         const session = sessions.get(terminalId);
         return session ? close(session) : { ok: true };
       },
@@ -305,6 +438,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
     },
     async close() {
       closed = true;
+      for (const pending of opening.values()) if (typeof pending !== "symbol") pending.cancel();
       const results = await Promise.allSettled([...sessions.values()].map(close));
       listeners.clear();
       if (results.some((r) => r.status === "rejected"))

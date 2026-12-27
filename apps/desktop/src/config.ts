@@ -29,14 +29,25 @@ export const Runtime = z.strictObject({
 });
 export type Runtime = z.infer<typeof Runtime>;
 
-export function appDirectory(appData: string) {
+// Keep existing simulation data in place. Only a database can grant trust.
+// The matching index records native picks.
+export function modePaths(root: string, mode: Runtime["ai"]["mode"]) {
+  const demo = mode === "simulation";
+  return {
+    engine: join(root, demo ? "engine" : "engine-real"),
+    selected: join(root, demo ? "selected.json" : "selected-real.json"),
+  };
+}
+
+export function appDirectory(fallback: () => string) {
   // Resolve the OS user's home, independently of Chromium's --user-data-dir.
+  // Electron's appData lookup can throw before a new Windows profile exists.
   const base =
     process.platform === "darwin"
       ? join(homedir(), "Library", "Application Support")
       : process.platform === "win32" && process.env.APPDATA && isAbsolute(process.env.APPDATA)
         ? process.env.APPDATA
-        : appData;
+        : fallback();
   const path = join(base, "OliverCode");
   mkdirSync(path, { recursive: true, mode: 0o700 });
   return realpathSync.native(path);
@@ -135,8 +146,7 @@ export function aiEnvironment(home: string, source: NodeJS.ProcessEnv = process.
   if (process.platform === "darwin") env.PATH = macSearchPath(home, source);
   return env;
 }
-export function aiConfig(codeDir: string): Runtime["ai"] {
-  if (process.env.OLIVERCODE_REAL_AI !== "1") return { mode: "simulation" };
+function externalAI(codeDir: string): Runtime["ai"] {
   const homeDir = homedir();
   const program = (name: string) =>
     realpathSync.native(
@@ -152,8 +162,14 @@ export function aiConfig(codeDir: string): Runtime["ai"] {
 }
 
 // Supplied by the host, never by settings, a project or an IPC message from the page.
-export function runtime(dataDir: string, codeDir: string, packaged: boolean): Runtime {
+export function runtime(
+  dataDir: string,
+  codeDir: string,
+  packaged: boolean,
+  confirmed = false,
+): Runtime {
   const script = resolve(codeDir, "fake.mjs");
+  const realAI = packaged ? confirmed : process.env.OLIVERCODE_REAL_AI === "1";
   if (dirname(script) !== codeDir || !statSync(script).isFile()) throw new Error("missing_adapter");
   return Runtime.parse({
     dataDir,
@@ -161,7 +177,7 @@ export function runtime(dataDir: string, codeDir: string, packaged: boolean): Ru
       ? executable(join(codeDir, "git", "bin", process.platform === "win32" ? "git.exe" : "git"))
       : systemGit(),
     builtinDir: join(codeDir, "tools"),
-    ai: packaged ? { mode: "simulation" } : aiConfig(codeDir),
+    ai: realAI ? externalAI(codeDir) : { mode: "simulation" },
     adapter: {
       id: "test",
       executable: executable(

@@ -1,19 +1,21 @@
-import { Fragment, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go, useRoute } from "../../app/route.ts";
 import { useApp } from "../../app/store.ts";
 import { mockScene } from "../../composer/model.ts";
+import { errorCode } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import { useAiResults } from "./AiSearch.tsx";
 import { AiSettings, ImportDialog } from "./ai";
 import { Confirm, type Confirmation } from "./Confirm.tsx";
+import { group, toggle } from "./Controls.tsx";
 import { type Catalog, navigation, type SettingRow, search, sectionOf } from "./catalog.ts";
 import { useManagement } from "./Management.tsx";
 import { type Ask, usePreferenceGroups } from "./Preferences.tsx";
 import { useProjectGroups } from "./Projects.tsx";
 import { sections, shared, words as w } from "./text.ts";
-import { usePreferences } from "./useAction.ts";
+import { useAction, usePreferences, useRead } from "./useAction.ts";
 import "./settings.css";
 
 function Rows({ rows }: { rows: SettingRow[] }) {
@@ -23,6 +25,35 @@ function Rows({ rows }: { rows: SettingRow[] }) {
         <Fragment key={r.id}>{r.content}</Fragment>
       ))}
     </div>
+  );
+}
+
+function useAIMode(active: boolean) {
+  const { shell } = useClient();
+  const { result } = useRead(
+    useCallback(() => shell.info({}), [shell]),
+    active,
+  );
+  const { busy, run } = useAction(shell, "没能切换 AI，请稍后再试。");
+  const enabled = result?.realAI;
+  if (enabled === undefined) return;
+  return toggle(
+    "使用我电脑上的 AI",
+    enabled,
+    (next) => {
+      void run(async () => {
+        try {
+          await shell.setRealAI({ enabled: next });
+        } catch (error) {
+          if (errorCode(error) !== "cancelled") throw error;
+        }
+      });
+    },
+    busy
+      ? "正在切换…"
+      : enabled
+        ? "正在使用你自己的账号和额度。关掉后会回到模拟任务。"
+        : "当前是模拟模式。打开后使用你自己的账号和额度，任务分开保存。",
   );
 }
 
@@ -67,6 +98,7 @@ export default function SettingsPage() {
     trusted: projects.trusted,
   });
   const busy = saving || management.busy;
+  const mode = useAIMode(key === "ai" || !!query);
   const open = (section: string) => {
     setInput("");
     go({ page: "settings", section });
@@ -77,7 +109,7 @@ export default function SettingsPage() {
     arc: management.arc,
     mnt: management.mnt,
     about: management.about,
-    ai: useAiResults(!!query, open),
+    ai: [...(mode ? [group("", mode)] : []), ...useAiResults(!!query, open)],
   };
   const matches = query ? search(catalog, query) : [];
   const agentId =
@@ -157,7 +189,18 @@ export default function SettingsPage() {
             {!ready ? (
               <Empty>{shared.loading}</Empty>
             ) : key === "ai" && !query ? (
-              <AiSettings key={section} initialAgentId={agentId} initialAdd={section === "addai"} />
+              <>
+                <AiSettings
+                  key={section}
+                  initialAgentId={agentId}
+                  initialAdd={section === "addai"}
+                />
+                {mode && !agentId && (
+                  <div className="settings-content" style={{ marginTop: 16 }}>
+                    <Rows rows={[mode]} />
+                  </div>
+                )}
+              </>
             ) : (
               <fieldset
                 className="settings-content"

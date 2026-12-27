@@ -35,8 +35,14 @@ interface MockSession {
   data: string;
   seq: number;
   line: string;
+  timer?: ReturnType<typeof setTimeout>;
 }
-export function terminalMock(): Terminal {
+const loginLink = (id: string) =>
+  `https://example.invalid/authorize?session=${encodeURIComponent(id)}`;
+export function terminalMock(
+  options: { slow?: boolean; failOnce?: boolean; signedIn?: (agentId: string) => void } = {},
+): Terminal & { openLoginLink: (url: string) => boolean } {
+  let fail = options.failOnce;
   const listeners = new Set<Parameters<Terminal["subscribe"]>[0]>();
   const sessions = new Map<string, MockSession>();
   const initialized = new Set<string>();
@@ -47,6 +53,19 @@ export function terminalMock(): Terminal {
     const session = sessions.get(id);
     if (!session) throw new ServiceError("terminal_missing");
     return session;
+  }
+  function finishLogin(session: MockSession, interrupted = false) {
+    const { terminalId, loginAgentId, running } = session.info;
+    if (!loginAgentId || !running || sessions.get(terminalId) !== session) return;
+    clearTimeout(session.timer);
+    const success = !interrupted && !fail;
+    fail = false;
+    if (success) options.signedIn?.(loginAgentId);
+    const data = success ? "\r\nSigned in.\r\n" : "\r\nSign-in failed.\r\n";
+    session.data += data;
+    session.info = { ...session.info, running: false, exitCode: success ? 0 : 1 };
+    publish({ type: "output", terminalId, data, seq: ++session.seq });
+    publish({ type: "terminal", terminal: session.info });
   }
   function seed(projectDir: string) {
     if (initialized.has(projectDir) || !projectDir.endsWith("咖啡店网站")) return;
@@ -83,6 +102,15 @@ export function terminalMock(): Terminal {
     }
   }
   return {
+    openLoginLink(url) {
+      for (const [id, session] of sessions) {
+        if (session.info.loginAgentId && session.info.running && url === loginLink(id)) {
+          finishLogin(session);
+          return true;
+        }
+      }
+      return false;
+    },
     async list({ projectDir }) {
       if (projectDir) seed(projectDir);
       return {
@@ -124,13 +152,26 @@ export function terminalMock(): Terminal {
         running: true,
         urls: [],
       };
-      const data = "Opening browser to sign in…\r\n\r\nPaste code here if prompted > ";
-      sessions.set(terminalId, { info, data, seq: 1, line: "" });
+      const data = [
+        "Opening browser to sign in…",
+        "",
+        color(loginLink(terminalId), 94),
+        "",
+        "Paste code here if prompted > ",
+      ].join("\r\n");
+      const session: MockSession = { info, data, seq: 1, line: "" };
+      sessions.set(terminalId, session);
+      if (!options.slow) session.timer = setTimeout(() => finishLogin(session), 6000);
       publish({ type: "terminal", terminal: info });
       return info;
     },
     async input({ terminalId, data }) {
       const s = get(terminalId);
+      if (s.info.loginAgentId) {
+        const interrupted = data.includes("\x03");
+        if (interrupted || /[\r\n]/.test(data)) finishLogin(s, interrupted);
+        return { ok: true };
+      }
       let output = "";
       for (const c of data.replaceAll("\x1b[200~", "").replaceAll("\x1b[201~", "")) {
         if (c === "\r" || c === "\n" || c === "\x03") {
@@ -170,6 +211,7 @@ export function terminalMock(): Terminal {
       return { seq, data };
     },
     async close({ terminalId }) {
+      clearTimeout(sessions.get(terminalId)?.timer);
       sessions.delete(terminalId);
       publish({ type: "closed", terminalId });
       return { ok: true };

@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { Tool } from "@olivercode/contracts";
 import { trace } from "@olivercode/testing-agent";
+import { waitFor } from "../../testing-agent/test/wait.ts";
 import { createTools } from "../../tools/src/index.ts";
 import { internal } from "../../tools/src/storage.ts";
 import { fixture, temporary } from "./fixture.ts";
@@ -50,7 +51,7 @@ test("prepared templates from the toolbox are released after copying, reuse, and
     const input = { ...command, taskId: id, commandId: id, seedId, projectDir: f.projectDir };
     await Promise.all([f.send(input), f.send(input)]);
     const result = await f.wait("completed", id);
-    await t.waitFor(() => assert.ok(!ids().includes(seedId)));
+    await waitFor(t, () => assert.ok(!ids().includes(seedId)));
     assert.deepEqual(readdirSync(f.projectDir), [name]);
     for (const file of files)
       assert.deepEqual(readFileSync(join(f.projectDir, name, file.path)), Buffer.from(file.data));

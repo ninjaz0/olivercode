@@ -23,6 +23,20 @@ export async function checkBoundaries(
       "listSeeds" in window.olivercode.tools,
     ]),
   ).toEqual(["undefined", "undefined", false, false, false, false]);
+  expect(await page.evaluate(() => window.olivercode.shell.info({}))).not.toHaveProperty("realAI");
+  await expect(
+    page.evaluate(() => window.olivercode.shell.setRealAI({ enabled: true })),
+  ).rejects.toThrow(/unsupported/);
+  await expect(
+    page.evaluate(() =>
+      window.olivercode.terminal.login({
+        terminalId: "signin",
+        agentId: "codex",
+        cols: 80,
+        rows: 24,
+      }),
+    ),
+  ).rejects.toThrow(/simulation_only/);
   await expect(
     page.evaluate(() => window.olivercode.setup.importScan({ path: "invalid" } as never)),
   ).rejects.toThrow();

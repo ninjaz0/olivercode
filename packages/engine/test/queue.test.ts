@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { trace } from "@olivercode/testing-agent";
+import { waitFor } from "../../testing-agent/test/wait.ts";
 import { fixture } from "./fixture.ts";
 
 const message = {
@@ -22,7 +23,7 @@ test("next_step waits for the tool, now steers first, and duplicate commands can
   await Promise.all([send(message), send(message)]);
   await send({ type: "edit_queued", taskId: "t", queueId: "q", commandId: "edit", text: "下一步" });
   await send({ ...message, commandId: "now", queueId: "q2", when: "now", text: "马上" });
-  await t.waitFor(() => assert.ok(trace(agentDir).includes("steer 马上")));
+  await waitFor(t, () => assert.ok(trace(agentDir).includes("steer 马上")));
   assert.ok(!trace(agentDir).includes("steer 下一步"));
   const approval = first.entries.find((e) => e.kind === "approval");
   assert.ok(approval?.kind === "approval");
@@ -33,7 +34,7 @@ test("next_step waits for the tool, now steers first, and duplicate commands can
     requestId: approval.approval.requestId,
     optionId: "allow:1",
   });
-  await t.waitFor(async () => assert.equal((await conversation()).queue.length, 0));
+  await waitFor(t, async () => assert.equal((await conversation()).queue.length, 0));
   assert.deepEqual(
     trace(agentDir).filter((l) => l.startsWith("steer ")),
     ["steer 马上", "steer 下一步"],

@@ -3,7 +3,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
 import { useApp, useStore } from "../../../app/store.ts";
 import { issue } from "../../../composer/model.ts";
-import { type AccountAction, accountFailure, type Failure, useLogins } from "./login.ts";
+import {
+  type AccountAction,
+  accountFailure,
+  type Failure,
+  type LoginMethod,
+  loggingIn,
+  useLogins,
+} from "./login.ts";
 import { copy, problem } from "./text.ts";
 
 export function usable(agent: SetupAgent, status?: AgentStatus, loginCompleted = false) {
@@ -16,7 +23,7 @@ export function usable(agent: SetupAgent, status?: AgentStatus, loginCompleted =
       status.login === "not_required" ||
       (status.login === "unknown" &&
         !status.capabilities.authStatus &&
-        (!status.loginMethods.length || loginCompleted)))
+        ((!agent.terminalLogin && !status.loginMethods.length) || loginCompleted)))
   );
 }
 
@@ -24,7 +31,7 @@ type Operation = Exclude<AccountAction, "login">;
 type Unavailable = { status: AgentStatus; login: boolean };
 
 export function useSetup() {
-  const { setup, engine } = useClient();
+  const { setup, engine, terminal } = useClient();
   const store = useStore();
   const records = useApp((s) => s.agents);
   const { logins, states } = useLogins(engine);
@@ -44,7 +51,7 @@ export function useSetup() {
   }, []);
   const act = useCallback(
     async (id: string, label: string, fallback: string, work: () => Promise<void>) => {
-      if (pending.current.has(id) || logins.get().get(id)?.state === "pending") return;
+      if (pending.current.has(id) || loggingIn(logins.get().get(id))) return;
       pending.current.add(id);
       setBusy((before) => new Map(before).set(id, label));
       error(id, "");
@@ -210,10 +217,10 @@ export function useSetup() {
       }
     }
   };
-  function startLogin(id: string, methodId: string) {
+  function startLogin(id: string, method: LoginMethod) {
     error(id, "");
     clearFailure(id);
-    void logins.start(id, methodId);
+    logins.signIn(id, method, terminal);
   }
   const engineAgents = new Map(records);
   for (const [id, { status, login }] of unavailable) {
@@ -230,12 +237,15 @@ export function useSetup() {
   for (const [id, { failure, action }] of failures)
     recovery.set(id, { ...failure, retry: () => void perform(id, action) });
   for (const [id, login] of states) {
-    if (login.state === "pending") {
+    if (loggingIn(login)) {
       busy.set(id, copy.loggingIn);
-      if (login.cancelFailed) errors.set(id, copy.failedCancelLogin);
+      if (login.state === "pending" && login.cancelFailed) errors.set(id, copy.failedCancelLogin);
     } else if (login.state === "done") completed.add(id);
     else if (login.state === "failed" && records.get(id)?.status.login !== "authenticated")
-      recovery.set(id, { ...login.failure, retry: () => startLogin(id, login.methodId) });
+      recovery.set(id, {
+        ...login.failure,
+        retry: () => startLogin(id, { type: "browser", methodId: login.methodId }),
+      });
   }
   for (const [id, failure] of recovery) if (!errors.get(id)) errors.set(id, failure.message);
   return {

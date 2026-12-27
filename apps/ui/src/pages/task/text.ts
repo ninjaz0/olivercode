@@ -146,6 +146,10 @@ export const t = {
   resume: "继续",
   auto: "到点自动继续",
   swap: "换个 AI",
+  rephrase: "换个说法",
+  compact: "整理上下文",
+  newChat: "开新对话",
+  updateAgent: "去更新",
   crash: "意外停了",
   kept: "已经改好的都还在",
   logs: "看日志",
@@ -180,7 +184,6 @@ export const t = {
   sec: (n: number) => `${n} 秒`,
   autoUnknown: "恢复时间未知",
   summary: "结果",
-  chooseLogin: "选择登录方式",
 };
 export const stepNames: Record<Step["status"], string> = {
   pending: "没开始",

@@ -82,6 +82,7 @@ async function launch() {
       const title = (options ?? (_win as Electron.MessageBoxOptions)).message;
       const login = title === "允许 OliverCode 在开机时启动？";
       if (login) Reflect.set(globalThis, "askedLogin", true);
+      if (title === "使用我电脑上的 AI？") Reflect.set(globalThis, "modePrompt", options);
       return { response: login ? 1 : 0, checkboxChecked: false };
     };
     app.once("will-quit", (event) => {
@@ -134,6 +135,7 @@ test.afterEach(async () => {
 
 test("首次打开、关窗、第二次启动唤回、开机启动、退出再开", async () => {
   expect(existsSync(data)).toBe(false);
+  if (process.platform === "win32") expect(existsSync(launchOptions().env.APPDATA)).toBe(false);
   const app = await launch();
   await expect(button("开始")).toBeEnabled();
   await shot("01-首次打开");
@@ -165,6 +167,27 @@ test("首次打开、关窗、第二次启动唤回、开机启动、退出再�
   expect(await app.evaluate(() => Reflect.get(globalThis, "loginChanges"))).toEqual([true, false]);
   await button("AI").click();
   await expect(page.getByText("模拟 AI", { exact: true }).first()).toBeVisible();
+  const mode = page.getByRole("switch", { name: "使用我电脑上的 AI" });
+  await expect(mode).toHaveAttribute("aria-checked", "false");
+  await mode.click();
+  await expect
+    .poll(() => app.evaluate(() => Reflect.get(globalThis, "modePrompt")))
+    .toMatchObject({
+      message: "使用我电脑上的 AI？",
+      detail: expect.stringMatching(/Codex.*Claude Code.*自己的账号和额度/),
+      defaultId: 0,
+      cancelId: 0,
+      buttons: ["取消", "使用本机 AI"],
+    });
+  await expect(mode).toHaveAttribute("aria-checked", "false");
+  await expect(mode).toContainText("当前是模拟模式");
+  await expect(page.getByText("没能切换 AI，请稍后再试。")).toHaveCount(0);
+  await expect(
+    page.evaluate(() => window.olivercode.settings.set({ realAI: true })),
+  ).rejects.toThrow(/invalid_setting/);
+  expect((await page.evaluate(() => window.olivercode.shell.info({}))).realAI).toBe(false);
+  expect(existsSync(join(data, "ai-mode.json"))).toBe(false);
+  expect(existsSync(join(data, "engine-real"))).toBe(false);
   await shot("02-AI设置");
   await quit(app);
   const logs = join(data, "logs");
@@ -252,7 +275,7 @@ test("从打包目录载入工具箱、保存子进程、原生终端和转接�
   await page.keyboard.type(
     mac
       ? 'PS1="$ "; printf "\\033[2J\\033[H"; echo "OliverCode $((6 * 7)) PID=$$"'
-      : 'Clear-Host; Write-Output "OliverCode $(6 * 7) PID=$PID"',
+      : '[Console]::Clear(); [Console]::WriteLine("OliverCode $(6 * 7) PID=$PID")',
   );
   await page.keyboard.press("Enter");
   const rows = page.locator(".xterm-rows");

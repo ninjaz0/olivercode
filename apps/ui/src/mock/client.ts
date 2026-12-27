@@ -69,7 +69,11 @@ export function sceneRoute(scene: string): Route | undefined {
 export function createMockClient(): AppClient {
   const params = new URLSearchParams(globalThis.location?.search);
   const scene = params.get("scene") ?? "";
-  const route = sceneRoute(scene);
+  const loginWindow = params.has("terminal");
+  const route =
+    loginWindow && scene === "saic"
+      ? ({ page: "settings", section: "ai/agent/claude" } as const)
+      : sceneRoute(scene);
   if (route) go(route);
   const theme = params.get("theme");
   let settings = AppSettings.parse({
@@ -90,16 +94,25 @@ export function createMockClient(): AppClient {
     },
   });
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
+  const engine = new MockEngine(scene, params.get("os") === "mac", params.has("still"), {
+    slow: params.has("slow"),
+    failure: params.get("failure"),
+    noCompact: params.has("noCompact"),
+    terminal: loginWindow,
+    external: params.has("external"),
+  });
+  const terminal = terminalMock({
+    slow: params.has("slow"),
+    failOnce: params.get("failure") === "login",
+    signedIn: (id) => engine.signedIn(id),
+  });
   return {
-    engine: new MockEngine(scene, params.get("os") === "mac", params.has("still"), {
-      slow: params.has("slow"),
-      failure: params.get("failure"),
-    }),
+    engine,
     files: filesMock(),
-    terminal: terminalMock(),
+    terminal,
     tools: toolsMock(),
     setup: setupMock(),
-    shell: shellMock(),
+    shell: shellMock(terminal.openLoginLink),
     settings: {
       get: async () => structuredClone(settings),
       set: async (patch) => {

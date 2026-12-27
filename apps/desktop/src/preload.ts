@@ -5,8 +5,12 @@ import { channel, FilePath, makeClient, Reply } from "./wire.ts";
 if (process.isMainFrame) {
   const client = makeClient(
     (call) => ipcRenderer.invoke(channel.call, call),
-    (receive) => {
+    (receive, shellReady) => {
       ipcRenderer.on(channel.event, (_sender, event: unknown) => receive(event));
+      // Only the main process can turn a readiness probe into quit_requested.
+      ipcRenderer.on(channel.quit, (_sender, id: unknown) => {
+        if (Number.isSafeInteger(id) && shellReady()) ipcRenderer.send(channel.quit, id);
+      });
     },
   );
   client.shell.pathForFile = async (file) => {

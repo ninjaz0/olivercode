@@ -90,6 +90,7 @@ export function setupOptions(
   const { env, homeDir } = ai;
   return {
     ...base,
+    loginEnv: env,
     system: {
       ...system,
       homeDir,

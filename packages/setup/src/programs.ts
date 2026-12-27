@@ -25,6 +25,8 @@ export const builtins = [
     id: "codex",
     name: "Codex",
     command: "codex",
+    // Browser sign-in via ACP is available. Keep the CLI fallback private.
+    login: { terminal: false, args: ["login"] },
     args: [],
     script: "https://chatgpt.com/codex/install",
     adapter: codex,
@@ -33,6 +35,7 @@ export const builtins = [
     id: "claude",
     name: "Claude Code",
     command: "claude",
+    login: { terminal: true, args: ["auth", "login", "--claudeai"] },
     args: [],
     script: "https://claude.ai/install",
     adapter: claude,
@@ -41,6 +44,7 @@ export const builtins = [
     id: "anti",
     name: "Antigravity",
     command: "agy",
+    login: { terminal: true, args: ["login"] },
     args: ["acp"],
     script: "https://antigravity.google/cli/install",
   },
@@ -48,6 +52,8 @@ export const builtins = [
     id: "buddy",
     name: "WorkBuddy",
     command: "codebuddy",
+    // With no subcommand the TUI guides a first-time user through sign-in.
+    login: { terminal: true, args: [] },
     args: ["--acp"],
     script: "https://www.codebuddy.cn/cli/install",
   },
@@ -55,6 +61,7 @@ export const builtins = [
     id: "trae",
     name: "Trae",
     command: "traecli",
+    login: { terminal: true, args: ["login"] },
     args: ["acp", "serve"],
     script: "https://trae.cn/trae-cli/install",
   },
@@ -261,10 +268,66 @@ export async function inspectProgram(
       minimumVersion && info.version && oldVersion(info.version, minimumVersion, !!version?.[2])
         ? "outdated"
         : "ready";
+    info.terminalLogin = info.state === "ready" && item?.login.terminal === true;
   } catch {
     if (cancel.aborted) throw new ServiceError("cancelled");
   }
   return info;
+}
+
+// Service-only. No adapter flags, arbitrary page arguments or shell commands.
+export interface LoginCommand {
+  file: string;
+  args: string[];
+  env: Record<string, string>;
+  cwdParent: string;
+}
+
+export async function loginOf(
+  info: SetupAgent,
+  program: Program,
+  { system, dataDir }: Probe,
+  baseEnv: Record<string, string> = {},
+): Promise<LoginCommand | undefined> {
+  const login = builtin(program.agentId)?.login;
+  if (
+    !login?.terminal ||
+    !info.terminalLogin ||
+    !program.enabled ||
+    !info.enabled ||
+    info.state !== "ready" ||
+    !info.path
+  )
+    return;
+  const search = await searchPath(system, dataDir);
+  const file = await findProgram(info.path, system, search);
+  if (!file) return;
+  const win = system.platform === "win32";
+  const cwdParent = await realpath(dataDir);
+  for (const project of system.projectDirs()) {
+    if (inTree(await realpath(project).catch(() => project), cwdParent, win))
+      throw new ServiceError("unsafe_path");
+  }
+  const args = [...login.args];
+  checkBatch(file, args, system);
+  const env: Record<string, string> = {
+    HOME: system.homeDir,
+    USERPROFILE: system.homeDir,
+    XDG_CONFIG_HOME: join(system.homeDir, ".config"),
+    ...baseEnv,
+    ...program.env,
+  };
+  if (win) {
+    // Windows compares names without regard to case. Avoid two different PATHs.
+    for (const key of Object.keys(env)) {
+      if (/^(path|NoDefaultCurrentDirectoryInExePath)$/i.test(key)) delete env[key];
+    }
+    if (system.localAppData) env.LOCALAPPDATA ??= system.localAppData;
+    if (system.appData) env.APPDATA ??= system.appData;
+    env.NoDefaultCurrentDirectoryInExePath = "1";
+  }
+  env.PATH = search.path;
+  return { file, args, env, cwdParent };
 }
 
 export interface Adapters {

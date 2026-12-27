@@ -9,7 +9,13 @@ import {
 } from "@olivercode/contracts";
 import { z } from "zod";
 
-export const channel = { call: "oc:call", event: "oc:event", layer: "oc:layer", file: "oc:file" };
+export const channel = {
+  call: "oc:call",
+  event: "oc:event",
+  layer: "oc:layer",
+  file: "oc:file",
+  quit: "oc:quit",
+};
 export const FilePath = z.string().min(1).max(32767);
 export const endpoints = {
   ...services,
@@ -91,19 +97,22 @@ export function invoke(handlers: object, call: Call): Promise<unknown> {
 
 export function makeClient(
   send: (call: Call) => Promise<unknown>,
-  listen: (receive: (raw: unknown) => void) => void,
+  listen: (receive: (raw: unknown) => void, shellReady: () => boolean) => void,
 ): AppClient {
   const listeners = new Map<keyof AppClient, Set<(event: unknown) => void>>();
-  listen((raw) => {
-    const { service, event } = parseEvent(raw);
-    for (const receive of listeners.get(service) ?? []) {
-      try {
-        receive(event);
-      } catch {
-        /* Isolate callbacks across the context bridge. */
+  listen(
+    (raw) => {
+      const { service, event } = parseEvent(raw);
+      for (const receive of listeners.get(service) ?? []) {
+        try {
+          receive(event);
+        } catch {
+          /* Isolate callbacks across the context bridge. */
+        }
       }
-    }
-  });
+    },
+    () => !!listeners.get("shell")?.size,
+  );
   return Object.fromEntries(
     Object.entries(endpoints).map(([name, definition]) => {
       const service = endpoint.parse(name);

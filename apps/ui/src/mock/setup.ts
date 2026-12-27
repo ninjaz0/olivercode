@@ -42,6 +42,7 @@ export function setupMock(): SetupClient {
         name,
         source: "builtin",
         enabled: true,
+        terminalLogin: agentId === "claude",
         state: ready ? "ready" : "missing",
         version: ready ? version : undefined,
         path: ready ? file(agentId) : undefined,

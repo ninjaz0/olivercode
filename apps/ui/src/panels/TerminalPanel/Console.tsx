@@ -7,8 +7,10 @@ import { useClient } from "../../app/client.tsx";
 import { useSettings } from "../../app/settings.tsx";
 import { Button, Spinner } from "../../kit/basic.tsx";
 import { Sheet, useToast } from "../../kit/overlay.tsx";
+import { loginCode, loginLinks, loginUrl, pasteText } from "./loginInput.ts";
 import { follow } from "./sessions.ts";
 import { t } from "./text.ts";
+import "./style.css";
 
 function palette(host: HTMLElement) {
   const style = getComputedStyle(host);
@@ -39,11 +41,12 @@ export function Console({
   peek?: boolean;
   activate?: () => void;
 }) {
-  const { terminal } = useClient();
+  const { terminal, shell } = useClient();
   const {
     settings: { codeFont, textSize, theme },
   } = useSettings();
   const { terminalId, running } = info;
+  const login = !!info.loginAgentId;
   const focus = useRef(activate);
   focus.current = activate;
   const host = useRef<HTMLDivElement>(null);
@@ -60,10 +63,15 @@ export function Console({
     setError(false);
     setLoaded(false);
     const disabled = peek || !running;
+    const activateLink = (event: MouseEvent, text: string) => {
+      if (!login || event.button !== 0) return;
+      const url = loginUrl(text);
+      if (url) void shell.openUrl({ url }).catch(() => toast(t.openFailed));
+    };
     const term = new Terminal({
       allowProposedApi: false,
       windowOptions: {},
-      linkHandler: { activate: () => {} },
+      linkHandler: { activate: activateLink },
       disableStdin: disabled,
       cursorInactiveStyle: "block",
       scrollback: 5000,
@@ -79,6 +87,15 @@ export function Console({
     term.loadAddon(fit);
     screen.current = term;
     term.open(el);
+    if (login) {
+      term.registerLinkProvider({
+        provideLinks(line, callback) {
+          const links = loginLinks(term.buffer.active, term.cols, line);
+          callback(links.map((link) => ({ ...link, activate: activateLink })));
+        },
+      });
+      if (!disabled) term.focus();
+    }
     term.textarea?.setAttribute("aria-label", t.input);
     term.textarea?.addEventListener("focus", () => focus.current?.());
     if (disabled) term.textarea?.setAttribute("tabindex", "-1");
@@ -121,25 +138,58 @@ export function Console({
       },
       () => setError(true),
     );
-    const onPaste = (e: ClipboardEvent) => {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (disabled) return;
-      const value = (e.clipboardData?.getData("text/plain") ?? "")
-        .replace(/\r\n?|[\u2028\u2029\u0085]/g, "\n")
-        .replace(/[\p{Cc}\p{Bidi_Control}]/gu, (c) => (c === "\n" || c === "\t" ? c : ""));
+    const pasteIntoConsole = (raw: string) => {
+      if (disabled || screen.current !== term) return;
+      if (login) {
+        // Never echo a code into the multi-line paste dialog or submit a trailing newline.
+        const code = loginCode(raw);
+        if (code === undefined) toast(t.singleLine);
+        else if (code) term.paste(code);
+        return;
+      }
+      const value = pasteText(raw);
       if (value.includes("\n")) setPaste(value);
       else if (value) term.paste(value);
     };
+    const onPaste = (e: ClipboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      pasteIntoConsole(e.clipboardData?.getData("text/plain") ?? "");
+    };
+    const onContext = async (e: MouseEvent) => {
+      if (!e.isTrusted || disabled) return;
+      term.focus();
+      // Leave the desktop's native context menu available even when clipboard reads are denied.
+      if (!window.olivercode) e.preventDefault();
+      try {
+        pasteIntoConsole(await navigator.clipboard.readText());
+      } catch {
+        if (screen.current === term) toast(t.pasteShortcut);
+      }
+    };
     el.addEventListener("paste", onPaste, true);
+    if (login) el.addEventListener("contextmenu", onContext, true);
     return () => {
       off();
       observer.disconnect();
       el.removeEventListener("paste", onPaste, true);
+      el.removeEventListener("contextmenu", onContext, true);
       term.dispose();
       screen.current = null;
     };
-  }, [terminal, terminalId, running, peek, toast, codeFont, textSize, theme, attempt]);
+  }, [
+    terminal,
+    terminalId,
+    running,
+    login,
+    shell,
+    peek,
+    toast,
+    codeFont,
+    textSize,
+    theme,
+    attempt,
+  ]);
   return (
     <div className="term-screen">
       <div className="tm m" ref={host} />
@@ -158,7 +208,7 @@ export function Console({
           </div>
         )
       )}
-      {!running && (
+      {!running && !login && (
         <div className="term-state">
           {t.exit} {info.exitCode}
         </div>

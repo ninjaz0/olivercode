@@ -16,7 +16,9 @@ import {
   builtin,
   findProgram,
   inspectProgram,
+  type LoginCommand,
   launchOf,
+  loginOf,
   type Probe,
   type Program,
   searchPath,
@@ -26,7 +28,7 @@ import { type Downloader, interrupted } from "./runtime.ts";
 
 export type { ImportConversation, ImportedConversation } from "./history.ts";
 export { downloadScript } from "./install.ts";
-export type { Adapters, SystemInfo } from "./programs.ts";
+export type { Adapters, LoginCommand, SystemInfo } from "./programs.ts";
 export {
   type Downloader,
   type Runner,
@@ -38,10 +40,20 @@ export interface SetupOptions extends Probe {
   download: Downloader;
   importConversation?: ImportConversation;
   installTimeoutMs?: number;
+  // Same selected proxy and config paths as the external adapter process.
+  loginEnv?: Record<string, string>;
 }
 type Setup = Service<typeof SetupApi>;
 type Listener = Parameters<Setup["subscribe"]>[0];
 const providers = new WeakMap<Setup, (adapters: Adapters) => Promise<Launch[]>>();
+const logins = new WeakMap<Setup, (agentId: string) => Promise<LoginCommand | undefined>>();
+
+// This is a local service hook, deliberately absent from SetupApi.
+export function getLogin(setup: Setup, agentId: string) {
+  const provide = logins.get(setup);
+  if (!provide) throw new ServiceError("invalid_setup");
+  return provide(agentId);
+}
 
 // Utility process only. Never pass the returned Launch objects to the renderer.
 export function getLaunches(setup: Setup, adapters: Adapters): Promise<Launch[]> {
@@ -266,8 +278,18 @@ export function createSetup(options: SetupOptions): Setup {
       await Promise.allSettled([queue, ...pending]);
       listeners.clear();
       providers.delete(service);
+      logins.delete(service);
     },
   };
+  logins.set(service, async (agentId) => {
+    if (!builtin(agentId)?.login.terminal) return;
+    await status(false);
+    return serial(async (list) => {
+      checkBusy(agentId);
+      const program = find(list, agentId);
+      return loginOf(agentOf(program), program, options, options.loginEnv);
+    });
+  });
   providers.set(service, async (adapters) => {
     await status(false);
     return serial(async (list) => {

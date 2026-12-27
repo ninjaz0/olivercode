@@ -5,7 +5,7 @@ import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { agentIcon, TaskTime } from "../../app/shared.tsx";
-import { isWaiting, statusOf } from "../../app/status.ts";
+import { isWaiting, statusOf, taskFailure } from "../../app/status.ts";
 import { useApp } from "../../app/store.ts";
 import { clock as timeOf } from "../../app/time.ts";
 import {
@@ -215,10 +215,15 @@ const Footer = memo(function Footer({
   const stop = state === "running" || state === "queued";
   const { busy, run } = useAction(task, stop ? t.stopFailed : t.resumeFailed);
   const open = () => go({ page: "task", taskId });
-  if (task.folderMissing || (isWaiting(task) && (!entry || blocked)))
+  const failure = state === "failed" && taskFailure(task.reason);
+  if (
+    task.folderMissing ||
+    (isWaiting(task) && (!entry || blocked)) ||
+    (failure && failure.action !== "continue" && failure.action !== "retry")
+  )
     return (
       <>
-        <b className="am el">{statusOf(task).text}</b>
+        <b className={cx("el", failure ? "rd" : "am")}>{statusOf(task).text}</b>
         <span className="sp" />
         <Button size="sm" onClick={open}>
           {state === "login_required" ? t.login : t.open}

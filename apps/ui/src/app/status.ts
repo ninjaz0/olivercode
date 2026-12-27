@@ -8,6 +8,41 @@ export type Tone = "run" | "wait" | "done" | "idle" | "bad";
 export const isWaiting = (t: Task) =>
   t.state === "awaiting_approval" || t.state === "awaiting_answer" || t.state === "login_required";
 export const isBusy = (t: Task) => t.state === "running" || t.state === "queued" || isWaiting(t);
+
+export function taskFailure(reason?: string) {
+  const f = text.failure;
+  switch (reason) {
+    case "transport_lost":
+      return { text: f.network, action: "continue" } as const;
+    case "rate_limited":
+      return { text: f.rate, action: "continue" } as const;
+    case "max_tokens":
+    case "max_turn_requests":
+      return { text: f.limit, action: "continue" } as const;
+    case "context_exhausted":
+      return { text: f.context, action: "context" } as const;
+    case "overloaded":
+      return { text: f.busy, action: "continueOrSwitch" } as const;
+    case "billing_error":
+      return { text: f.billing, action: "switch" } as const;
+    case "policy_denied":
+    case "refusal":
+      return { text: f.declined, action: "rephrase" } as const;
+    case "version_mismatch":
+    case "unsupported_config":
+      return { text: f.version, action: "update" } as const;
+    case "startup_timeout":
+      return { text: f.startup, action: "retry" } as const;
+    case "not_installed":
+      return { text: f.missing, action: "settings" } as const;
+    case "login_timeout":
+      return { text: f.login, action: "login" } as const;
+  }
+}
+
+export function canCompact(task: Task, resume: boolean | undefined) {
+  return !!task.sessionId && resume !== false && task.commands.some((c) => c.name === "compact");
+}
 // The sidebar has a single short line. Keep the filename when the adapter sends a long path.
 function summary(task: Task, label: string) {
   const value = relativeLabel(task.workDir, label);
@@ -51,6 +86,6 @@ export function statusOf(t: Task): { tone: Tone; text: string } {
     case "interrupted":
       return { tone: "idle", text: text.interrupted };
     case "failed":
-      return { tone: "bad", text: text.failed };
+      return { tone: "bad", text: taskFailure(t.reason)?.text ?? text.failed };
   }
 }

@@ -16,6 +16,7 @@ import {
   Progress,
   summary,
 } from "./controls.tsx";
+import { loggingIn } from "./login.ts";
 import { ProgramForm } from "./ProgramForm.tsx";
 import { copy } from "./text.ts";
 import { useSetup, type View } from "./useSetup.ts";
@@ -213,7 +214,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
       {usable && (
         <>
           <div className="gp">
-            <Row label={view.states.get(id)?.state === "pending" ? copy.account : account(status)}>
+            <Row label={loggingIn(view.states.get(id)) ? copy.account : account(status)}>
               <AccountButtons chooseProgram={chooseProgram} view={view} agent={agent} />
             </Row>
           </div>
@@ -422,8 +423,12 @@ export function AiSettings({
                       a.enabled &&
                       a.state === "ready" &&
                       !view.installs.has(id) &&
-                      (view.states.get(id)?.state === "pending" ||
+                      (loggingIn(view.states.get(id)) ||
                         view.recovery.has(id) ||
+                        (a.terminalLogin &&
+                          !["authenticated", "not_required"].includes(
+                            engine?.status.login ?? "unknown",
+                          )) ||
                         (engine?.status.login === "unauthenticated" &&
                           engine.status.loginMethods.length > 0));
                     return (

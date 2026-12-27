@@ -24,6 +24,7 @@ interface Job {
 }
 interface Connection {
   factory: AgentFactory;
+  loginRevision?: symbol;
   agent: Agent;
   workDir: string;
   agentId: string;
@@ -57,6 +58,21 @@ export class Scheduler {
   private readonly shutdown = new AbortController();
   private readonly idle = new Map<string, Connection>();
   private readonly disposing = new Set<Promise<void>>();
+  private readonly loginRevisions = new Map<string, symbol>();
+  private current(connection: Connection) {
+    return (
+      this.agents.get(connection.agentId) === connection.factory &&
+      this.loginRevisions.get(connection.agentId) === connection.loginRevision
+    );
+  }
+  private refreshConnections(agentId: string) {
+    // External sign-in can replace the account without changing the public
+    // login state. Let active turns finish, then resume on a new process.
+    this.loginRevisions.set(agentId, Symbol());
+    return Promise.all(
+      [...this.idle].filter(([, item]) => item.agentId === agentId).map(([id]) => this.discard(id)),
+    );
+  }
   discard(taskId: string) {
     const entry = this.idle.get(taskId);
     if (!entry) return;
@@ -78,6 +94,7 @@ export class Scheduler {
     const plan = this.ledger.turn(task.taskId, task.turnId).plan;
     if (
       saved?.sessionId &&
+      this.current(saved) &&
       saved.sessionId === plan.sessionId &&
       !plan.cursor &&
       pathKey(saved.workDir) === pathKey(root) &&
@@ -94,6 +111,7 @@ export class Scheduler {
     const factory = this.factory(task.agentId);
     const connection: Connection = {
       factory,
+      loginRevision: this.loginRevisions.get(task.agentId),
       agentId: task.agentId,
       workDir: root,
       route,
@@ -153,6 +171,8 @@ export class Scheduler {
         if (!agents.has(id)) this.db.publish({ type: "agent_removed", agentId: id });
       }
     });
+    for (const id of this.loginRevisions.keys())
+      if (!agents.has(id)) this.loginRevisions.delete(id);
     this.runtime.agents = agents;
     return Promise.all(
       [...this.idle]
@@ -207,12 +227,8 @@ export class Scheduler {
       if (root) await this.trusted(root);
       else temp = await mkdtemp(join(this.runtime.data, "probe-"));
       signal.throwIfAborted();
-      if (command.type === "login" || command.type === "logout")
-        await Promise.all(
-          [...this.idle]
-            .filter(([, item]) => item.agentId === command.agentId)
-            .map(([id]) => this.discard(id)),
-        );
+      if (command.type !== "refresh_quota") await this.refreshConnections(command.agentId);
+      const revision = this.loginRevisions.get(command.agentId);
       const check = () => {
         if (this.agents.get(command.agentId) !== factory) throw new Error("agent_changed");
       };
@@ -237,7 +253,8 @@ export class Scheduler {
         const quota = await agent.quota();
         if (command.type !== "login") signal.throwIfAborted();
         check();
-        this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
+        if (revision === this.loginRevisions.get(command.agentId))
+          this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
         return { status, quota };
       } finally {
         signal.removeEventListener("abort", cancel);
@@ -508,7 +525,7 @@ export class Scheduler {
       const emit: AgentSink = (event, receivedBeforeStop) => {
         if ((job.abort && !receivedBeforeStop) || job.settling || this.jobs.get(job.taskId) !== job)
           return;
-        const registered = connection?.factory === this.agents.get(task.agentId);
+        const registered = !!connection && this.current(connection);
         this.ledger.agentEvent(job.taskId, job.turnId, event, registered);
         if (job.abort) return;
         if (event.type === "approval") this.review(job, event.approval);
@@ -533,7 +550,7 @@ export class Scheduler {
       if (job.abort) return;
       const initial = await agent.status();
       if (job.abort) return;
-      if (connection.factory === this.agents.get(task.agentId))
+      if (this.current(connection))
         this.db.transaction(() =>
           this.ledger.saveAgent({ status: initial, quota: { kind: "unknown" } }),
         );
@@ -545,8 +562,7 @@ export class Scheduler {
       this.db.transaction(() => {
         const current = this.ledger.task(job.taskId);
         status.capabilities.compact = current.commands.some((c) => c.name === "compact");
-        if (connection?.factory === this.agents.get(task.agentId))
-          this.ledger.saveAgent({ status, quota });
+        if (connection && this.current(connection)) this.ledger.saveAgent({ status, quota });
         current.quota = quota;
         current.configOptions = status.configOptions;
         this.ledger.saveTask(current);
@@ -584,7 +600,7 @@ export class Scheduler {
       try {
         if (
           connection &&
-          connection.factory === this.agents.get(task.agentId) &&
+          this.current(connection) &&
           state === "completed" &&
           !job.abort &&
           !this.closing &&

@@ -21,6 +21,7 @@ import {
   type TaskState,
   Turn,
 } from "@olivercode/contracts";
+import { taskFailure } from "../app/status.ts";
 
 type Distribute<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = Distribute<EngineEvent>;
@@ -72,7 +73,7 @@ function agent(agentId: string, names: string[], left?: number, weekly?: number)
     agentId,
     installed: true,
     login: "authenticated",
-    loginMethods: [{ id: "browser", name: "在浏览器里登录" }],
+    loginMethods: agentId === "claude" ? [] : [{ id: "browser", name: "在浏览器里登录" }],
     models,
     configOptions,
     capabilities: {
@@ -291,13 +292,23 @@ export class MockEngine implements EnginePort {
     scene = "",
     mac = false,
     still = false,
-    options: { slow?: boolean; failure?: string | null } = {},
+    options: {
+      slow?: boolean;
+      failure?: string | null;
+      noCompact?: boolean;
+      terminal?: boolean;
+      external?: boolean;
+    } = {},
   ) {
     this.scene = scene;
     this.slowLogin = !!options.slow;
     const failure = options.failure;
+    const taskReason =
+      (scene === "failed" || scene === "board") && failure && taskFailure(failure)
+        ? failure
+        : undefined;
     if (
-      scene !== "failed" &&
+      !taskReason &&
       (failure === "timeout" || failure === "startup_timeout" || failure === "not_installed")
     )
       this.loginError = failure;
@@ -308,7 +319,12 @@ export class MockEngine implements EnginePort {
       agent("anti", ["Gemini 4 Neon"]),
     ])
       this.agents.set(a.status.agentId, a);
-    if (scene === "signin") this.agent("anti").status.login = "unauthenticated";
+    const signInAgent = options.terminal ? "claude" : "anti";
+    if (scene === "signin" || options.terminal)
+      this.agent(signInAgent).status.login = "unauthenticated";
+    if (options.external) this.agent("anti").status.loginMethods = [];
+    if (taskReason === "login_timeout" || (options.terminal && scene === "welcome"))
+      this.agent("codex").status.login = "unauthenticated";
     if ((this.slowLogin || this.loginError) && ["welcome", "sai", "saic"].includes(scene)) {
       this.agent("codex").status.login = "unauthenticated";
       if (scene === "welcome") this.agent("claude").status.login = "unauthenticated";
@@ -528,7 +544,7 @@ export class MockEngine implements EnginePort {
       ? "quota_exhausted"
       : scene === "stopped"
         ? "stopped"
-        : scene === "failed" || scene === "lost"
+        : scene === "failed" || scene === "lost" || taskReason
           ? "failed"
           : "running";
     const html = patch("首页.html", required(formFiles["首页.html"]));
@@ -564,10 +580,13 @@ export class MockEngine implements EnginePort {
       backup ? [] : [html, partial],
       {
         backingUp: backup || undefined,
-        reason:
-          scene === "failed" && (failure === "startup_timeout" || failure === "not_installed")
-            ? failure
-            : undefined,
+        reason: taskReason,
+        ...(taskReason === "context_exhausted" && !options.noCompact
+          ? {
+              sessionId: "form-session",
+              commands: [...commands, { name: "compact", description: "" }],
+            }
+          : {}),
         folderMissing: scene === "lost",
         resetsAt: limited ? new Date(now + 150 * minute).toISOString() : undefined,
       },
@@ -586,7 +605,7 @@ export class MockEngine implements EnginePort {
     const bookTask = seed(
       "book",
       folder("记账"),
-      "anti",
+      scene === "signin" ? signInAgent : "anti",
       "写一个记账小工具",
       scene === "paused" ? "interrupted" : scene === "signin" ? "login_required" : "running",
       400,
@@ -721,6 +740,10 @@ export class MockEngine implements EnginePort {
   subscribe(listener: (event: EngineEvent) => void) {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
+  }
+  // As in a real sign-in, the UI observes the changed account only on inspect.
+  signedIn(agentId: string) {
+    this.agent(agentId).status.login = "authenticated";
   }
   private publish(event: NewEvent) {
     const full: EngineEvent = structuredClone({ ...event, seq: ++this.seq, at: Date.now() });

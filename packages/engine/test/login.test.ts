@@ -215,3 +215,67 @@ test("a turn continues when all three information requests expire", {
   assert.deepEqual(result.task.quota, { kind: "unknown" });
   assert.equal((await account())?.status.login, "unknown");
 });
+
+for (const phase of ["idle", "running", "stale-login"] as const) {
+  test(`an external sign-in check retires the previous ${phase} connection without losing history`, async (t) => {
+    const f = await fixture(
+      t,
+      {
+        turns: [
+          phase === "idle"
+            ? []
+            : phase === "running"
+              ? [{ op: "permission" }]
+              : [{ op: "permission" }, { op: "login" }],
+          [{ op: "text", text: "restored" }],
+        ],
+      },
+      1,
+      undefined,
+      { idleTimeoutMs: 60_000 },
+    );
+    await f.trust();
+    await f.create();
+    const first = await f.wait(phase === "idle" ? "completed" : "awaiting_approval");
+    const id = first.task.sessionId;
+    const pid = Number(
+      trace(f.agentDir)
+        .find((l) => l.startsWith("start "))
+        ?.slice(6),
+    );
+    assert.ok(id && pid > 1);
+    if (phase === "idle") {
+      await f.send({ type: "refresh_quota", agentId: "test", commandId: "quota" });
+      assert.equal(processState(pid), "running");
+    }
+    const check = await f.send({ type: "inspect", agentId: "test", commandId: "external" });
+    assert.ok(check.type === "receipt" && check.status === "done");
+    if (phase !== "idle") {
+      assert.equal(processState(pid), "running");
+      const approval = first.entries.find((e) => e.kind === "approval")?.approval;
+      assert.ok(approval);
+      await f.send({
+        type: "approve",
+        taskId: "t",
+        commandId: "approve",
+        requestId: approval.requestId,
+        optionId: "allow:1",
+      });
+      await f.wait(phase === "running" ? "completed" : "login_required");
+    }
+    assert.notEqual(processState(pid), "running");
+    const current = await f.send({ type: "agents" });
+    assert.ok(current.type === "agents" && current.agents[0]?.status.login === "authenticated");
+    assert.equal(trace(f.agentDir).filter((l) => l === "prompt").length, 1);
+    if (phase === "stale-login")
+      await f.send({ type: "continue", taskId: "t", commandId: "next", text: "continue" });
+    else await f.send({ type: "send", taskId: "t", commandId: "next", text: "next" });
+    const next = await f.wait("completed");
+    assert.equal(next.task.sessionId, id);
+    assert.deepEqual(
+      trace(f.agentDir).filter((l) => l.startsWith("resume ")),
+      [`resume ${id}`],
+    );
+    assert.ok(next.entries.some((e) => e.kind === "message" && e.text === "restored"));
+  });
+}

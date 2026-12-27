@@ -435,7 +435,8 @@ for (const task of [true, false]) {
         await expect(draftDialog()).toHaveAttribute("data-oc-quit", "");
         await expect(quitDialog()).toHaveCount(0);
         if (cancel) {
-          await page.waitForTimeout(1200);
+          await requestQuit(desktop);
+          await expect(draftDialog()).toHaveCount(1);
           await button("继续改").click();
           await expect(page.getByRole("textbox", { name: "工具名字" })).toHaveValue("我的草稿");
         }
@@ -462,7 +463,8 @@ test("关闭托盘后关窗可取消，确认一次后退出", async () => {
     desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
   await close();
   await expect(quitDialog()).toHaveCount(1);
-  await page.waitForTimeout(1200);
+  await close();
+  await expect(quitDialog()).toHaveCount(1);
   await button("取消").click();
   await expect(quitDialog()).toHaveCount(0);
   await close();

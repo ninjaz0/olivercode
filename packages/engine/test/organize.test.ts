@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { Task } from "@olivercode/contracts";
+import { waitFor } from "../../testing-agent/test/wait.ts";
 import { sqlite } from "../src/store.ts";
 import { fixture, temporary } from "./fixture.ts";
 
@@ -110,7 +111,7 @@ test("list facts, folder actions, group lifetime, inbox wake, archive and revoke
     wakeAt: Date.now() + 20,
     commandId: "later",
   });
-  await t.waitFor(async () => assert.equal((await conversation()).task.box, "active"));
+  await waitFor(t, async () => assert.equal((await conversation()).task.box, "active"));
   await send({ type: "set_box", taskId: "t", box: "settled", commandId: "st" });
   await reopen();
   assert.equal((await conversation()).task.box, "settled");
