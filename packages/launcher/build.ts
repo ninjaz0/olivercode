@@ -41,7 +41,10 @@ function build(arch: "x64" | "arm64", optional = false) {
   const target = arch === "arm64" ? "amd64_arm64" : "amd64";
   const shell = join(process.env.SystemRoot ?? "C:\\Windows", "System32/cmd.exe");
   const compile =
-    "cl.exe /nologo /O1 /MT /utf-8 /W4 /WX /Fe:oc-launch.exe ..\\..\\launch.c ..\\..\\browser.c /link /OPT:REF /OPT:ICF";
+    "cl.exe /nologo /O1 /MT /utf-8 /W4 /WX /Fe:oc-launch.exe ..\\..\\launch.c ..\\..\\browser.c /link /OPT:REF /OPT:ICF" +
+    (arch === "x64" && process.argv.includes("--probe")
+      ? " && cl.exe /nologo /O1 /MT /utf-8 /Fe:membership.exe ..\\..\\test\\membership.c && cl.exe /nologo /O1 /MT /utf-8 /Fe:outer.exe ..\\..\\launch.c ..\\..\\test\\outer.c"
+      : "");
   const result = spawnSync(
     shell,
     ["/d", "/s", "/c", `"call "${init}" ${target} >nul && ${compile}"`],
