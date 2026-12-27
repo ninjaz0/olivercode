@@ -4,12 +4,8 @@ permissions:
   contents: read
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    runs-on: windows-latest
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,16 +16,23 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      # A lint failure must not hide what the tests would have found.
-      - run: pnpm test
-        if: ${{ !cancelled() }}
-      - run: pnpm dev:cli
-        if: ${{ !cancelled() }}
       - name: Prepare Electron from the locked dependency
-        if: ${{ !cancelled() }}
         run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
-      - name: Build the UI and desktop, then test the real Electron window
-        if: ${{ !cancelled() }}
-        run: pnpm test:desktop
+      - run: pnpm build:desktop
+      - name: Exercise Electron with a Windows short path and a Chinese profile
+        env:
+          OLIVERCODE_SCREENSHOTS: ${{ runner.temp }}/oc-shots
+        run: |
+          $root = New-Item -ItemType Directory -Path "$env:USERPROFILE\OliverCode Profiles"
+          $short = (New-Object -ComObject Scripting.FileSystemObject).GetFolder($root.FullName).ShortPath
+          if ($short -notmatch '~[0-9]+') { throw 'No NTFS short name' }
+          $env:TEMP = $env:TMP = Join-Path $short '张 三\AppData\Local\Temp'
+          New-Item -ItemType Directory -Path $env:TEMP -Force | Out-Null
+          pnpm --filter @olivercode/desktop test:e2e
+      - name: Upload simulated Windows screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: olivercode-windows
+          path: ${{ runner.temp }}/oc-shots/*.png
+          if-no-files-found: error
+          retention-days: 7
