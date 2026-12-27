@@ -348,7 +348,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   }
   async function send(input: Request) {
     if (closed) throw new Error("engine_closed");
-    const message = Request.parse(input);
+    const parsed = Request.parse(input);
+    // Preserve the wire representation for idempotency after a restart.
+    // Optional undefined fields do not survive transport or SQLite JSON.
+    const message: Request = JSON.parse(JSON.stringify(parsed));
     if (!("commandId" in message)) return Response.parse(await query(message));
     const id = message.commandId;
     const prior = inFlight.get(id) ?? db.get("commands", id);

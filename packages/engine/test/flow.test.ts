@@ -409,3 +409,86 @@ test("interruption while waiting for an answer cancels the question and does not
   await wait("interrupted", "queued");
   assert.equal(trace(agentDir).filter((line) => line === "prompt").length, 1);
 });
+
+test("the port reports agent status, models, login, logout and unknown quota without creating a session", async (t) => {
+  const { trust, send, projectDir, agentDir } = await fixture(t, { turns: [], noQuotaData: true });
+  const base = { projectDir, agentId: "test" };
+  const current = async () => {
+    const result = await send({ type: "agents" });
+    assert.ok(result.type === "agents");
+    return result.agents[0];
+  };
+  assert.equal((await current())?.status.installed, null);
+  assert.deepEqual(trace(agentDir), []);
+  await trust();
+  await send({ type: "inspect", commandId: "status", ...base });
+  assert.equal((await current())?.status.models[0]?.name, "测试");
+  await send({ type: "logout", commandId: "logout", ...base });
+  assert.equal((await current())?.status.login, "unauthenticated");
+  await send({ type: "login", commandId: "login", methodId: "browser", ...base });
+  assert.equal((await current())?.status.login, "authenticated");
+  await send({ type: "refresh_quota", commandId: "quota", ...base });
+  assert.equal((await current())?.quota.kind, "unknown");
+  assert.ok(!trace(agentDir).some((line) => line.startsWith("new ")));
+});
+
+test("a hung initialization is stoppable and the same JSON command stays idempotent after reopen", async (t) => {
+  const { trust, send, projectDir, agentDir, reopen, wait } = await fixture(t, {
+    turns: [],
+    hangOnInit: true,
+  });
+  await trust();
+  const command = {
+    type: "create",
+    commandId: "create",
+    taskId: "t",
+    agentId: "test",
+    projectDir,
+    text: "开始",
+    modelId: undefined,
+  } as const;
+  await send(command);
+  await t.waitFor(() => assert.ok(trace(agentDir).some((l) => l.startsWith("start "))), {
+    timeout: 8000,
+  });
+  await send({ type: "stop", taskId: "t", commandId: "stop" });
+  await wait("stopped");
+  await reopen();
+  await send(command);
+  assert.equal(trace(agentDir).filter((l) => l.startsWith("start ")).length, 1);
+});
+
+test("rejected permission cannot write and undo without a cursor rebuilds only retained messages", async (t) => {
+  const { trust, send, create, wait, agentDir, projectDir } = await fixture(t, {
+    turns: [
+      [{ op: "permission" }, { op: "write", name: "protected", text: "wrong" }],
+      [{ op: "text", text: "discard me" }],
+      [{ op: "echo" }],
+    ],
+  });
+  writeFileSync(join(projectDir, "protected"), "safe");
+  await trust();
+  await create();
+  const pending = (await wait("awaiting_approval")).entries.find((e) => e.kind === "approval");
+  assert.ok(pending);
+  await send({
+    type: "approve",
+    taskId: "t",
+    commandId: "deny",
+    requestId: pending.approval.requestId,
+    optionId: "deny",
+  });
+  await wait("completed");
+  assert.equal(readFileSync(join(projectDir, "protected"), "utf8"), "safe");
+  await send({ type: "send", commandId: "second", taskId: "t", text: "undo this" });
+  const second = await wait("completed");
+  await send({ type: "undo", commandId: "back", taskId: "t", turnId: second.task.turnId });
+  await send({ type: "send", commandId: "third", taskId: "t", text: "next" });
+  const next = await wait("completed");
+  const echo = next.entries.findLast((e) => e.kind === "message" && e.role === "assistant");
+  assert.ok(echo?.kind === "message");
+  assert.match(echo.text, /开始/);
+  assert.match(echo.text, /next/);
+  assert.doesNotMatch(echo.text, /discard me|undo this/);
+  assert.equal(trace(agentDir).filter((line) => line.startsWith("new ")).length, 2);
+});
