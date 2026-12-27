@@ -117,7 +117,7 @@ const app = new AgentApp()
     log("cancel");
     wake();
   })
-  .onRequest("session/prompt", async ({ params, client, requestId }): Promise<PromptResponse> => {
+  .onRequest("session/prompt", async ({ params, client }): Promise<PromptResponse> => {
     const { sessionId } = params;
     const update = (update: SessionUpdate) =>
       client.notify("session/update", { sessionId, update });
@@ -220,9 +220,6 @@ const app = new AgentApp()
           break;
         case "bad":
           process.stdout.write("{bad json\n");
-          process.stdout.write(
-            JSON.stringify({ jsonrpc: "2.0", id: requestId, result: { stopReason: 42 } }) + "\n",
-          );
           return forever();
         case "hang":
           return forever();

@@ -87,12 +87,29 @@ class AcpAgent implements Agent {
     this.cwd = cwd;
     this.info = initialStatus(config.id);
     this.emit = (event) => {
-      if (!this.stopping && !this.closing) emit(event);
+      if (event.type === "end" || (!this.stopping && !this.closing)) emit(event);
     };
     this.child = startChild(config, cwd);
     this.child.on("error", (err) => this.connection.close(err));
+    // ndJsonStream replies to unparseable lines with an id:null protocol
+    // error and otherwise waits indefinitely. End this connection on corrupt
+    // framing so an outstanding session/prompt also settles.
+    const writer = (Writable.toWeb(this.child.stdin) as WritableStream<Uint8Array>).getWriter();
+    const output = new WritableStream<Uint8Array>({
+      write: async (frame) => {
+        const message = JSON.parse(new TextDecoder().decode(frame));
+        await writer.write(frame);
+        if (
+          message.id === null &&
+          (message.error?.code === -32700 || message.error?.code === -32600)
+        )
+          this.connection.close(new AgentError("agent_failed"));
+      },
+      abort: (reason) => writer.abort(reason),
+      close: () => writer.close(),
+    });
     const stream = ndJsonStream(
-      Writable.toWeb(this.child.stdin) as WritableStream<Uint8Array>,
+      output,
       Readable.toWeb(this.child.stdout) as ReadableStream<Uint8Array>,
     );
     const app = new ClientApp({ name: "OliverCode" })
@@ -415,17 +432,17 @@ class AcpAgent implements Agent {
     } finally {
       this.running = undefined;
       this.cancelAll();
-      this.emit({ type: "end", reason });
+      this.emit({ type: "end", reason: this.stopping ? "cancelled" : reason });
     }
   }
   async stop() {
     this.stopping = true;
+    const run = this.running;
     this.cancelAll();
     // Resolve handlers before cancelling so the peer receives cancelled even
     // when it abandons its outstanding requests on session/cancel.
     await nextTick();
-    if (this.sessionId && this.running) {
-      const run = this.running;
+    if (this.sessionId && run) {
       const cancelled = this.rpc.notify("session/cancel", { sessionId: this.sessionId });
       await this.call(Promise.allSettled([cancelled, run]), this.config.stopMs ?? 1500).catch(
         () => {},
