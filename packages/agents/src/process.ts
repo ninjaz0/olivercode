@@ -1,6 +1,14 @@
-import { type ChildProcessWithoutNullStreams, execFile, spawn } from "node:child_process";
+import {
+  ChildProcess,
+  type ChildProcessWithoutNullStreams,
+  execFile,
+  spawn,
+} from "node:child_process";
+import { existsSync } from "node:fs";
 import { win32 } from "node:path";
+import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
+import { type StopJob, windowsJob, windowsWord } from "../../launcher/job.ts";
 import type { Launch } from "./config.ts";
 
 const systemTool = (name: string) =>
@@ -10,7 +18,7 @@ const systemTool = (name: string) =>
 // Quote for the CRT, then escape cmd metacharacters, including the quote delimiters.
 function cmdArgument(value: string) {
   if (/[\r\n\0%]/.test(value)) throw new Error("invalid_batch_argument");
-  const quoted = `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")}"`;
+  const quoted = windowsWord(value);
   return quoted.replace(/[\s"&|<>()^!]/g, "^$&");
 }
 export function launchPlan(command: string, args: string[], platform: NodeJS.Platform) {
@@ -26,15 +34,56 @@ export function launchPlan(command: string, args: string[], platform: NodeJS.Pla
   }
   return { file: command, args, windowsVerbatimArguments: false, detached: platform !== "win32" };
 }
-export function startChild(config: Launch, cwd: string) {
-  const { file, args, ...flags } = launchPlan(config.command, config.args ?? [], process.platform);
-  const child = spawn(file, args, {
-    ...flags,
+const jobs = new WeakMap<ChildProcessWithoutNullStreams, StopJob>();
+
+// ACP checks child.pid to distinguish a missing target from a broken peer.
+// A successful spawn of the supervisor alone must not report it as installed.
+function missingChild(): ChildProcessWithoutNullStreams {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  const stdio: ChildProcessWithoutNullStreams["stdio"] = [
+    stdin,
+    stdout,
+    stderr,
+    undefined,
+    undefined,
+  ];
+  const child = Object.assign(new ChildProcess(), { stdin, stdout, stderr, stdio });
+  queueMicrotask(() => {
+    child.emit("error", new Error("not_installed"));
+    stdin.destroy();
+    stdout.end();
+    stderr.end();
+    child.emit("close", -1, null);
+  });
+  return child;
+}
+
+export function spawnProgram(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv) {
+  const plan = launchPlan(command, args, process.platform);
+  const job = windowsJob(
+    plan.file,
+    plan.windowsVerbatimArguments ? plan.args.join(" ") : plan.args,
+  );
+  if (job && win32.isAbsolute(plan.file) && !existsSync(plan.file)) return missingChild();
+  const child = spawn(job?.file ?? plan.file, job ? [job.args] : plan.args, {
     cwd,
     windowsHide: true,
     shell: false,
-    env: { ...process.env, ...config.env },
+    env,
     stdio: "pipe",
+    detached: plan.detached,
+    windowsVerbatimArguments: !!job || plan.windowsVerbatimArguments,
+    ...(job ? { argv0: "oc-launch" } : {}),
+  });
+  if (job) jobs.set(child, job.stop);
+  return child;
+}
+export function startChild(config: Launch, cwd: string) {
+  const child = spawnProgram(config.command, config.args ?? [], cwd, {
+    ...process.env,
+    ...config.env,
   });
   child.stderr.resume();
   // A crashed peer can close stdin while a reply is being written.
@@ -85,7 +134,9 @@ export async function endTree(child: ChildProcessWithoutNullStreams) {
     }
   } else if (!exited(child)) {
     try {
-      await promisify(execFile)(plan.file, plan.args, { windowsHide: true, timeout: 5000 });
+      const stop = jobs.get(child);
+      if (stop) await stop(child.pid);
+      else await promisify(execFile)(plan.file, plan.args, { windowsHide: true, timeout: 5000 });
     } catch {
       if (!(await waitForExit(child, 500))) throw new Error("tree_termination_failed");
     }

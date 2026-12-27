@@ -1,9 +1,26 @@
-import { copyFile, cp, readFile, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, cp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+
+export async function readLog(data: string) {
+  const dir = join(data, "logs");
+  const files = (await readdir(dir)).filter((name) => name.endsWith(".log")).sort();
+  return (await Promise.all(files.map((name) => readFile(join(dir, name), "utf8")))).join("");
+}
 
 // Observe this test's own processes or preload in a private copy. No test
 // switches, alternate entry points or instrumentation ship with the app.
-export async function fixture(dir: string, data: string, kind: "engine" | "ui") {
+export type Fixture =
+  | "engine"
+  | "ui"
+  | "window"
+  | "spawn"
+  | "assembly"
+  | "database"
+  | "unload"
+  | "document"
+  | "settings"
+  | "snapshot";
+export async function fixture(dir: string, data: string, kind: Fixture) {
   const desktop = join(data, "fixture", "desktop");
   const ui = join(desktop, "dist", "ui");
   await cp(join(dir, "dist"), join(desktop, "dist"), {
@@ -11,13 +28,71 @@ export async function fixture(dir: string, data: string, kind: "engine" | "ui") 
     filter: (path) => !path.endsWith("/adapters") && !path.endsWith("\\adapters"),
   });
   await copyFile(join(dir, "package.json"), join(desktop, "package.json"));
-  if (kind === "engine") {
+  if (kind === "unload")
+    await appendFile(
+      join(desktop, "dist", "preload.cjs"),
+      '\nwindow.addEventListener("beforeunload", () => require("electron").ipcRenderer.sendSync("test:unload"));\n',
+    );
+  if (kind === "assembly" || kind === "database") {
+    // The selected read has no timeout. It can only be released by
+    // cancellation from the product's own close handler.
+    const file = kind === "assembly" ? "settings.json" : "selected.json";
+    const worker = join(desktop, "dist", "worker.mjs");
+    await writeFile(
+      worker,
+      `
+      import testIO from "node:fs/promises";
+      import { writeFileSync as mark } from "node:fs";
+      import { syncBuiltinESMExports as syncIO } from "node:module";
+      {
+        const read = testIO.readFile;
+        testIO.readFile = async (file, ...args) => {
+          if (String(file).endsWith(${JSON.stringify(file)})) {
+            const {signal} = args[0];
+            await new Promise(resolve => {
+              signal.addEventListener("abort", resolve, { once: true });
+              mark("assembling", "");
+            });
+          }
+          return read(file, ...args);
+        };
+        syncIO();
+      }
+      ${await readFile(worker, "utf8")}`,
+    );
+  }
+  if (kind !== "ui") {
     const main = join(desktop, "dist", "main.cjs");
     await writeFile(
       main,
       `
       {
-        const {utilityProcess,Tray} = require("electron");
+        const {utilityProcess,Tray,ipcMain,app} = require("electron");
+        const phase = ${JSON.stringify(kind)};
+        function delay() {
+          globalThis.delayed = true;
+          return new Promise(resolve => globalThis.resume = resolve);
+        }
+        if (phase === "window") {
+          const io = require("node:fs/promises");
+          const read = io.readFile;
+          io.readFile = async (file, ...args) => {
+            if (String(file).endsWith("window.json")) await delay();
+            return read(file, ...args);
+          };
+        }
+        if (phase === "document")
+          app.once("browser-window-created", (_event, win) => { win.loadURL = delay; });
+        if (phase === "snapshot" || phase === "settings") {
+          const handle = ipcMain.handle.bind(ipcMain);
+          ipcMain.handle = (key, run) => handle(key, async (event, call, ...rest) => {
+            const block = phase === "settings"
+              ? call?.service === "settings" && call.method === "get"
+              : call?.service === "engine" && call.input.type === "tasks";
+            if (key === "oc:call" && block) await delay();
+            return run(event, call, ...rest);
+          });
+        }
         const setMenu = Tray.prototype.setContextMenu;
         Tray.prototype.setContextMenu = function(menu) {
           globalThis.testTray = menu;
@@ -29,6 +104,11 @@ export async function fixture(dir: string, data: string, kind: "engine" | "ui") 
         utilityProcess.fork = (...args) => {
           globalThis.starts++;
           const child = original(...args);
+          if (phase === "spawn") {
+            const once = child.once.bind(child);
+            child.once = (name, run) => once(name, name === "spawn"
+              ? () => delay().then(run) : run);
+          }
           child.on("message", (msg) => {
             if (msg.type === "ready") globalThis.engineReady++;
           });

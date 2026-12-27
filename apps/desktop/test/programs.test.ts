@@ -196,7 +196,11 @@ test("the sign-in window runs the chosen program's own sign-in with the reduced 
     async () => "imported",
     workers,
   );
-  const setup = createSetup({ ...options, system: { ...options.system, systemBins: [] } });
+  // Finder's production search path includes Homebrew even with an isolated HOME.
+  const setup = createSetup({
+    ...options,
+    system: { ...options.system, path: root, systemBins: [] },
+  });
   const terminal = createTerminals({
     isTrusted: () => false,
     loginCommand: (agentId) => getLogin(setup, agentId),

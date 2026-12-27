@@ -42,10 +42,15 @@ export async function atomic(path: string, content: string) {
   }
 }
 
-export async function readJson<T>(path: string, schema: z.ZodType<T>, fallback: T): Promise<T> {
+export async function readJson<T>(
+  path: string,
+  schema: z.ZodType<T>,
+  fallback: T,
+  signal?: AbortSignal,
+): Promise<T> {
   let data: string;
   try {
-    data = await readFile(path, "utf8");
+    data = await readFile(path, { encoding: "utf8", signal });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return fallback;
     throw error;
@@ -62,9 +67,10 @@ export async function readJson<T>(path: string, schema: z.ZodType<T>, fallback: 
 export async function createSettings(
   dir: string,
   apply?: (next: AppSettings) => Promise<void>,
+  signal?: AbortSignal,
 ): Promise<Service<typeof SettingsApi>> {
   const path = join(dir, "settings.json");
-  let current = await readJson(path, AppSettings, AppSettings.parse({}));
+  let current = await readJson(path, AppSettings, AppSettings.parse({}), signal);
   let serial = Promise.resolve();
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
   return {
@@ -110,6 +116,8 @@ const actions = [
   "start",
   "stop",
   "window_open",
+  "window_hidden",
+  "quit_requested",
   "second_instance",
   "engine_ready",
   "engine_exit",

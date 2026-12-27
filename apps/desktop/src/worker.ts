@@ -6,36 +6,57 @@ import { parseEvent, respond } from "./wire.ts";
 
 const port = process.parentPort;
 const send = (message: WorkerMessage) => port.postMessage(message);
-const initial = Promise.withResolvers<unknown>();
-port.once("message", ({ data }) => initial.resolve(data));
-const { config } = z
-  .strictObject({ type: z.literal("initialize"), config: Runtime })
-  .parse(await initial.promise);
-const backend = await assemble(config, (push) => send({ type: "push", push: parseEvent(push) }));
-let closing = false;
+const incoming = z.union([
+  HostMessage,
+  z.strictObject({ type: z.literal("initialize"), config: Runtime }),
+]);
+let opening: ReturnType<typeof assemble> | undefined;
+const stop = new AbortController();
+const { signal } = stop;
 const pending = new Set<Promise<void>>();
-port.on("message", ({ data }: { data: unknown }) => {
-  if (closing) return;
-  const message = HostMessage.parse(data);
+
+// Keep one listener from the very first message. close may arrive instead of
+// initialize, during assembly, or while the first program probes are running.
+async function receive(data: unknown) {
+  if (signal.aborted) return;
+  const message = incoming.parse(data);
   if (message.type === "close") {
-    closing = true;
-    void (async () => {
+    stop.abort();
+    const backend = await opening;
+    await backend?.close();
+    await Promise.allSettled(pending);
+    send({ type: "closed" });
+    process.exit(0);
+  }
+  if (message.type === "initialize") {
+    if (opening) throw new Error("already_initialized");
+    opening = assemble(
+      message.config,
+      (push) => send({ type: "push", push: parseEvent(push) }),
+      signal,
+    );
+    const backend = await opening;
+    if (!backend || signal.aborted) return;
+    try {
+      await backend.start();
+    } catch (error) {
+      if (signal.aborted) return; // setup.close() cancelled a probe.
       await backend.close();
-      await Promise.allSettled(pending);
-      send({ type: "closed" });
-      process.exit(0);
-    })().catch(() => process.exit(1));
+      throw error;
+    }
+    if (!signal.aborted)
+      send({ type: "ready", settings: backend.current, tasks: backend.tasks, seq: backend.seq });
     return;
   }
+  const backend = await opening;
+  if (!backend) throw new Error("not_initialized");
   const run = respond(message.call, (call) => backend.dispatch(call, message.grants)).then(
     (reply) => send({ type: "reply", id: message.id, reply }),
   );
   pending.add(run);
   void run.finally(() => pending.delete(run));
-});
-send({
-  type: "ready",
-  settings: backend.current,
-  tasks: backend.tasks,
-  seq: backend.seq,
+}
+
+port.on("message", ({ data }: { data: unknown }) => {
+  void receive(data).catch(() => process.exit(1));
 });

@@ -51,12 +51,12 @@ async function simulation({ adapter, dataDir }: Runtime): Promise<AgentFactory> 
   });
 }
 
-export async function assemble(config: Runtime, emit: (push: Push) => void) {
+export async function assemble(config: Runtime, emit: (push: Push) => void, signal: AbortSignal) {
   const root = config.dataDir;
   const scratchDir = join(root, "scratch");
   let engine: Engine;
   let current: AppSettings;
-  const settings = await createSettings(root, async (next) => {
+  async function applySettings(next: AppSettings) {
     if (
       next.maxFileMegabytes !== current.maxFileMegabytes ||
       next.keepBackupsDays !== current.keepBackupsDays
@@ -67,12 +67,22 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
       });
     }
     current = next;
-  });
+  }
+  function cancelledRead(error: unknown) {
+    if (signal.aborted && error instanceof Error && error.name === "AbortError") return;
+    throw error;
+  }
+  const settings = await createSettings(root, applySettings, signal).catch(cancelledRead);
+  if (!settings) return;
   current = AppSettings.parse(await settings.handlers.get({}));
   const tools = createTools({ dataDir: join(root, "tools"), builtinDir: config.builtinDir });
   const demo = config.ai.mode === "simulation";
   const paths = modePaths(root, config.ai.mode);
   const seeds = await modeSeeds(root, !demo, tools);
+  if (signal.aborted) {
+    await Promise.all([settings.close(), tools.close()]);
+    return;
+  }
   // Startup recovery owns the toolbox until openEngine resolves. No page can
   // enqueue a new prepare operation during the orphan scan.
   engine = await openEngine({
@@ -88,7 +98,18 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
   });
 
   const index = paths.selected;
-  const known = new Set(await readJson(index, z.array(z.string()), []));
+  const selected = await readJson(index, z.array(z.string()), [], signal).catch(cancelledRead);
+  if (!selected || signal.aborted) {
+    // Recovery may have committed changes. Always flush the database before
+    // closing the toolbox it uses, even if we never sent a ready snapshot.
+    try {
+      await engine.close();
+    } finally {
+      await Promise.all([settings.close(), tools.close()]);
+    }
+    return;
+  }
+  const known = new Set(selected);
   const cursor = await engine.request({ type: "events", after: 0, limit: 1 });
   if (cursor.type !== "events") throw new ServiceError("invalid_response");
   const initial = await engine.request({ type: "tasks" });
@@ -133,7 +154,6 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
       });
     return updating;
   }
-  await refreshAgents();
   const shell = loginShell();
   if (config.ai.mode === "external") {
     shell.env = config.ai.terminalEnv;
@@ -225,6 +245,9 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
   }
 
   return {
+    // Hand the worker close() before any version probes run. setup.close()
+    // can then interrupt a pending probe and join its child at shutdown.
+    start: refreshAgents,
     current,
     tasks,
     seq: cursor.latestSeq,

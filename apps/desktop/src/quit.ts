@@ -1,6 +1,7 @@
 // A delayed renderer must never receive a quit event once native confirmation
 // has won. Probe its readiness first, then grant exactly one owner per request.
 export function createQuitFlow(hooks: {
+  needsConfirmation(): boolean;
   canAskUI(): boolean;
   probe(id: number): void;
   askUI(): void;
@@ -26,6 +27,10 @@ export function createQuitFlow(hooks: {
     else state = "idle";
   }
   function request() {
+    // A subscribed renderer may still be waiting for its first task list.
+    // The host already knows whether there is work or a draft to protect.
+    if (state === "closing" || state === "native" || state === "sheet") return;
+    if (!hooks.needsConfirmation()) return finish();
     // React can decline a request during another operation. A subsequent
     // explicit request may retry the same owner until a sheet actually opens.
     if (state === "ui" && hooks.canAskUI()) return hooks.askUI();
@@ -44,6 +49,7 @@ export function createQuitFlow(hooks: {
     fallback,
     ready(id: number) {
       if (state !== "requested" || id !== attempt) return;
+      if (!hooks.needsConfirmation()) return finish();
       if (!hooks.canAskUI()) return void fallback();
       clearTimeout(timer);
       state = "ui";

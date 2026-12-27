@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
+  appendFile,
   copyFile,
   mkdir,
   mkdtemp,
@@ -14,6 +15,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { type AppClient, AppSettings } from "@olivercode/contracts";
@@ -21,7 +23,7 @@ import { _electron, type ElectronApplication, expect, type Page, test } from "@p
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment, devDirectory } from "../src/config.ts";
 import { checkBoundaries, checkDrop } from "./boundaries.ts";
-import { fixture } from "./fixture.ts";
+import { type Fixture, fixture, readLog } from "./fixture.ts";
 
 declare global {
   interface Window {
@@ -67,7 +69,7 @@ test.beforeEach(async () => {
     JSON.stringify({ notify: { system: false, inApp: false } }),
   );
 });
-async function launch(kind?: "engine" | "ui") {
+async function boot(kind?: Fixture) {
   app = await _electron.launch({
     args: [
       kind ? await fixture(dir, data, kind) : join(dir, "dist"),
@@ -96,6 +98,10 @@ async function launch(kind?: "engine" | "ui") {
       Reflect.set(globalThis, "readyToQuit", true);
     });
   }, project);
+  return desktop;
+}
+async function launch(kind?: Fixture) {
+  const desktop = await boot(kind);
   page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => errors.push(e.message));
@@ -404,6 +410,191 @@ test("关窗后任务继续，从托盘打开看结果，不重复运行", async
   await completed();
   expect(await desktop.evaluate(() => Reflect.get(globalThis, "starts"))).toBe(1);
   expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
+});
+test("Electron 就绪前收到退出，不创建窗口或启动引擎", async () => {
+  // Playwright connects after Electron is ready. Request quit in the same
+  // turn as the main module instead, in this test's private copy only.
+  const temp = await fixture(dir, data, "engine");
+  await appendFile(
+    join(temp, "dist", "main.cjs"),
+    '\n{ const {app} = require("electron"); if (app.isReady()) process.exit(2); app.quit(); }\n',
+  );
+  const child = spawn(
+    createRequire(import.meta.url)("electron"),
+    [temp, `--user-data-dir=${data}`, "--use-mock-keychain", "--password-store=basic"],
+    {
+      env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
+      stdio: "ignore",
+      windowsHide: true,
+    },
+  );
+  try {
+    await expect.poll(() => child.exitCode).toBe(0);
+    expect(await readLog(data)).toMatch(/ start\n[^\n]+ quit_requested\n[^\n]+ stop\n$/);
+    expect(existsSync(join(data, "window.json"))).toBe(false);
+  } finally {
+    if (child.exitCode === null && !child.signalCode) child.kill();
+  }
+});
+
+for (const phase of [
+  "window",
+  "spawn",
+  "assembly",
+  "database",
+  "document",
+  "settings",
+  "snapshot",
+] as const) {
+  test(`启动阶段退出不依赖页面，保存并结束已创建的引擎 ${phase}`, async () => {
+    if (phase === "snapshot")
+      await writeFile(join(data, "settings.json"), JSON.stringify({ keepInTray: false }));
+    const desktop = phase === "snapshot" ? await launch(phase) : await boot(phase);
+    await expect
+      .poll(() =>
+        phase === "assembly" || phase === "database"
+          ? existsSync(join(data, "assembling"))
+          : desktop.evaluate(() => Reflect.get(globalThis, "delayed")),
+      )
+      .toBe(true);
+    const pid = await desktop.evaluate(() => Reflect.get(globalThis, "testEngine")?.pid);
+    if (phase !== "window") expect(pid).toBeGreaterThan(0);
+    if (phase === "settings") {
+      // A close after the first show hides to tray by default, even if React
+      // isn't mounted. The explicit tray action must still exit.
+      await expect
+        .poll(() =>
+          desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()),
+        )
+        .toBe(true);
+      await closeWindow(desktop);
+      await desktop.evaluate(() => {
+        const tray = Reflect.get(globalThis, "testTray") as Electron.Menu;
+        const quit = tray.items.find((item) => item.label === "退出");
+        if (!quit) throw new Error("missing_quit");
+        quit.click();
+      });
+    } else if (phase === "document" || phase === "snapshot") {
+      await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+    } else if (phase === "assembly") {
+      expect(await powerOff(desktop, "session")).toBe(true);
+    } else if (phase === "database") {
+      expect(existsSync(join(data, "engine", "engine.sqlite"))).toBe(true);
+      await requestQuit(desktop);
+    } else {
+      await requestQuit(desktop);
+      if (phase === "spawn")
+        await desktop.evaluate(
+          () =>
+            new Promise<void>((resolve) =>
+              setImmediate(() => {
+                Reflect.get(globalThis, "resume")();
+                resolve();
+              }),
+            ),
+        );
+    }
+    await finish(desktop);
+    if (pid) await expect.poll(() => processState(pid)).not.toBe("running");
+    const log = await readLog(data);
+    expect(log).not.toContain("_failed");
+    expect(log.match(/ stop\n/g)).toHaveLength(1);
+    if (phase === "window") expect(log).not.toContain("engine_");
+    else expect(log).toMatch(/ engine_exit 0\n[^\n]+ stop\n/);
+    if (phase === "settings") expect(log).toContain(" window_hidden");
+    else expect(log).not.toContain(" window_hidden");
+    if (phase !== "settings" && phase !== "snapshot") expect(log).not.toContain(" window_open");
+    if (phase === "spawn" || phase === "assembly") {
+      expect(existsSync(join(data, "simulation"))).toBe(false);
+      expect(existsSync(join(data, "engine"))).toBe(false);
+    }
+  });
+}
+
+test("欢迎页没有任务时快捷键直接退出", async () => {
+  await writeFile(join(data, "settings.json"), JSON.stringify({ quitShortcut: "once" }));
+  const desktop = await launch();
+  await expect(button("开始")).toBeEnabled();
+  // CDP keyboard events go to the page directly. Use the native input path
+  // so Electron can intercept the chord before the page sees it.
+  await desktop.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    win?.focus();
+    win?.webContents.sendInputEvent({
+      type: "keyDown",
+      keyCode: "Q",
+      modifiers: [process.platform === "darwin" ? "meta" : "control"],
+    });
+  });
+  await finish(desktop);
+  expect(await readLog(data)).toContain(" engine_exit 0");
+});
+
+test("欢迎页完全停止回应时，空闲退出不等待页面", async () => {
+  const desktop = await launch();
+  await expect(button("开始")).toBeEnabled();
+  const session = await page.context().newCDPSession(page);
+  await session.send("Debugger.enable");
+  const paused = new Promise<void>((resolve) => session.once("Debugger.paused", () => resolve()));
+  void session.send("Runtime.evaluate", { expression: "debugger;" }).catch(() => {});
+  await paused;
+  try {
+    await requestQuit(desktop);
+    await finish(desktop);
+  } finally {
+    if (app && !page.isClosed()) await session.send("Debugger.resume").catch(() => {});
+  }
+  expect(await readLog(data)).toContain(" engine_exit 0");
+});
+
+test("保存完成后不再等待页面的卸载回调", async () => {
+  const desktop = await launch("unload");
+  await expect(button("开始")).toBeEnabled();
+  await desktop.evaluate(({ ipcMain }) => {
+    // If Chromium gets a chance to wait on the renderer again, record the
+    // regression and release the synchronous call so the fixture can exit.
+    ipcMain.once("test:unload", (event) => {
+      Reflect.set(globalThis, "unloading", true);
+      event.returnValue = true;
+    });
+  });
+  await requestQuit(desktop);
+  await expect
+    .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "readyToQuit")))
+    .toBe(true);
+  expect(await desktop.evaluate(() => Reflect.get(globalThis, "unloading"))).toBeUndefined();
+  await finish(desktop);
+  expect(await readLog(data)).toMatch(/ engine_exit 0\n[^\n]+ stop\n/);
+});
+
+test("欢迎页有任务时可取消、再次确认并停止任务", async () => {
+  const desktop = await launch();
+  await expect(button("开始")).toBeEnabled();
+  await page.evaluate(async () => {
+    const { shell, engine } = window.olivercode;
+    const { path: projectDir } = await shell.pickFolder({});
+    if (!projectDir) throw new Error("missing_test_project");
+    await engine.request({ type: "trust", commandId: "trust", projectDir });
+    await engine.request({
+      type: "create",
+      commandId: "create",
+      projectDir,
+      agentId: "test",
+      taskId: "welcome",
+      text: "准备资料",
+    });
+  });
+  await expect.poll(() => existsSync(join(data, "simulation", "trace"))).toBe(true);
+  await expect.poll(trace).toContain("prompt");
+  await expect(button("开始")).toBeEnabled();
+  await requestQuit(desktop);
+  await expect(quitDialog()).toHaveCount(1);
+  await button("取消").click();
+  await expect(button("开始")).toBeEnabled();
+  await requestQuit(desktop);
+  await button("退出").click();
+  await finish(desktop);
+  await checkStopped();
 });
 const quitDialog = () => dialog("退出 OliverCode？");
 const draftDialog = () => dialog("工具还没存好，确定离开吗？");

@@ -100,5 +100,6 @@ test("approval notifications only lead to view, regardless of tool text", () => 
   assert.equal(working({ ...task, state: "queued" }), true);
   assert.equal(working({ ...task, state: "running" }), true);
   assert.equal(active({ ...task, state: "queued" }), true);
+  assert.equal(active({ ...task, state: "login_required" }), true);
   assert.equal(active({ ...task, state: "completed" }), false);
 });

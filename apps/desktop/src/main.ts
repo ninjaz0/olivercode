@@ -41,6 +41,38 @@ app.enableSandbox();
 declareScheme();
 const log = new LocalLog(dataDir);
 const mainWindow = Promise.withResolvers<() => void>();
+let closing = false;
+let finished = false;
+let shuttingDown = false;
+let flow: ReturnType<typeof createQuitFlow> | undefined;
+
+async function stopped(win?: BrowserWindow) {
+  await log.write("stop");
+  finished = true;
+  if (win && !win.isDestroyed()) {
+    // Consent and persistence are complete. app.quit() alone would wait for
+    // the page's beforeunload handler, even when that page has stopped running.
+    // Suppress Electron's implicit last-window quit in favour of the one below.
+    app.once("window-all-closed", () => {});
+    win.destroy();
+  }
+  app.quit();
+}
+
+// A quit can precede Electron readiness or the first window. Until ownership
+// passes to the window there is no engine to drain and no sheet to show.
+function requestExit() {
+  if (closing) return;
+  if (!flow?.pending()) void log.write("quit_requested");
+  if (flow) return shuttingDown ? flow.shutdown() : flow.request();
+  closing = true;
+  void stopped();
+}
+
+function shutdown() {
+  shuttingDown = true;
+  requestExit();
+}
 
 function overlay(dark: boolean) {
   return {
@@ -51,12 +83,18 @@ function overlay(dark: boolean) {
 }
 
 async function start() {
-  void log.write("start");
+  if (closing) return;
+  powerMonitor.on("shutdown", (...args: unknown[]) => {
+    (args[0] as { preventDefault?: () => void } | undefined)?.preventDefault?.();
+    shutdown();
+  });
   if (process.platform === "win32")
     app.setAppUserModelId(app.isPackaged ? "OliverCode" : "OliverCode.Dev");
   await serveUI(resolve(__dirname, "ui"));
+  if (closing) return;
   const path = join(dataDir, "window.json");
   const saved = await readJson(path, placement.nullable(), null);
+  if (closing) return;
   const display = saved ? screen.getDisplayMatching(saved) : screen.getPrimaryDisplay();
   const win = new BrowserWindow({
     ...fitWindow(saved, display.workArea),
@@ -71,15 +109,12 @@ async function start() {
       : { titleBarOverlay: overlay(nativeTheme.shouldUseDarkColors) }),
     webPreferences: { ...isolated, preload: join(__dirname, "preload.cjs") },
   });
-  if (saved?.maximized) win.maximize();
   lockContents(win.webContents, () => false);
   const config = (confirmed: boolean) => runtime(dataDir, __dirname, app.isPackaged, confirmed);
   let settings = AppSettings.parse({});
   let accepting = false;
   let replacing = false;
-  let shuttingDown = false;
-  let finished = false;
-  let closing = false;
+  let opened = false;
   const keys = new QuitKeys();
 
   function publish(push: Push) {
@@ -103,7 +138,7 @@ async function start() {
   }
   function attachKeys(contents: WebContents) {
     contents.on("before-input-event", (event, input) => {
-      if (keys.handle(input, settings.quitShortcut, quitFlow.request)) event.preventDefault();
+      if (keys.handle(input, settings.quitShortcut, requestExit)) event.preventDefault();
     });
     contents.on("blur", () => keys.reset());
   }
@@ -116,6 +151,7 @@ async function start() {
   let quitSheet = false;
   let unresponsive = false;
   const quitFlow = createQuitFlow({
+    needsConfirmation: () => dirty || system.count() > 0,
     canAskUI() {
       if (unresponsive || win.webContents.isCrashed() || !accepting) return false;
       if (dirty && (!win.isVisible() || win.isMinimized())) show();
@@ -143,8 +179,8 @@ async function start() {
       accepting = false;
       recovery.close();
       rendererRecovery.close();
-      const stopped = modes.close();
-      setImmediate(() => void finish(stopped));
+      const switching = modes.close();
+      setImmediate(() => void finish(switching));
     },
   });
   attachKeys(win.webContents);
@@ -153,7 +189,7 @@ async function start() {
     open: (route) => {
       void show(route);
     },
-    quit: quitFlow.request,
+    quit: requestExit,
     notice(title, body, taskId) {
       shell({ type: "notice", title, body, taskId });
     },
@@ -224,10 +260,14 @@ async function start() {
       });
       return response === 1;
     },
-    quit: quitFlow.request,
+    quit: requestExit,
   });
   function show(route?: ShellEvent) {
     if (closing || win.isDestroyed()) return;
+    if (!opened) {
+      void mainWindow.promise.then(() => show(route));
+      return;
+    }
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -259,36 +299,28 @@ async function start() {
     );
   }
 
-  async function finish(stopped: Promise<void>) {
+  async function finish(switching: Promise<void>) {
     keys.reset();
     preview.close();
-    try {
-      await Promise.all([save(), stopped.finally(() => host.close())]);
-    } catch {
+    // modes.close() has synchronously barred any new launch. Do not wait
+    // for an in-progress start() to become ready before sending close.
+    const results = await Promise.allSettled([save(), switching, host.close()]);
+    if (results.some((result) => result.status === "rejected")) {
       await log.write("shutdown_failed");
       if (!shuttingDown)
         await dialog.showMessageBox(win, { type: "error", message: text.saveError });
     }
     system.close();
-    await log.write("stop");
-    finished = true;
-    app.quit();
+    await stopped(win);
   }
-  function shutdown() {
-    shuttingDown = true;
-    quitFlow.shutdown();
-  }
-  app.on("before-quit", (event) => {
-    if (finished) return;
-    event.preventDefault();
-    quitFlow.request();
-  });
+  flow = quitFlow;
   win.on("close", (event) => {
     if (finished) return;
     event.preventDefault();
     if (closing || quitSheet) return;
-    if (!settings.keepInTray) return quitFlow.request();
+    if (!opened || !settings.keepInTray) return requestExit();
     void save();
+    void log.write("window_hidden");
     win.hide();
   });
   win.on("query-session-end", (event) => {
@@ -296,12 +328,6 @@ async function start() {
     shutdown();
   });
   win.on("session-end", shutdown);
-  powerMonitor.on("shutdown", (...args: unknown[]) => {
-    (args[0] as { preventDefault?: () => void } | undefined)?.preventDefault?.();
-    shutdown();
-  });
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
   win.on("show", windowEvent);
   win.on("hide", () => {
     windowEvent();
@@ -338,9 +364,6 @@ async function start() {
         ]
       : [{ role: "copy", label: text.copy, enabled: editFlags.canCopy }];
     Menu.buildFromTemplate(items).popup({ window: win });
-  });
-  win.webContents.on("will-prevent-unload", (event) => {
-    if (closing) event.preventDefault();
   });
   win.webContents.on("render-process-gone", () => {
     dirty = false;
@@ -427,7 +450,9 @@ async function start() {
     } catch {
       if (closing) return;
       await rememberMode(dataDir, false);
+      if (closing) return;
       await host.start(config(false));
+      if (closing) return;
       void log.write("engine_failed");
       void prompt({ type: "error", message: text.modeFailed });
     }
@@ -435,6 +460,9 @@ async function start() {
   if (closing) return;
   accepting = true;
   await win.loadURL(home);
+  if (closing) return;
+  opened = true;
+  if (saved?.maximized) win.maximize();
   win.show();
   mainWindow.resolve(show);
   void log.write("window_open");
@@ -442,6 +470,14 @@ async function start() {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  void log.write("start");
+  app.on("before-quit", (event) => {
+    if (finished) return;
+    event.preventDefault();
+    requestExit();
+  });
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
   // Electron can deliver a second launch after ready, while start() is still
   // awaiting disk or engine I/O. Never reveal a half-initialized window.
   const activate = () => void mainWindow.promise.then((show) => show());
@@ -462,7 +498,9 @@ else {
     .whenReady()
     .then(start)
     .catch(async () => {
+      if (closing) return;
       await log.write("engine_failed");
+      if (closing) return;
       dialog.showErrorBox(text.startup, text.startupNote);
       app.exit(1);
     });

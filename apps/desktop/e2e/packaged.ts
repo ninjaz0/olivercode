@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
+import { randomInt } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -9,6 +10,8 @@ import { AppSettings } from "@olivercode/contracts";
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment } from "../src/config.ts";
+import { readLog } from "./fixture.ts";
+import { windowsJobs } from "./windows-jobs.ts";
 
 const release = resolve(import.meta.dirname, "../../../release");
 const mac = process.platform === "darwin";
@@ -64,8 +67,11 @@ function launchOptions() {
     },
   };
 }
-async function launch() {
-  desktop = await _electron.launch(launchOptions());
+async function launch(copy?: string) {
+  desktop = await _electron.launch({
+    ...launchOptions(),
+    executablePath: copy ? join(copy, "OliverCode.exe") : executablePath,
+  });
   const identity = await desktop.evaluate(({ app, dialog, Notification }, project) => {
     const changes: boolean[] = [];
     Reflect.set(globalThis, "loginChanges", changes);
@@ -96,7 +102,12 @@ async function launch() {
       code: app.getAppPath(),
     };
   }, project);
-  expect(identity).toEqual({ packaged: true, name: "OliverCode", data, code });
+  expect(identity).toEqual({
+    packaged: true,
+    name: "OliverCode",
+    data,
+    code: copy ? join(copy, "resources/app") : code,
+  });
   page = await desktop.firstWindow();
   page.on("pageerror", (e) => errors.push(e.message));
   await expect(page.getByRole("banner").getByText("模拟", { exact: true })).toBeVisible();
@@ -134,6 +145,7 @@ test.afterEach(async () => {
 });
 
 test("首次打开、关窗、第二次启动唤回、开机启动、退出再开", async () => {
+  if (process.platform === "win32") expect(existsSync(join(code, "oc-launch.exe"))).toBe(true);
   expect(existsSync(data)).toBe(false);
   if (process.platform === "win32") expect(existsSync(launchOptions().env.APPDATA)).toBe(false);
   const app = await launch();
@@ -190,10 +202,7 @@ test("首次打开、关窗、第二次启动唤回、开机启动、退出再�
   expect(existsSync(join(data, "engine-real"))).toBe(false);
   await shot("02-AI设置");
   await quit(app);
-  const logs = join(data, "logs");
-  const recorded = (
-    await Promise.all((await readdir(logs)).map((name) => readFile(join(logs, name), "utf8")))
-  ).join("\n");
+  const recorded = await readLog(data);
   expect(recorded).toContain(" second_instance");
   expect(recorded).toContain(" engine_exit 0");
   expect(recorded).toContain(" stop");
@@ -286,3 +295,97 @@ test("从打包目录载入工具箱、保存子进程、原生终端和转接�
   await quit(app);
   await expect.poll(() => processState(pid)).not.toBe("running");
 });
+
+for (let round = 1; round <= 20; round++) {
+  test(`首次显示后立即退出 第 ${round} 次`, async () => {
+    // Alternate app quit with window close when tray retention is disabled.
+    // Always include zero, then sample the whole 0–3000 ms range.
+    const closeWindow = round % 2 === 0;
+    const delay = round === 1 ? 0 : randomInt(3001);
+    if (closeWindow) {
+      await mkdir(data, { recursive: true });
+      await writeFile(join(data, "settings.json"), JSON.stringify({ keepInTray: false }));
+    }
+    const client = await _electron.launch(launchOptions());
+    desktop = client;
+    const child = client.process();
+    // Both processes share the system's monotonic clock. The inspector and
+    // browser connection can finish detaching after the child has exited.
+    const now = () => Number(process.hrtime.bigint() / 1_000_000n);
+    const exited = new Promise<number>((resolve) => child.once("exit", () => resolve(now())));
+    const result = await client.evaluate(
+      ({ app, BrowserWindow, dialog }, { delay, closeWindow }) =>
+        new Promise<{
+          pid?: number;
+          prompts: number;
+          start: number;
+          willQuit: number;
+          visible: boolean;
+        }>((resolve) => {
+          let prompts = 0;
+          dialog.showMessageBox = async () => {
+            prompts++;
+            return { response: 0, checkboxChecked: false };
+          };
+          function watch(win: Electron.BrowserWindow) {
+            const visible = win.isVisible();
+            const begin = () => {
+              const pid = app.getAppMetrics().find((p) => p.name === "OliverCode Engine")?.pid;
+              setTimeout(() => {
+                const start = Number(process.hrtime.bigint() / 1_000_000n);
+                app.once("will-quit", (event) => {
+                  const willQuit = Number(process.hrtime.bigint() / 1_000_000n);
+                  event.preventDefault();
+                  Reflect.set(globalThis, "stopped", true);
+                  resolve({ pid, prompts, start, willQuit, visible });
+                });
+                if (closeWindow) win.close();
+                else app.quit();
+              }, delay);
+            };
+            if (visible) begin();
+            else win.once("show", begin);
+          }
+          const win = BrowserWindow.getAllWindows()[0];
+          if (win) watch(win);
+          else app.once("browser-window-created", (_event, created) => watch(created));
+        }),
+      { delay, closeWindow },
+    );
+    const detach = now();
+    await client.close();
+    const end = await exited;
+    const elapsed = end - result.start;
+    desktop = undefined;
+    const log = await readLog(data);
+    console.log(
+      `启动退出 #${round} ${closeWindow ? "关窗" : "退出"} ${result.visible ? "已显示" : "首次显示"} 延迟 ${delay} ms，退出 ${elapsed} ms，至 will-quit ${result.willQuit - result.start} ms，等待调试器 ${detach - result.willQuit} ms，解除连接至退出 ${end - detach} ms`,
+    );
+    if (elapsed >= 5000) console.log(log);
+    expect(child.exitCode).toBe(0);
+    expect(result.prompts).toBe(0);
+    expect(elapsed).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(5000);
+    const { pid } = result;
+    if (!pid) throw new Error("missing_engine_pid");
+    await expect.poll(() => processState(pid)).not.toBe("running");
+    expect(log).toContain(" window_open");
+    expect(log).toMatch(/ engine_exit 0\n[^\n]+ stop\n/);
+    expect(log).not.toMatch(/_failed| window_hidden/);
+  });
+}
+if (process.platform === "win32")
+  windowsJobs(base, async (dir) => {
+    const app = await launch(dir);
+    await button("开始").click();
+    return {
+      app,
+      page,
+      root,
+      project,
+      env: launchOptions().env,
+      forget: () => {
+        desktop = undefined;
+      },
+    };
+  });

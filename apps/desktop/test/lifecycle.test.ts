@@ -4,11 +4,54 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { createQuitFlow } from "../src/quit.ts";
 import { createRecovery } from "../src/recovery.ts";
 
+test("an idle launch exits on the same turn, with no probe or timer, even for a silent page", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let stops = 0;
+  const quit = createQuitFlow({
+    needsConfirmation: () => false,
+    canAskUI: () => assert.fail(),
+    probe: () => assert.fail(),
+    askUI: () => assert.fail(),
+    askSystem: () => assert.fail(),
+    finish: () => stops++,
+  });
+  quit.request();
+  assert.equal(stops, 1);
+  quit.request();
+  quit.ready(1);
+  quit.shutdown();
+  t.mock.timers.tick(30000);
+  assert.equal(stops, 1);
+});
+
+test("work can finish during a probe without leaving an empty prompt", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let active = true;
+  const calls: string[] = [];
+  const quit = createQuitFlow({
+    needsConfirmation: () => active,
+    canAskUI: () => true,
+    probe: (id) => calls.push(`probe ${id}`),
+    askUI: () => assert.fail(),
+    askSystem: () => assert.fail(),
+    finish: () => calls.push("stop"),
+  });
+  quit.request();
+  t.mock.timers.tick(3999);
+  active = false;
+  quit.ready(2);
+  assert.deepEqual(calls, ["probe 1"]);
+  quit.ready(1);
+  t.mock.timers.tick(4000);
+  assert.deepEqual(calls, ["probe 1", "stop"]);
+});
+
 test("4s timeout owns the confirmation even when a stale page answers during or after cancellation", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const events: string[] = [];
   const answer = Promise.withResolvers<boolean>();
   const quit = createQuitFlow({
+    needsConfirmation: () => true,
     canAskUI: () => true,
     probe: (id) => events.push(`probe${id}`),
     askUI: () => events.push("ask"),
@@ -42,6 +85,7 @@ test("a slow visible page wins before 4s and keeps its sheet through hiding or l
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const events: string[] = [];
   const quit = createQuitFlow({
+    needsConfirmation: () => true,
     canAskUI: () => true,
     probe: (id) => events.push(`probe${id}`),
     askUI: () => events.push("ask"),
@@ -75,6 +119,7 @@ test("unresponsive or hidden pages yield to the system immediately", async (t) =
   const events: string[] = [];
   let visible = true;
   const quit = createQuitFlow({
+    needsConfirmation: () => true,
     canAskUI: () => visible,
     probe: (id) => events.push(`probe${id}`),
     askUI: () => assert.fail(),
@@ -99,6 +144,7 @@ test("losing the renderer falls back once, shutdown does not wait for an open di
   let asks = 0,
     stops = 0;
   const quit = createQuitFlow({
+    needsConfirmation: () => true,
     canAskUI: () => true,
     probe: () => {},
     askUI: () => {},

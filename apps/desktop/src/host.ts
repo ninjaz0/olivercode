@@ -21,16 +21,20 @@ function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">
     stdio: "ignore",
     env: engineEnvironment(config.dataDir),
   });
-  // The private configuration can include proxy credentials. Keep it out of
-  // the process command line and out of the renderer RPC protocol.
-  child.once("spawn", () => child.postMessage({ type: "initialize", config }));
   const ready = Promise.withResolvers<Snapshot>();
   const exited = Promise.withResolvers<number>();
   const pending = new Map<number, PromiseWithResolvers<Reply>>();
   let id = 0;
+  let spawned = false;
   let started = false;
   let stopping = false;
   let stopped = false;
+  // Do not post before spawn. A cancelled launch needs no private config
+  // (which can contain proxy credentials) and must not start any services.
+  child.once("spawn", () => {
+    spawned = true;
+    child.postMessage(stopping ? { type: "close" } : { type: "initialize", config });
+  });
   child.on("message", (raw: unknown) => {
     try {
       const message = WorkerMessage.parse(raw);
@@ -83,7 +87,7 @@ function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">
     async close() {
       if (!stopping) {
         stopping = true;
-        child.postMessage({ type: "close" });
+        if (spawned) child.postMessage({ type: "close" });
       }
       if ((await exited.promise) !== 0 || !stopped) throw new ServiceError("close_failed");
     },
@@ -161,11 +165,12 @@ export class Host {
       for (const push of buffer) this.update(push);
       buffer = undefined;
     } catch (error) {
-      if (this.worker === worker) {
-        this.worker = undefined;
-        this.opening = undefined;
-        await worker.close().catch(() => {});
-      }
+      // close() detached this worker while it was opening. It owns the
+      // close acknowledgement and exit code, including any failure.
+      if (this.worker !== worker) return;
+      this.worker = undefined;
+      this.opening = undefined;
+      await worker.close().catch(() => {});
       throw error;
     }
   }

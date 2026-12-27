@@ -6,8 +6,7 @@ export const waiting = (task: Task) =>
   task.state === "awaiting_approval" ||
   task.state === "login_required";
 export const working = (task: Task) => task.state === "running" || task.state === "queued";
-export const active = (task: Task) =>
-  working(task) || (waiting(task) && task.state !== "login_required");
+export const active = (task: Task) => working(task) || waiting(task);
 
 export function label(task: Task) {
   switch (task.state) {
