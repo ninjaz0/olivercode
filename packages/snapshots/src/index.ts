@@ -229,12 +229,7 @@ export class Snapshots {
     ) {
       next.id = base.id;
     } else {
-      await this.store.save(
-        next,
-        inputs(),
-
-        options.signal,
-      );
+      await this.store.save(next, inputs(), options.signal);
       await atomicJson(this.manifest(next.id), next);
       await atomicJson(join(this.directory, "latest"), next.id);
     }
@@ -247,9 +242,12 @@ export class Snapshots {
     return this.exclusive(() => this.capture(options));
   }
   async changes(before: string, after: string) {
-    const result = compare(await this.get(before), await this.get(after));
+    return this.withCounts(await this.get(before), await this.get(after));
+  }
+  private async withCounts(before: Snapshot, after: Snapshot) {
+    const result = compare(before, after);
     if (result.changes.some((c) => !c.binary)) {
-      const counts = await this.store.lineCounts(before, after);
+      const counts = await this.store.lineCounts(before.id, after.id);
       for (const change of result.changes) {
         if (change.binary) continue;
         const lines = change.kind === "renamed" ? undefined : counts.get(change.path);
@@ -344,7 +342,7 @@ export class Snapshots {
   async diff(before: string, after: string, path: string): Promise<FileDiff> {
     const left = await this.get(before),
       right = await this.get(after);
-    const change = (await this.changes(before, after)).changes.find((c) => c.path === path);
+    const change = (await this.withCounts(left, right)).changes.find((c) => c.path === path);
     if (!change) throw new Error("unknown_change");
     const content = async (item?: Item) =>
       item ? (await this.blob(item)).toString(change.binary ? "base64" : "utf8") : undefined;
