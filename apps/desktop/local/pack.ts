@@ -13,6 +13,11 @@ const platform = target();
 const mac = platform !== "windows-x64";
 const desktop = dirname(import.meta.dirname);
 const dist = join(desktop, "dist");
+if (!mac && !existsSync(join(dist, "oc-launch.exe"))) {
+  throw new Error(
+    "缺少 Windows 启动器。请安装 MSVC 和 Windows SDK，在仓库根目录运行 node packages/launcher/build.ts 后重新打包。",
+  );
+}
 const release = resolve(desktop, "../../release");
 const executable: string = createRequire(import.meta.url)("electron");
 const electron = mac ? resolve(executable, "../../../..") : dirname(executable);

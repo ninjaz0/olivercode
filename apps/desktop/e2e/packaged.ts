@@ -134,6 +134,7 @@ test.afterEach(async () => {
 });
 
 test("首次打开、关窗、第二次启动唤回、开机启动、退出再开", async () => {
+  if (process.platform === "win32") expect(existsSync(join(code, "oc-launch.exe"))).toBe(true);
   expect(existsSync(data)).toBe(false);
   if (process.platform === "win32") expect(existsSync(launchOptions().env.APPDATA)).toBe(false);
   const app = await launch();

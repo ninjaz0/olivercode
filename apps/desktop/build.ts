@@ -34,6 +34,14 @@ for (const [name, entry, format] of [
   });
 }
 
+if (process.platform === "win32") {
+  const launcher = join(root, "../../packages/launcher/dist", process.arch, "oc-launch.exe");
+  if (existsSync(launcher)) await copyFile(launcher, join(out, "oc-launch.exe"));
+  else
+    console.warn(
+      "尚未编译 Windows 启动器，开发模式将使用 taskkill。请在仓库根目录运行 node packages/launcher/build.ts。",
+    );
+}
 // node-pty locates its binaries relative to lib/utils.js. Preserve that layout
 // for the host architecture, including ConPTY's helper executables on Windows.
 const fromTerminal = createRequire(join(root, "../../packages/terminal/package.json"));
