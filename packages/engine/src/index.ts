@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type AgentFactory, initialStatus } from "@olivercode/agents";
@@ -14,7 +13,7 @@ import {
   type Task,
   type Turn,
 } from "@olivercode/contracts";
-import { canonical, type Journal, Snapshots } from "@olivercode/snapshots";
+import { canonical, type Journal, prepareDataDir, Snapshots } from "@olivercode/snapshots";
 import { answerEntry, entryBase, Ledger, requireValue } from "./ledger.ts";
 import { overlaps, pathKey } from "./paths.ts";
 import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
@@ -37,8 +36,7 @@ type Restore = Extract<Command, { type: "undo" | "redo" | "recover" }>;
 export async function openEngine(options: EngineOptions): Promise<Engine> {
   const limit = options.concurrency ?? 3;
   if (!Number.isInteger(limit) || limit < 1) throw new Error("invalid_concurrency");
-  await mkdir(options.dataDir, { recursive: true });
-  const data = await canonical(options.dataDir);
+  const data = await prepareDataDir(options.dataDir);
   const listeners = new Set<(event: EngineEvent) => void>();
   const db = sqlite(join(data, "engine.sqlite"), (event) => {
     for (const listener of listeners)

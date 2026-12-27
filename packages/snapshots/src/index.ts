@@ -7,8 +7,9 @@ import { ObjectStore } from "./git.ts";
 import {
   atomicJson,
   canonical,
-  inside,
+  keyForRoot,
   native,
+  prepareDataDir,
   retry,
   stat,
   syncDir,
@@ -17,7 +18,7 @@ import {
 import { blobId, blocked, type Item, inspect, Snapshot, same, scan } from "./scan.ts";
 
 export type { Snapshot };
-export { canonical };
+export { canonical, prepareDataDir };
 
 function index(s: Snapshot) {
   return new Map(s.files.map((item) => [item.path, item]));
@@ -36,7 +37,11 @@ export function compare(before: Snapshot, after: Snapshot): Changes {
   const removed = new Map<string, string[]>();
   for (const path of paths) {
     const item = left.get(path);
-    if (item && !right.has(path)) removed.set(item.oid, [...(removed.get(item.oid) ?? []), path]);
+    if (item && !right.has(path)) {
+      const matches = removed.get(item.oid) ?? [];
+      matches.push(path);
+      removed.set(item.oid, matches);
+    }
   }
   const paired = new Set<string>();
   const changes: Change[] = [];
@@ -107,13 +112,8 @@ export class Snapshots {
   }
   static async open(options: SnapshotOptions) {
     const root = await canonical(options.root);
-    if (inside(root, options.dataDir)) throw new Error("overlapping_data");
-    await mkdir(options.dataDir, { recursive: true });
-    const data = await canonical(options.dataDir);
-    if (inside(root, data) || inside(data, root)) throw new Error("overlapping_data");
-    const key = createHash("sha256")
-      .update(process.platform === "win32" ? root.toLowerCase() : root)
-      .digest("hex");
+    const data = await prepareDataDir(options.dataDir, root);
+    const key = createHash("sha256").update(keyForRoot(root)).digest("hex");
     const snapshots = new Snapshots(root, join(data, key), options);
     await snapshots.store.init();
     if (process.platform === "win32") {
@@ -207,13 +207,13 @@ export class Snapshots {
           (!same(baseline.get(path), current.get(path)) && !allowed.has(path)) ||
           pathsToParents(path).some((p) => current.has(p) && !touched.has(p)),
       );
+      const preservedDirs = new Set<string>();
+      for (const item of [...backup.files, ...backup.skipped]) {
+        if (!touched.has(item.path))
+          for (const parent of pathsToParents(item.path)) preservedDirs.add(parent);
+      }
       for (const path of paths) {
-        if (conflicts.includes(path) || !indexTarget.has(path)) continue;
-        const prefix = `${path}/`;
-        if (
-          backup.files.some((item) => item.path.startsWith(prefix) && !touched.has(item.path)) ||
-          backup.skipped.some((item) => item.path.startsWith(prefix))
-        )
+        if (indexTarget.has(path) && preservedDirs.has(path) && !conflicts.includes(path))
           conflicts.push(path);
       }
       if (conflicts.length) return { status: "conflict", conflicts };
@@ -273,7 +273,7 @@ export class Snapshots {
       if (same(current, to)) continue;
       if (!same(current, from)) throw new Error("changed_during_restore");
       if (!to) await retry(() => unlink(native(local)));
-      else await this.replace(local, to, journal.id);
+      else await this.replace(local, to, journal.id, current);
       await syncDir(parent);
       this.options.afterFile?.(path);
     }
@@ -298,8 +298,9 @@ export class Snapshots {
     }
     return dirname(join(this.root, path));
   }
-  private async replace(local: string, item: Item, id: string) {
+  private async replace(local: string, item: Item, id: string, expected?: Item) {
     const data = await this.blob(item);
+    if (!(await this.parents(item.path, false))) throw new Error("unsafe_parent");
     const temp = join(dirname(local), `.olivercode-${id}`);
     try {
       if (item.mode === "120000") {
@@ -315,9 +316,14 @@ export class Snapshots {
           await f.close();
         }
       }
-      await retry(() => rename(native(temp), native(local)));
+      await retry(async () => {
+        if (!(await this.parents(item.path, false))) throw new Error("unsafe_parent");
+        if (!same((await inspect(local, item.path, this.max))?.item, expected))
+          throw new Error("changed_during_restore");
+        await rename(native(temp), native(local));
+      });
     } finally {
-      if (await stat(temp)) await unlink(native(temp));
+      if ((await this.parents(item.path, false)) && (await stat(temp))) await unlink(native(temp));
     }
   }
 }

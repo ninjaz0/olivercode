@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, relative, sep, win32 } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
 export function native(path: string, platform: NodeJS.Platform = process.platform) {
@@ -38,6 +38,27 @@ export async function canonical(path: string) {
   if (root.split(/[\\/]/).some(isGit) || !(await lstat(native(root))).isDirectory())
     throw new Error("invalid_root");
   return root;
+}
+// Check the existing ancestor before mkdir, including an alias that points
+// into a project or its Git metadata. Invalid data paths must leave no files.
+export async function prepareDataDir(path: string, project?: string) {
+  if (!isAbsolute(path) || path.split(/[\\/]/).some(isGit)) throw new Error("invalid_root");
+  const normalized = resolve(path);
+  let parent = normalized;
+  while (!(await stat(parent))) {
+    if (dirname(parent) === parent) throw new Error("invalid_root");
+    parent = dirname(parent);
+  }
+  const destination = resolve(await canonical(parent), relative(parent, normalized));
+  if (project && (inside(project, destination) || inside(destination, project)))
+    throw new Error("overlapping_data");
+  await mkdir(native(destination), { recursive: true, mode: 0o700 });
+  const actual = await canonical(destination);
+  if (actual !== destination) throw new Error("data_path_changed");
+  return actual;
+}
+export function keyForRoot(root: string, platform: NodeJS.Platform = process.platform) {
+  return platform === "win32" ? root.toLowerCase() : root;
 }
 export function code(e: unknown) {
   return (e as NodeJS.ErrnoException).code;

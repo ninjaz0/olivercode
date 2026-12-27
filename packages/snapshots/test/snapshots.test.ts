@@ -317,3 +317,15 @@ test("an inaccessible file is listed and never restored as an accidental deletio
   }
   assert.equal(readFileSync(file, "utf8"), "external");
 });
+
+test("an invalid data directory leaves the work tree untouched, including through aliases", async (t) => {
+  const { root, tmp, path, opts } = await fixture(t);
+  const alias = join(tmp, "alias");
+  symlinkSync(root, alias, win ? "junction" : "dir");
+  await assert.rejects(
+    Snapshots.open({ ...opts, dataDir: join(alias, "created") }),
+    /overlapping_data/,
+  );
+  await assert.rejects(Snapshots.open({ ...opts, dataDir: path(".git", "data") }), /invalid_root/);
+  assert.deepEqual(readdirSync(root), []);
+});
