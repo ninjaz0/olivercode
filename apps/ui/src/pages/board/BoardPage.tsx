@@ -5,7 +5,7 @@ import { shared } from "../settings/text.ts";
 import { usePreferences } from "../settings/useAction.ts";
 import { ApprovalProvider } from "./Approval.tsx";
 import { Dispatch } from "./Dispatch.tsx";
-import { boardGroups } from "./model.ts";
+import { boardColumns, boardGroups } from "./model.ts";
 import { TaskCell } from "./TaskCell.tsx";
 import { t } from "./text.ts";
 import { WaitingList } from "./WaitingList.tsx";
@@ -61,7 +61,11 @@ export default function BoardPage() {
       style={codeFont ? ({ "--board-code-font": codeFont } as React.CSSProperties) : undefined}
     >
       <ApprovalProvider>
-        <div className="cells" ref={cells} data-columns={board.columns}>
+        <div
+          className="cells"
+          ref={cells}
+          data-columns={boardColumns(groups.shown.length, board.columns)}
+        >
           {groups.shown.map((task) => (
             <TaskCell key={task.taskId} task={task} remove={remove} saving={saving} />
           ))}

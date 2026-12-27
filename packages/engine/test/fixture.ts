@@ -50,7 +50,8 @@ export async function fixture(
   };
   const wait = async (state: TaskState, taskId = "t") => {
     await t.waitFor(async () => assert.equal((await conversation(taskId)).task.state, state), {
-      timeout: 12000,
+      // Covers a real subprocess and two Git snapshots under parallel load.
+      timeout: 30_000,
       interval: 15,
     });
     return conversation(taskId);

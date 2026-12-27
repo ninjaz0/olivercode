@@ -132,7 +132,9 @@ export async function assemble(config: Runtime, emit: (push: Push) => void) {
   }
   await refreshAgents();
   const shell = loginShell();
-  if (demo) {
+  if (config.ai.mode === "external") {
+    shell.env = config.ai.terminalEnv;
+  } else {
     if (process.platform === "win32") shell.args.push("-NoProfile");
     else shell.args = [];
   }

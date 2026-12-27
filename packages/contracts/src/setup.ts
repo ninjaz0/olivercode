@@ -16,6 +16,8 @@ export const SetupAgent = z.object({
   args: z.array(z.string()).default([]),
   // Names only. Values stay in the service.
   envNames: z.array(id).default([]),
+  // terminal.login can open this AI's own sign-in.
+  terminalLogin: z.boolean().default(false),
 });
 export type SetupAgent = z.infer<typeof SetupAgent>;
 export const ImportItem = z.object({

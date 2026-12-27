@@ -113,6 +113,22 @@ export function terminalMock(): Terminal {
       publish({ type: "terminal", terminal: info });
       return info;
     },
+    async login({ terminalId, agentId }) {
+      if (sessions.has(terminalId)) throw new ServiceError("terminal_exists");
+      const info = {
+        terminalId,
+        title: agentId,
+        loginAgentId: agentId,
+        projectDir: "login",
+        startedAt: Date.now(),
+        running: true,
+        urls: [],
+      };
+      const data = "Opening browser to sign in…\r\n\r\nPaste code here if prompted > ";
+      sessions.set(terminalId, { info, data, seq: 1, line: "" });
+      publish({ type: "terminal", terminal: info });
+      return info;
+    },
     async input({ terminalId, data }) {
       const s = get(terminalId);
       let output = "";

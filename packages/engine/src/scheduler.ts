@@ -573,6 +573,7 @@ export class Scheduler {
     } catch (e) {
       reason = reasonOf(e);
       if (e instanceof AgentError) {
+        if (e.message === "cancelled") state = "stopped";
         if (e.message === "quota_exhausted" || e.message === "login_required") {
           state = e.message;
           resetsAt = e.resetsAt;

@@ -110,6 +110,7 @@ const actions = [
   "start",
   "stop",
   "window_open",
+  "second_instance",
   "engine_ready",
   "engine_exit",
   "engine_failed",

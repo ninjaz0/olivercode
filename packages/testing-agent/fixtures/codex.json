@@ -1,0 +1,808 @@
+{
+  "initialize": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "@agentclientprotocol/codex-acp",
+      "title": "Codex",
+      "version": "2.18.0"
+    },
+    "agentCapabilities": {
+      "auth": {
+        "logout": {},
+        "status": {}
+      },
+      "providers": {},
+      "quota": {},
+      "loadSession": true,
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "resume": {},
+        "list": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "options": {},
+        "title": {},
+        "additionalDirectories": {},
+        "systemPrompt": {},
+        "_meta": {
+          "ephemeral": {}
+        }
+      },
+      "mcpCapabilities": {
+        "acp": false,
+        "http": true,
+        "sse": false
+      },
+      "_meta": {
+        "authStatus": {}
+      }
+    },
+    "authMethods": [
+      {
+        "id": "api-key",
+        "name": "API Key",
+        "description": "Use an API key to authenticate",
+        "_meta": {
+          "api-key": {
+            "provider": "openai"
+          }
+        }
+      },
+      {
+        "id": "chat-gpt",
+        "name": "ChatGPT",
+        "description": "Use ChatGPT to authenticate"
+      }
+    ],
+    "_meta": {
+      "steering": {
+        "supported": true
+      },
+      "sessionRead": {
+        "supported": true
+      }
+    }
+  },
+  "configOptions": [
+    {
+      "id": "model",
+      "name": "Model",
+      "type": "select",
+      "category": "model",
+      "currentValue": "sample",
+      "options": [
+        {
+          "value": "sample",
+          "name": "Sample"
+        }
+      ]
+    },
+    {
+      "id": "reasoning_effort",
+      "name": "Reasoning effort",
+      "type": "select",
+      "category": "thought_level",
+      "currentValue": "medium",
+      "options": [
+        {
+          "value": "medium",
+          "name": "Medium"
+        },
+        {
+          "value": "high",
+          "name": "High"
+        }
+      ]
+    },
+    {
+      "id": "mode",
+      "name": "Mode",
+      "type": "select",
+      "category": "mode",
+      "currentValue": "agent",
+      "options": [
+        {
+          "value": "read-only",
+          "name": "Read-only"
+        },
+        {
+          "value": "workspace-write",
+          "name": "Workspace access"
+        },
+        {
+          "value": "agent",
+          "name": "Auto review"
+        }
+      ]
+    },
+    {
+      "id": "collaboration_mode",
+      "name": "Collaboration mode",
+      "type": "select",
+      "category": "collaboration_mode",
+      "currentValue": "default",
+      "options": [
+        {
+          "value": "default",
+          "name": "Default"
+        },
+        {
+          "value": "plan",
+          "name": "Plan"
+        }
+      ]
+    }
+  ],
+  "quota": {
+    "pools": [
+      {
+        "poolId": "codex",
+        "state": "available",
+        "meters": [
+          {
+            "meterId": "primary",
+            "label": "5h limit",
+            "window": "PT5H",
+            "usedPercent": 18.5,
+            "resetsAt": "2031-02-03T04:05:06.000Z"
+          }
+        ]
+      }
+    ]
+  },
+  "turns": {
+    "edit": [
+      {
+        "update": {
+          "sessionUpdate": "plan_update",
+          "plan": {
+            "type": "items",
+            "planId": "codex-structured-plan",
+            "entries": [
+              {
+                "content": "更新样例",
+                "priority": "medium",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "edit",
+          "title": "Editing files",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "$file"
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "$file",
+              "oldText": "原文",
+              "newText": "新文",
+              "_meta": {
+                "kind": "update"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "edit",
+            "title": "Edit files",
+            "kind": "edit",
+            "status": "pending",
+            "locations": [
+              {
+                "path": "$file"
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow_once",
+              "name": "Yes, proceed",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow_for_session",
+              "name": "Yes, and don't ask again for these files",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "cancel",
+              "name": "No, and tell Codex what to do differently",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "allow_once"
+      },
+      {
+        "write": "新文"
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "edit",
+          "kind": "edit",
+          "status": "completed",
+          "locations": [
+            {
+              "path": "$file"
+            }
+          ]
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "plan_update",
+          "plan": {
+            "type": "items",
+            "planId": "codex-structured-plan",
+            "entries": [
+              {
+                "content": "更新样例",
+                "priority": "medium",
+                "status": "completed"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "messageId": "reply",
+          "content": {
+            "type": "text",
+            "text": "已更新。"
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 120,
+          "size": 200000
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "cursor_update",
+          "cursorId": "after:sample",
+          "capabilities": {
+            "fork": {}
+          },
+          "anchor": {
+            "type": "agent_message",
+            "messageId": "reply",
+            "position": "after"
+          }
+        }
+      }
+    ],
+    "delete": [
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "edit",
+          "title": "Editing files",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "$file"
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "$file",
+              "oldText": "原文",
+              "newText": "",
+              "_meta": {
+                "kind": "delete"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "edit",
+            "title": "Edit files",
+            "kind": "edit",
+            "status": "pending",
+            "locations": [
+              {
+                "path": "$file"
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow_once",
+              "name": "Yes, proceed",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow_for_session",
+              "name": "Yes, and don't ask again for these files",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "cancel",
+              "name": "No, and tell Codex what to do differently",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "cancel"
+      }
+    ],
+    "move": [
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "edit",
+          "title": "Editing files",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "$file"
+            },
+            {
+              "path": "原名.txt"
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "$file",
+              "oldText": "",
+              "newText": "",
+              "_meta": {
+                "kind": "update"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "edit",
+            "title": "Edit files",
+            "kind": "edit",
+            "status": "pending",
+            "locations": [
+              {
+                "path": "$file"
+              },
+              {
+                "path": "原名.txt"
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow_once",
+              "name": "Yes, proceed",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow_for_session",
+              "name": "Yes, and don't ask again for these files",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "cancel",
+              "name": "No, and tell Codex what to do differently",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "cancel"
+      }
+    ],
+    "partial": [
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "edit",
+          "title": "Editing files",
+          "kind": "edit",
+          "status": "in_progress",
+          "locations": [
+            {
+              "path": "$file"
+            },
+            {
+              "path": "原名.txt"
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "$file",
+              "oldText": "原文",
+              "newText": "新文",
+              "_meta": {
+                "kind": "update"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "edit",
+            "title": "Edit files",
+            "kind": "edit",
+            "status": "pending",
+            "locations": [
+              {
+                "path": "$file"
+              },
+              {
+                "path": "原名.txt"
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow_once",
+              "name": "Yes, proceed",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow_for_session",
+              "name": "Yes, and don't ask again for these files",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "cancel",
+              "name": "No, and tell Codex what to do differently",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "cancel"
+      }
+    ],
+    "missing": [
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "edit",
+            "title": "Edit files",
+            "kind": "edit",
+            "status": "pending",
+            "locations": [
+              {
+                "path": "$file"
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow_once",
+              "name": "Yes, proceed",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow_for_session",
+              "name": "Yes, and don't ask again for these files",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "cancel",
+              "name": "No, and tell Codex what to do differently",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "cancel"
+      }
+    ],
+    "command": [
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "run",
+          "title": "echo sample",
+          "kind": "execute",
+          "status": "in_progress",
+          "rawInput": {
+            "command": "echo sample",
+            "cwd": "$cwd"
+          },
+          "content": [
+            {
+              "type": "terminal",
+              "terminalId": "run"
+            }
+          ],
+          "_meta": {
+            "terminal_info": {
+              "cwd": "$cwd",
+              "terminal_id": "run"
+            }
+          }
+        }
+      },
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "run",
+            "title": "echo sample",
+            "kind": "execute",
+            "status": "pending",
+            "rawInput": {
+              "command": "echo sample",
+              "cwd": "$cwd"
+            }
+          },
+          "options": [
+            {
+              "optionId": "allow_once",
+              "name": "Yes, proceed",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow_for_session",
+              "name": "Yes, and don't ask again for this command in this session",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "decline",
+              "name": "No, continue without running it",
+              "kind": "reject_once"
+            },
+            {
+              "optionId": "cancel",
+              "name": "No, and tell Codex what to do differently",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "decline"
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "run",
+          "status": "failed",
+          "_meta": {
+            "terminal_exit": {
+              "exit_code": null,
+              "signal": null,
+              "terminal_id": "run"
+            }
+          }
+        }
+      }
+    ],
+    "question": [
+      {
+        "question": {
+          "sessionId": "session-1",
+          "toolCallId": "ask",
+          "mode": "form",
+          "message": "Codex needs your input to continue.",
+          "requestedSchema": {
+            "type": "object",
+            "properties": {
+              "style": {
+                "type": "string",
+                "title": "要哪种风格？",
+                "description": "风格",
+                "_meta": {
+                  "codex": {
+                    "isOther": false,
+                    "isSecret": false
+                  }
+                },
+                "oneOf": [
+                  {
+                    "const": "简洁",
+                    "title": "简洁",
+                    "description": "只写结论"
+                  },
+                  {
+                    "const": "详细",
+                    "title": "详细",
+                    "description": "补充说明"
+                  }
+                ]
+              }
+            },
+            "required": ["style"]
+          },
+          "_meta": {
+            "codex": {
+              "autoResolutionMs": null
+            }
+          }
+        },
+        "expect": {
+          "action": "accept",
+          "content": {
+            "style": "简洁"
+          }
+        }
+      }
+    ],
+    "secret": [
+      {
+        "question": {
+          "sessionId": "session-1",
+          "toolCallId": "ask",
+          "mode": "form",
+          "message": "Codex needs your input to continue.",
+          "requestedSchema": {
+            "type": "object",
+            "properties": {
+              "style": {
+                "type": "string",
+                "title": "要哪种风格？",
+                "description": "风格",
+                "_meta": {
+                  "codex": {
+                    "isOther": false,
+                    "isSecret": true
+                  }
+                }
+              }
+            },
+            "required": ["style"]
+          },
+          "_meta": {
+            "codex": {
+              "autoResolutionMs": null
+            }
+          }
+        },
+        "expect": {
+          "action": "decline"
+        }
+      }
+    ],
+    "network": [
+      {
+        "error": {
+          "code": -32603,
+          "message": "Internal error",
+          "data": {
+            "codexErrorInfo": {
+              "httpConnectionFailed": {
+                "httpStatusCode": null
+              }
+            },
+            "message": "Codex turn failed."
+          }
+        }
+      }
+    ],
+    "context": [
+      {
+        "error": {
+          "code": -32603,
+          "message": "Internal error",
+          "data": {
+            "codexErrorInfo": "contextWindowExceeded"
+          }
+        }
+      }
+    ],
+    "limit": [
+      {
+        "quota": {
+          "pools": [
+            {
+              "poolId": "codex",
+              "state": "exhausted",
+              "meters": [
+                {
+                  "meterId": "primary",
+                  "label": "5h limit",
+                  "window": "PT5H",
+                  "usedPercent": 100,
+                  "resetsAt": "2031-02-03T04:05:06.000Z",
+                  "status": "exceeded"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "error": {
+          "code": -32003,
+          "message": "Quota exceeded",
+          "data": {
+            "poolId": "codex",
+            "meterId": "primary",
+            "resetsAt": "2031-02-03T04:05:06.000Z"
+          }
+        }
+      }
+    ],
+    "login": [
+      {
+        "error": {
+          "code": -32000,
+          "message": "Authentication required"
+        }
+      }
+    ],
+    "again": [
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "messageId": "reply",
+          "content": {
+            "type": "text",
+            "text": "继续。"
+          }
+        }
+      }
+    ],
+    "cancelled": [
+      {
+        "result": {
+          "stopReason": "cancelled"
+        }
+      }
+    ],
+    "no-reset": [
+      {
+        "error": {
+          "code": -32003,
+          "message": "Usage limit"
+        }
+      }
+    ],
+    "burst-limit": [
+      {
+        "error": {
+          "code": -32603,
+          "message": "Internal error",
+          "data": {
+            "codexErrorInfo": "rateLimitExceeded"
+          }
+        }
+      }
+    ],
+    "cancel-rpc": [
+      {
+        "error": {
+          "code": -32800,
+          "message": "Request cancelled"
+        }
+      }
+    ]
+  }
+}

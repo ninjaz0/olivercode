@@ -33,3 +33,6 @@ jobs:
       - name: Build the UI and desktop, then test the real Electron window
         if: ${{ !cancelled() }}
         run: pnpm test:desktop
+      - name: Build and exercise the local application without signing or publishing
+        if: ${{ !cancelled() }}
+        run: pnpm test:app

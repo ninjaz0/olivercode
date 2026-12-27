@@ -1,7 +1,8 @@
 import type { EnginePort } from "@olivercode/contracts";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Icon, IconButton } from "../kit/basic.tsx";
-import { type CommentLine, cellId, visiblePath, visibleText } from "./display.ts";
+import { PathLabel } from "../pages/task/PathLabel.tsx";
+import { type CommentLine, cellId, visibleText } from "./display.ts";
 import { text } from "./text.ts";
 
 export interface LineNote {
@@ -139,9 +140,11 @@ export function Editor({
 }
 
 export function Notes({
+  cwd,
   review,
   onNotes,
 }: {
+  cwd: string;
   review: ReturnType<typeof useReview>;
   onNotes?: SendNotes;
 }) {
@@ -152,9 +155,7 @@ export function Notes({
       {notes.map((n, index) => (
         <div className="f" key={JSON.stringify([n.path, n.side, n.number, n.text, index])}>
           <Icon name="msg" size="s" />
-          <span className="el" title={visiblePath(n.path)}>
-            {visiblePath(n.path)} · {text.line(n.side, n.number)}
-          </span>
+          <PathLabel path={n.path} cwd={cwd} /> <span>· {text.line(n.side, n.number)}</span>
           <span className="el k2" title={visibleText(n.text)}>
             {visibleText(n.text)}
           </span>

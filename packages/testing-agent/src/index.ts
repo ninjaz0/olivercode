@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { acpFactory } from "@olivercode/agents";
+import { acpFactory, claude, codex } from "@olivercode/agents";
 
 export type Step =
   | { op: "text" | "thought"; text: string }
@@ -59,7 +59,11 @@ export interface Script {
     | "quota/status"
   >;
 }
-export function testingAgent(dir: string, script: Script, requestMs: number | "default" = 3000) {
+export function testingAgent(
+  dir: string,
+  script: Script,
+  requestMs: number | "default" = "default",
+) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
   return acpFactory({
@@ -67,7 +71,6 @@ export function testingAgent(dir: string, script: Script, requestMs: number | "d
     command: process.execPath,
     args: [fileURLToPath(new URL("./child.ts", import.meta.url)), dir],
     env: { HOME: dir, USERPROFILE: dir, ELECTRON_RUN_AS_NODE: "1" },
-    stopMs: 350,
     requestMs: requestMs === "default" ? undefined : requestMs,
   });
 }
@@ -78,4 +81,22 @@ export function trace(dir: string): string[] {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw e;
   }
+}
+
+// Reuse the production configuration under a neutral ID to exercise its
+// policy, but replace both executable paths before constructing a factory.
+export function replayAgent(dir: string, name: "codex" | "claude", ignoreMode = false) {
+  mkdirSync(dir, { recursive: true });
+  const launch = { codex, claude }[name](join(dir, "absent"), process.execPath);
+  return acpFactory({
+    ...launch,
+    id: "test",
+    args: [
+      fileURLToPath(new URL("./replay.ts", import.meta.url)),
+      dir,
+      name,
+      ignoreMode ? "ignore" : "apply",
+    ],
+    env: { ...launch.env, HOME: dir, USERPROFILE: dir, ELECTRON_RUN_AS_NODE: "1" },
+  });
 }

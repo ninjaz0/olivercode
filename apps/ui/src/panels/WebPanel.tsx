@@ -5,9 +5,12 @@ import { Button, Empty, IconButton, Segmented, Spinner } from "../kit/basic.tsx"
 import { cx } from "../kit/cx.ts";
 import { useToast } from "../kit/overlay.tsx";
 import { useTerminals } from "./TerminalPanel/sessions.ts";
+import { previewAddress, webAddress } from "./WebPanel/address.ts";
 import { Preview, Sample } from "./WebPanel/Preview.tsx";
 import { t } from "./WebPanel/text.ts";
 import "./WebPanel/style.css";
+
+export { webAddress };
 
 export interface WebPanelProps {
   task: Task;
@@ -18,21 +21,6 @@ export function WebPanel(props: WebPanelProps) {
   return (
     <Web key={JSON.stringify([props.task.taskId, props.task.workDir, props.path])} {...props} />
   );
-}
-export function webAddress(input: string, local = false) {
-  try {
-    const value = input.trim();
-    if (/[\p{Cc}\p{Bidi_Control}]/u.test(value)) return;
-    const address = new URL(
-      /^(?:localhost|127\.0\.0\.1|\[::1\])(?=[:/]|$)/i.test(value) ? `http://${value}` : value,
-    );
-    if (!["http:", "https:"].includes(address.protocol) || address.username || address.password)
-      return;
-    if (local && !["localhost", "127.0.0.1", "[::1]"].includes(address.hostname)) return;
-    return address.href;
-  } catch {
-    return;
-  }
 }
 const drafts = new Map<string, string>();
 function Web({ task, path, onAttach }: WebPanelProps) {
@@ -47,10 +35,7 @@ function Web({ task, path, onAttach }: WebPanelProps) {
   const [version, setVersion] = useState(0);
   const [invalid, setInvalid] = useState(false);
   const report = useCallback((state: PreviewState | undefined) => setState(state), []);
-  const automatic = sessions
-    ?.flatMap((s) => s.urls)
-    .map((u) => webAddress(u, true))
-    .find(Boolean);
+  const automatic = previewAddress(sessions);
   const url = page ?? automatic;
   const current = url ? (state ? webAddress(state.url) : url) : undefined;
   const display =

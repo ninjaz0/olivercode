@@ -1,5 +1,5 @@
-import type { Entry, Task } from "@olivercode/contracts";
-import { memo, type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import type { Task } from "@olivercode/contracts";
+import { memo, type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import type { TaskDetail } from "../../app/store.ts";
@@ -8,8 +8,13 @@ import { DiffView } from "../../diff/DiffView.tsx";
 import { Icon, LineCount } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import type { IconName } from "../../kit/icons.ts";
+import { responseLabel } from "../task/label.ts";
+import { PathLabel } from "../task/PathLabel.tsx";
+import { relativeLabel } from "../task/path.ts";
+import { ResponseDetails } from "../task/Requests.tsx";
+import { atBottom, counts, type DisplayEntry } from "../task/timeline.ts";
 import { ApprovalDetails } from "./Approval.tsx";
-import { type PendingEntry, visibleText } from "./model.ts";
+import type { PendingEntry } from "./model.ts";
 import {
   followPosition,
   historyLimit,
@@ -25,38 +30,55 @@ function Row({
   time,
   icon,
   label,
+  title,
   tone,
   style,
   tail,
 }: {
   time?: string;
   icon: IconName;
-  label: string;
+  label: ReactNode;
+  title?: string;
   tone?: string;
   style?: string;
   tail?: ReactNode;
 }) {
   return (
-    <div className="board-log-row">
+    <span className="board-log-row">
       <span className="k3 m">{time}</span>
       <span className={tone ?? "k3"}>
         <Icon name={icon} size="s" />
       </span>
-      <span className={cx("el", style)} title={label}>
+      <span
+        className={cx("el", style)}
+        title={title ?? (typeof label === "string" ? label : undefined)}
+      >
         {label}
       </span>
       <span className="k3 n">{tail}</span>
-    </div>
+    </span>
+  );
+}
+
+function caption(cwd: string, { label, path, title, verb }: ReturnType<typeof responseLabel>) {
+  if (!path) return label;
+  return (
+    <span className="board-log-label">
+      {verb} <PathLabel path={path} title={title} cwd={cwd} />
+    </span>
   );
 }
 
 const RecordRow = memo(function RecordRow({
   entry: e,
   clock,
+  cwd,
 }: {
-  entry: Entry;
+  entry: DisplayEntry;
+  cwd: string;
   clock: "12" | "24";
 }) {
+  const [open, setOpen] = useState(false);
   const time = timeOf(e.at, clock);
   switch (e.kind) {
     case "message": {
@@ -73,14 +95,16 @@ const RecordRow = memo(function RecordRow({
       ) : null;
     }
     case "tool": {
-      const { label, icon, change, elapsed } = stepOf(e);
+      const step = stepOf(e, cwd);
+      const { icon, change, elapsed, title } = step;
       const live = writing(e);
       const bad = e.status === "failed" || e.status === "cancelled";
       return (
         <Row
           time={time}
           icon={icon}
-          label={label}
+          title={title}
+          label={caption(cwd, step)}
           tone={bad ? "rd" : live ? "bl" : e.toolKind === "web" ? "gr" : "k3"}
           style={bad ? "rd" : live ? "b" : undefined}
           tail={change ? <LineCount {...change} /> : elapsed}
@@ -88,13 +112,56 @@ const RecordRow = memo(function RecordRow({
       );
     }
     case "file":
-      return <Row time={time} icon="file" label={t.fileChanged(visibleText(e.path))} />;
+      return (
+        <Row
+          time={time}
+          icon="file"
+          label={
+            <span className="board-log-label">
+              {t.fileChanged} <PathLabel path={e.path} cwd={cwd} />
+            </span>
+          }
+        />
+      );
     case "divider":
       return <Row time={time} icon="list" label={t.divider[e.divider]} />;
     case "approval":
-      return <Row time={time} icon="shield" label={e.approval.title} />;
-    case "question":
-      return <Row time={time} icon="msg" label={e.question.message} />;
+    case "question": {
+      const step = responseLabel(e, cwd);
+      const { icon, title } = step;
+      const tool = e.kind === "approval" ? e.tool : undefined;
+      const change = tool && counts(tool);
+      return (
+        <>
+          <button
+            type="button"
+            className="board-response"
+            aria-expanded={open}
+            title={title}
+            onClick={() => setOpen(!open)}
+          >
+            <Row
+              time={time}
+              icon={icon}
+              title={title}
+              tone={tool?.status === "failed" ? "rd" : undefined}
+              label={caption(cwd, step)}
+              tail={
+                <span className="f">
+                  {change && <LineCount {...change} />}
+                  <Icon name="cr" size="xs" />
+                </span>
+              }
+            />
+          </button>
+          {open && (
+            <div className="outp">
+              <ResponseDetails entry={e} cwd={cwd} />
+            </div>
+          )}
+        </>
+      );
+    }
     default:
       return null;
   }
@@ -118,14 +185,15 @@ export function Activity({
   const content = useRef<HTMLElement>(null);
   const follow = useRef<number | null>(0);
   const { entries, progress } = detail;
-  const tail = logEntries(entries, entry);
-  const live = task.state === "running" && !progress ? writing(tail.at(-1)) : undefined;
+  const tail = logEntries(entries, entry, task.workDir);
+  const backingUp = !!progress || task.backingUp;
+  const live = task.state === "running" && !backingUp ? writing(tail.at(-1)) : undefined;
   useLayoutEffect(() => {
     const el = log.current;
     if (!el || !content.current) return;
     // The worker may deliver its highlighted lines after the entry has rendered.
     const observer = new ResizeObserver(() => {
-      if (follow.current === null) return;
+      if (follow.current === null && !atBottom(el)) return;
       el.scrollTop = el.scrollHeight;
       follow.current = el.scrollTop;
     });
@@ -137,6 +205,13 @@ export function Activity({
     <div
       className={cx("log", clock === "12" && "board-clock12")}
       ref={log}
+      onClickCapture={(e) => {
+        if (
+          e.target instanceof Element &&
+          e.target.closest('.board-response[aria-expanded="false"]')
+        )
+          follow.current = null;
+      }}
       onScroll={(e) => {
         follow.current = followPosition(follow.current, e.currentTarget);
       }}
@@ -152,15 +227,15 @@ export function Activity({
           </button>
         )}
         {tail.map((e) => (
-          <RecordRow key={e.entryId} entry={e} clock={clock} />
+          <RecordRow key={e.entryId} entry={e} clock={clock} cwd={task.workDir} />
         ))}
-        {progress && (
+        {backingUp && (
           <Row
             icon="undo"
             tone="bl"
             style="b"
             label={t.backup}
-            tail={t.fileCount(progress.files)}
+            tail={progress && t.fileCount(progress.files)}
           />
         )}
         {entry?.kind === "approval" && (
@@ -179,10 +254,15 @@ export function Activity({
               wrap={wrapCode}
             />
           </section>
-        ) : !progress && task.state === "running" ? (
-          <Row icon="clock" tone="bl" style="k2" label={task.progress?.label || t.thinking} />
+        ) : !backingUp && task.state === "running" ? (
+          <Row
+            icon="clock"
+            tone="bl"
+            style="k2"
+            label={relativeLabel(task.workDir, task.progress?.label || t.thinking)}
+          />
         ) : null}
-        {!tail.length && !entry && !progress && task.state !== "running" && (
+        {!tail.length && !entry && !backingUp && task.state !== "running" && (
           <span className="k3">{t.noEntries}</span>
         )}
       </section>

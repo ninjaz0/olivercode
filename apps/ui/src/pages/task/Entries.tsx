@@ -12,12 +12,22 @@ import { Button, Done, Icon, IconButton, LineCount, Spinner } from "../../kit/ba
 import { cx } from "../../kit/cx.ts";
 import { useToast } from "../../kit/overlay.tsx";
 import { openPanel } from "./integrations.tsx";
-import { toolLabel } from "./label.ts";
+import { responseLabel, stepLabel } from "./label.ts";
 import { Tally } from "./Overview.tsx";
-import { Details } from "./Requests.tsx";
+import { PathLabel } from "./PathLabel.tsx";
+import { projectPath, relativeLabel } from "./path.ts";
+import { Details, ResponseDetails } from "./Requests.tsx";
 import { visible } from "./schema.ts";
 import { duration, t } from "./text.ts";
-import { edits, type Message, type Row, safeUrl, type Tool } from "./timeline.ts";
+import {
+  counts,
+  edits,
+  type Message,
+  type ResponseEntry,
+  type Row,
+  safeUrl,
+  type Tool,
+} from "./timeline.ts";
 
 const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
   const { shell } = useClient();
@@ -68,6 +78,7 @@ export function useCopy() {
   };
 }
 export interface EntryActions {
+  workDir: string;
   open: (panel: Panel, path: string) => void;
   rewind: (message: Message) => void;
 }
@@ -89,7 +100,7 @@ function Prompt({ entry, actions }: { entry: Message; actions: EntryActions }) {
                   onClick={() => actions.open("files", file.path)}
                 >
                   <Icon name="file" size="s" />
-                  <bdi>{visible(file.path)}</bdi>
+                  <PathLabel path={file.path} cwd={actions.workDir} />
                 </button>
               ) : (
                 <span className="f" key={key}>
@@ -115,50 +126,67 @@ function Prompt({ entry, actions }: { entry: Message; actions: EntryActions }) {
     </div>
   );
 }
-function Operation({ entry: e, actions }: { entry: Tool; actions: EntryActions }) {
+function Operation({ entry: e, actions }: { entry: Tool | ResponseEntry; actions: EntryActions }) {
   const [expanded, setExpanded] = useState(false);
-  const [icon, verb] = toolLabel(e);
-  const change = edits(e)[0];
-  const single = e.paths.length === 1 && e.paths[0];
-  const label = e.command || e.title || single || e.toolKind || t.other;
-  const target = change && e.diffs.length === 1 ? change.path : undefined;
-  const file =
-    !target && single && ["read", "image"].includes(e.toolKind ?? "") ? single : undefined;
+  const cwd = actions.workDir;
+  const { icon, verb, subject, path, title } =
+    e.kind === "tool" ? stepLabel(e, cwd) : responseLabel(e, cwd);
+  const tool = e.kind === "tool" ? e : e.kind === "approval" ? e.tool : undefined;
+  const change = tool && counts(tool);
+  const local = path && projectPath(cwd, path);
+  const target = local && tool && tool.diffs.length === 1 ? tool.diffs[0]?.path : undefined;
+  const file = local && tool && ["read", "image"].includes(tool.toolKind ?? "") ? path : undefined;
+  const opensPanel = e.kind === "tool" && (target || file);
+  const failed = tool?.status === "failed";
   function click() {
-    if (target) actions.open("changes", target);
-    else if (file) actions.open("files", file);
+    if (opensPanel && target) actions.open("changes", target);
+    else if (opensPanel && file) actions.open("files", file);
     else setExpanded(!expanded);
   }
-  const failed = e.status === "failed";
   return (
     <>
       <button
         type="button"
         className="op"
-        title={visible(label)}
+        title={title}
         onClick={click}
-        aria-expanded={!target && !file ? expanded : undefined}
+        aria-expanded={opensPanel ? undefined : expanded}
       >
-        <span className={failed ? "rd" : e.toolKind === "web" ? "gr" : "k3"}>
+        <span className={failed ? "rd" : tool?.toolKind === "web" ? "gr" : "k3"}>
           <Icon name={icon} size="s" />
         </span>
         <span className={cx("oc-verb", failed ? "rd" : "k2")}>{verb}</span>
-        <bdi className={cx("el", (!!e.command || !!single) && "m t12")}>{visible(label)}</bdi>
+        {path ? (
+          <PathLabel path={path} cwd={cwd} title={title} className="m t12" />
+        ) : (
+          <bdi className={cx("el", !!tool?.command && "m t12")}>{subject}</bdi>
+        )}
         <span className="sp" />
-        {change && <LineCount added={change.additions ?? 0} removed={change.deletions ?? 0} />}
-        <span className="du n">
-          {e.startedAt !== undefined && e.endedAt !== undefined
-            ? duration(e.endedAt - e.startedAt)
-            : ""}
-        </span>
+        {change && <LineCount {...change} />}
+        {tool?.startedAt !== undefined && tool.endedAt !== undefined && (
+          <span className="du n">{duration(tool.endedAt - tool.startedAt)}</span>
+        )}
         <span className="ar k3">
           <Icon name="cr" size="xs" />
         </span>
       </button>
       {expanded && (
         <div className="outp m">
-          <bdi>{visible(label)}</bdi>
-          <Details info={e} />
+          {e.kind === "tool" ? (
+            <>
+              <bdi>{visible(relativeLabel(cwd, e.title))}</bdi>
+              <Details info={e} cwd={cwd} />
+            </>
+          ) : (
+            <>
+              <ResponseDetails entry={e} cwd={cwd} />
+              {target && (
+                <Button size="sm" onClick={() => actions.open("changes", target)}>
+                  {t.viewDiff}
+                </Button>
+              )}
+            </>
+          )}
         </div>
       )}
     </>
@@ -209,9 +237,12 @@ function Writing({ entry, actions }: { entry: Tool; actions: EntryActions }) {
             <div className="dh">
               {active ? <Spinner /> : <Icon name="pen" size="s" />}
               <b>{active ? t.writing : t.wrote}</b>
-              <bdi className="m t12 el" title={visible(diff.path)}>
-                {visible(diff.path)}
-              </bdi>
+              <PathLabel
+                path={diff.path}
+                cwd={actions.workDir}
+                className="m t12"
+                title={visible(entry.title)}
+              />
               <span className="sp" />
               {change && <Tally change={change} />}
               <Button size="sm" onClick={() => actions.open("changes", diff.path)}>
@@ -256,9 +287,9 @@ export function EntryRow({
     }
     case "file":
       return (
-        <button type="button" className="op" onClick={() => actions.open("files", row.text)}>
+        <button type="button" className="op" onClick={() => actions.open("files", row.path)}>
           <Icon name="file" size="s" />
-          <bdi>{visible(row.text)}</bdi>
+          <PathLabel path={row.path} cwd={actions.workDir} />
         </button>
       );
     case "tools":
@@ -277,7 +308,9 @@ export function EntryRow({
           ) : (
             <ol>
               {row.steps.map((s, i) => (
-                <li key={JSON.stringify([s.content, i + 1])}>{s.content}</li>
+                <li key={JSON.stringify([s.content, i + 1])}>
+                  {relativeLabel(actions.workDir, s.content)}
+                </li>
               ))}
             </ol>
           )}
@@ -289,40 +322,13 @@ export function EntryRow({
           <span>{row.text}</span>
         </div>
       );
-    case "approval": {
-      const a = row.entry.approval;
-      const answer = a.options.find((o) => o.optionId === a.selected);
+    case "approval":
+    case "question":
       return (
-        <details className="oc-history">
-          <summary>
-            {visible(a.title)} ·{" "}
-            {a.status === "cancelled" ? (
-              t.canceled
-            ) : (
-              <>
-                {a.automatic ? t.automatic : t.approved} {visible(answer?.name ?? a.selected ?? "")}
-              </>
-            )}
-          </summary>
-          <Details info={a} />
-        </details>
-      );
-    }
-    case "question": {
-      const q = row.entry.question;
-      return (
-        <div className="oc-history">
-          {q.message} ·{" "}
-          {q.status === "cancelled"
-            ? t.canceled
-            : q.answer
-              ? Object.values(q.answer)
-                  .map((value) => (value === true ? t.yes : value === false ? t.no : String(value)))
-                  .join("、")
-              : t.declined}
+        <div className="box">
+          <Operation entry={row.entry} actions={actions} />
         </div>
       );
-    }
     case "end":
       return (
         <div className="sysl">

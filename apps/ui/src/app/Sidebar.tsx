@@ -14,6 +14,8 @@ import {
 import { Button, Empty, Icon, IconButton, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
+import { PathLabel } from "../pages/task/PathLabel.tsx";
+import { relativeLabel } from "../pages/task/path.ts";
 import { folders, itemKey, pathKey, selectRange, taskList, toggle } from "./list.ts";
 import { go, useRoute } from "./route.ts";
 import { useSettings } from "./settings.tsx";
@@ -64,6 +66,7 @@ const TaskRow = memo(function TaskRow({
         aria-pressed={selecting ? selected : undefined}
         tabIndex={tab ? 0 : -1}
         data-task={id}
+        title={task.pending || task.progress?.label}
         onClick={(e) => handle.current(id, e, "open")}
         onKeyDown={(e) => handle.current(id, e, "keys")}
         onContextMenu={(e) => handle.current(id, e, "context")}
@@ -81,7 +84,7 @@ const TaskRow = memo(function TaskRow({
           className={cx("el", (task.unread || task.state !== "completed") && "b")}
           title={task.title}
         >
-          {task.title || text.untitled}
+          {relativeLabel(task.workDir, task.title || text.untitled)}
         </span>
         <TaskTime task={task} />
         <TaskStatus task={task} />
@@ -468,7 +471,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
                   <span className={cx("cb", !hidden.has(key) && "y")}>
                     <Icon name="check" />
                   </span>
-                  <span className="el">{path}</span>
+                  <PathLabel path={path} />
                 </button>
               );
             })}

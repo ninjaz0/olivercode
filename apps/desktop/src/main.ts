@@ -11,7 +11,7 @@ import {
 } from "electron";
 import type { z } from "zod";
 import { attachBridge } from "./bridge.ts";
-import { devDirectory, runtime } from "./config.ts";
+import { appDirectory, devDirectory, runtime } from "./config.ts";
 import { Host } from "./host.ts";
 import { declareScheme, home, isolated, lockContents, serveUI } from "./pages.ts";
 import { createPreview } from "./preview.ts";
@@ -25,8 +25,8 @@ import { channel, type Push, parseEvent } from "./wire.ts";
 
 type ShellEvent = z.infer<typeof ShellApi.events>;
 const mac = process.platform === "darwin";
-const dataDir = devDirectory(__dirname);
 app.setName(text.app);
+const dataDir = app.isPackaged ? appDirectory(app.getPath("appData")) : devDirectory(__dirname);
 app.setPath("userData", dataDir);
 app.setPath("sessionData", dataDir);
 app.setPath("crashDumps", dataDir);
@@ -36,6 +36,7 @@ app.commandLine.appendSwitch("password-store", "basic");
 app.enableSandbox();
 declareScheme();
 const log = new LocalLog(dataDir);
+const mainWindow = Promise.withResolvers<() => void>();
 
 function overlay(dark: boolean) {
   return {
@@ -47,7 +48,8 @@ function overlay(dark: boolean) {
 
 async function start() {
   void log.write("start");
-  if (process.platform === "win32") app.setAppUserModelId("OliverCode.Dev");
+  if (process.platform === "win32")
+    app.setAppUserModelId(app.isPackaged ? "OliverCode" : "OliverCode.Dev");
   await serveUI(resolve(__dirname, "ui"));
   const path = join(dataDir, "window.json");
   const saved = await readJson(path, placement.nullable(), null);
@@ -67,7 +69,7 @@ async function start() {
   });
   if (saved?.maximized) win.maximize();
   lockContents(win.webContents, () => false);
-  const config = runtime(dataDir, __dirname);
+  const config = runtime(dataDir, __dirname, app.isPackaged);
   let settings = AppSettings.parse({});
   let accepting = false;
   let shuttingDown = false;
@@ -290,8 +292,6 @@ async function start() {
   });
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
-  app.on("activate", () => void show());
-  app.on("second-instance", () => void show());
   win.on("show", windowEvent);
   win.on("hide", () => {
     windowEvent();
@@ -347,11 +347,20 @@ async function start() {
   accepting = true;
   await win.loadURL(home);
   win.show();
+  mainWindow.resolve(show);
   void log.write("window_open");
 }
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
+  // Electron can deliver a second launch after ready, while start() is still
+  // awaiting disk or engine I/O. Never reveal a half-initialized window.
+  const activate = () => void mainWindow.promise.then((show) => show());
+  app.on("activate", activate);
+  app.on("second-instance", () => {
+    void log.write("second_instance");
+    activate();
+  });
   app.on("login", (event, _wc, _details, _auth, callback) => {
     event.preventDefault();
     callback();

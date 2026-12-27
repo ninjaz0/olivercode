@@ -77,6 +77,10 @@ const configOptions: SessionConfigOption[] = [
 ];
 let stopped = false;
 let reviewGate = Promise.withResolvers<void>();
+let reviewReturned: PromiseWithResolvers<void> | undefined;
+function waitForReview() {
+  return reviewReturned?.promise;
+}
 let login = "authenticated";
 let wake = () => {};
 const forever = () => new Promise<never>(() => {});
@@ -116,9 +120,11 @@ const app = new AgentApp()
     "_olivercode/review_permission",
     z.object({ sessionId: z.string(), toolCallId: z.string() }),
     async () => {
+      reviewReturned = Promise.withResolvers<void>();
       log("review");
       if (script.reviewAfter) await reviewGate.promise;
       log("review returned");
+      reviewReturned.resolve();
       return {
         optionId:
           script.review === "allow" ? "allow:1" : script.review === "reject" ? "deny" : undefined,
@@ -322,6 +328,7 @@ const app = new AgentApp()
         }
         case "permission": {
           reviewGate = Promise.withResolvers<void>();
+          reviewReturned = undefined;
           const response = await client.request<
             RequestPermissionResponse,
             RequestPermissionRequest
@@ -345,7 +352,12 @@ const app = new AgentApp()
             ],
           });
           log(`permission ${JSON.stringify(response.outcome)}`);
-          if (script.reviewAfter === "permission") reviewGate.resolve();
+          if (script.reviewAfter === "permission") {
+            // Send the delayed review before finishing the prompt. Otherwise
+            // the client can tear down the child while the review is queued.
+            reviewGate.resolve();
+            await waitForReview();
+          }
           if (response.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
           if (response.outcome.optionId !== "allow:1") return { stopReason: "end_turn" };
           break;

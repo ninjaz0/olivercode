@@ -10,6 +10,7 @@ import { type Anchor, anchorOf, Popover, Sheet, useToast } from "../kit/overlay.
 import { Console } from "./TerminalPanel/Console.tsx";
 import { useTerminals } from "./TerminalPanel/sessions.ts";
 import { t } from "./TerminalPanel/text.ts";
+import { previewAddress } from "./WebPanel/address.ts";
 import "./TerminalPanel/style.css";
 
 export interface TerminalPanelProps {
@@ -47,7 +48,7 @@ function Terminals({ task, peek, onExpand, onPreview }: TerminalPanelProps & { p
       ? (sessions?.find((s) => s.terminalId === second && s !== current) ??
         sessions?.find((s) => s !== current))
       : undefined;
-  const url = current?.running ? current.urls[0] : undefined;
+  const url = current && previewAddress([current]);
   const expand = () => (onExpand ? onExpand() : go({ page: "task", taskId, panel: "terminal" }));
   const preview = (where?: string) =>
     onPreview ? onPreview(where) : go({ page: "task", taskId, panel: "web", path: where });

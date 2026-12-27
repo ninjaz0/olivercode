@@ -24,6 +24,9 @@ export const ShellApi = {
         // Space the system window buttons take in the title bar.
         titleBar: z.object({ left: z.number(), right: z.number(), height: z.number() }),
         homeDir: id,
+        // Installed app only: whether it runs the AIs on this computer or the stand-in.
+        // Absent in development and in the browser, where there is nothing to switch.
+        realAI: z.boolean().optional(),
       }),
     },
     pickFolder: { input: none, output: z.object({ path: id.nullable() }) },
@@ -52,6 +55,9 @@ export const ShellApi = {
       output: done,
     },
     quit: { input: none, output: done },
+    // The host asks the user itself, then restarts the engine and reloads the page.
+    // Rejects with "cancelled" if they say no, and "unsupported" outside the installed app.
+    setRealAI: { input: z.strictObject({ enabled: z.boolean() }), output: done },
     previewOpen: { input: z.strictObject({ ...preview, url: z.url() }), output: PreviewState },
     previewBounds: {
       input: z.strictObject({ ...preview, bounds, visible: z.boolean(), zoom: z.number() }),

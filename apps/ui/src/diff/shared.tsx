@@ -1,30 +1,32 @@
 import type { Change, Skip } from "@olivercode/contracts";
 import type { ReactNode } from "react";
 import { Icon } from "../kit/basic.tsx";
+import { PathLabel } from "../pages/task/PathLabel.tsx";
+import { displayPath } from "../pages/task/path.ts";
 import { visiblePath } from "./display.ts";
 import { text } from "./text.ts";
 
 export function FileName({
   file,
+  cwd,
   full = false,
 }: {
   file: { path: string; oldPath?: string };
+  cwd: string;
   full?: boolean;
 }) {
-  const path = visiblePath(file.path);
-  const old = file.oldPath && visiblePath(file.oldPath);
-  const split = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1;
+  const path = visiblePath(displayPath(cwd, file.path));
+  const old = file.oldPath && visiblePath(displayPath(cwd, file.oldPath));
+  const title = old ? [old, path].join(" → ") : path;
+  if (!full && !old) return <PathLabel path={file.path} cwd={cwd} />;
   return (
-    <span className={full ? "oc-path" : "el"} title={old ? [old, path].join(" → ") : path}>
-      {old && (
+    <span className={full ? "oc-path" : "oc-rename f"} title={title}>
+      {file.oldPath && (
         <>
-          <bdi>{old}</bdi> →{" "}
+          <PathLabel path={file.oldPath} cwd={cwd} title={title} full={full} /> →{" "}
         </>
       )}
-      <bdi>
-        <span className="k2">{path.slice(0, split)}</span>
-        {path.slice(split)}
-      </bdi>
+      <PathLabel path={file.path} cwd={cwd} title={title} full={full} />
     </span>
   );
 }
@@ -32,14 +34,14 @@ const tags = { added: "A", modified: "M", deleted: "D", renamed: "R" };
 export function Tag({ kind }: { kind: Change["kind"] }) {
   return <span className={`tag ${tags[kind]}`}>{text.kind[kind]}</span>;
 }
-export function Skipped({ files }: { files: Skip[] }) {
+export function Skipped({ files, cwd }: { files: Skip[]; cwd: string }) {
   if (!files.length) return null;
   return (
     <div className="oc-skips t12">
       <b>{text.skipTitle}</b>
       {files.map((f) => (
         <div className="pk" key={JSON.stringify([f.path, f.reason])}>
-          <FileName full file={f} />
+          <FileName full cwd={cwd} file={f} />
           <span className="sp" />
           <span>{text.skipped[f.reason]}</span>
         </div>

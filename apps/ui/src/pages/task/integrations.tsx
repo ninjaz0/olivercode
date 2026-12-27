@@ -9,6 +9,8 @@ import { ChangesPanel } from "../../panels/ChangesPanel.tsx";
 import { FilesPanel } from "../../panels/FilesPanel.tsx";
 import * as terminal from "../../panels/TerminalPanel.tsx";
 import { WebPanel } from "../../panels/WebPanel.tsx";
+import { PathLabel } from "./PathLabel.tsx";
+import { displayPath } from "./path.ts";
 import { t } from "./text.ts";
 
 export function openPanel(taskId: string, panel?: Panel, path?: string) {
@@ -153,7 +155,7 @@ export function PanelBody({
       if (notes.some((n) => n.taskId !== task.taskId)) return false;
       draft.add(
         ...notes.map((note) => {
-          const label = t.lineNote(note.path, note.side, note.number);
+          const label = t.lineNote(displayPath(task.workDir, note.path), note.side, note.number);
           return { id: crypto.randomUUID(), label, reference: `${label} ${note.text}` };
         }),
       );
@@ -187,7 +189,7 @@ export function InlinePanel({
     <Sheet label={path} width={900} className="oc-inline-panel" onClose={close}>
       <div className="ph">
         <Icon name="file" />
-        <bdi className="el m">{path}</bdi>
+        <PathLabel cwd={task.workDir} path={path} className="m" />
         <span className="sp" />
         <IconButton icon="x" label={t.close} onClick={close} />
       </div>

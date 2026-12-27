@@ -88,6 +88,16 @@ async function inside(root: string, path: string) {
 
 // Unknown inputs may describe another command or additional paths. Only
 // accept simple textual edits whose complete targets can be enumerated.
+const newTextFields = new Set([
+  "content",
+  "file_text",
+  "file_content",
+  "text",
+  "newText",
+  "new_string",
+  "newString",
+]);
+
 export async function safeEdit(root: string, approval: Approval) {
   if (
     approval.toolKind !== "edit" ||
@@ -107,9 +117,17 @@ export async function safeEdit(root: string, approval: Approval) {
     }
     if (!input || typeof input !== "object" || Array.isArray(input)) return false;
     for (const [key, value] of Object.entries(input)) {
+      if (
+        key === "replace_all" &&
+        typeof value === "boolean" &&
+        "file_path" in input &&
+        "old_string" in input &&
+        "new_string" in input
+      )
+        continue;
       if (typeof value !== "string") return false;
       if (["path", "file_path", "filePath"].includes(key)) paths.add(value);
-      else if (["content", "text", "newText", "new_string", "newString"].includes(key)) edit = true;
+      else if (newTextFields.has(key)) edit = true;
       else if (!["oldText", "old_string", "oldString"].includes(key)) return false;
     }
   }

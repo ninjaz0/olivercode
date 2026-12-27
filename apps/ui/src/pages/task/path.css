@@ -1,0 +1,37 @@
+.oc-short-path,
+.oc-short-path .oc-name {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: pre;
+  vertical-align: bottom;
+}
+.oc-short-path .oc-name {
+  flex: none;
+  justify-content: flex-end;
+}
+.oc-short-path .el {
+  min-width: 0;
+  white-space: pre;
+}
+.oc-short-path .oc-name > span + span {
+  flex: none;
+}
+.oc-full-path {
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.oc-full-path > strong {
+  display: inline-block;
+  margin-inline-end: 6px;
+}
+.oc-rename {
+  min-width: 0;
+  gap: 4px;
+}
+.oc-short-path > .el {
+  color: var(--ink3);
+}

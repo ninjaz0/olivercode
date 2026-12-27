@@ -105,6 +105,7 @@ function useAction(projectDir: string, onDone?: Done) {
 }
 
 function Options({
+  cwd,
   backedUpAt,
   preview,
   selected,
@@ -112,6 +113,7 @@ function Options({
   mixed,
   setMixed,
 }: {
+  cwd: string;
   backedUpAt?: number;
   preview: Preview;
   selected: Set<string>;
@@ -131,7 +133,7 @@ function Options({
           const checked = selected.has(file.path);
           const label = (
             <>
-              <FileName file={file} full />
+              <FileName file={file} cwd={cwd} full />
               <span className="sp" />
             </>
           );
@@ -160,7 +162,7 @@ function Options({
           );
         })}
         {!preview.files.some(canSelect) && <p>{text.noUndo}</p>}
-        <Skipped files={preview.skipped} />
+        <Skipped files={preview.skipped} cwd={cwd} />
       </div>
       <p className="t12">{text.excluded}</p>
       {preview.mixed && (
@@ -272,7 +274,7 @@ function RestoreSheet({
             {conflict &&
               receipt.conflicts?.map((p) => (
                 <div className="pk" key={p}>
-                  <FileName full file={{ path: p }} />
+                  <FileName full file={{ path: p }} cwd={task.workDir} />
                 </div>
               ))}
           </>
@@ -282,7 +284,7 @@ function RestoreSheet({
             <div className="oc-options oc-risk">
               {paths.map((p) => (
                 <div className="pk" key={p}>
-                  <FileName full file={{ path: p }} />
+                  <FileName full file={{ path: p }} cwd={task.workDir} />
                 </div>
               ))}
             </div>
@@ -294,6 +296,7 @@ function RestoreSheet({
           <p>{text.redoHint}</p>
         ) : data ? (
           <Options
+            cwd={task.workDir}
             backedUpAt={turn?.backedUpAt}
             preview={data}
             selected={selected}

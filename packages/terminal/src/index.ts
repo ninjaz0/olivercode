@@ -233,6 +233,10 @@ export function createTerminals(options: TerminalOptions): Terminals {
         }
         return info;
       },
+      // The engine line replaces this with the real sign-in window.
+      async login() {
+        throw new ServiceError("not_implemented");
+      },
       async input({ terminalId, data }) {
         const session = get(terminalId);
         const queued = session.inputs

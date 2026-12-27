@@ -37,6 +37,7 @@
   padding-block: 5px;
 }
 .oc-details {
+  min-width: 0;
   user-select: text;
   overflow-wrap: anywhere;
 }
@@ -50,13 +51,20 @@
   margin-inline: 14px;
   font-size: 12.5px;
 }
+.oc-details .fl {
+  grid-template-columns: minmax(0, 1fr);
+}
 .oc-details .fl > div {
+  display: flex;
+  gap: 8px;
+  align-items: center;
   min-height: 26px;
   height: auto;
   white-space: pre-wrap;
 }
 .oc-patch {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   padding-top: 6px;
 }

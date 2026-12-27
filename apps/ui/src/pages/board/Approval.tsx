@@ -12,9 +12,12 @@ import {
   useState,
 } from "react";
 import { go } from "../../app/route.ts";
+import { baseName } from "../../composer/model.ts";
 import { Button, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, Sheet } from "../../kit/overlay.tsx";
 import { shared } from "../settings/text.ts";
+import { PathLabel } from "../task/PathLabel.tsx";
+import { relativeLabel } from "../task/path.ts";
 import { approvalSummary, approvalWarning, singleOption, visibleText } from "./model.ts";
 import { t } from "./text.ts";
 import { useReply } from "./useRequest.ts";
@@ -42,12 +45,10 @@ export function ApprovalSummary({ approval, cwd, box }: DetailsProps) {
   const { paths, warning, command } = approvalSummary(approval, cwd);
   return (
     <article ref={box} className="board-approval board-summary need">
-      <h4>{visibleText(approval.title) || t.waitApproval}</h4>
+      <h4>{visibleText(relativeLabel(cwd, approval.title)) || t.waitApproval}</h4>
       {warning && <strong className="rd">{warning}</strong>}
       {paths.map((path) => (
-        <bdi key={path} dir="ltr" className="k2">
-          {visibleText(path)}
-        </bdi>
+        <PathLabel key={path} path={path} cwd={cwd} className="k2" warnOutside />
       ))}
       {command && (
         <pre dir="ltr" className="m" title={t.command}>
@@ -68,11 +69,11 @@ export const ApprovalDetails = memo(function ApprovalDetails({
     <article ref={box} className="board-approval need">
       <h4>
         <Icon name="shield" size="s" />
-        <span>{visibleText(a.title) || t.waitApproval}</span>
+        <span>{visibleText(relativeLabel(cwd, a.title)) || t.waitApproval}</span>
         <span className="board-folder k2">
           {a.toolKind && <span>{t.toolNames.get(a.toolKind) ?? visibleText(a.toolKind)} · </span>}
-          <bdi dir="ltr" className="m">
-            {visibleText(cwd)}
+          <bdi dir="ltr" className="m" title={visibleText(cwd)}>
+            {visibleText(baseName(cwd))}
           </bdi>
         </span>
       </h4>
@@ -80,7 +81,7 @@ export const ApprovalDetails = memo(function ApprovalDetails({
       {[...new Set(a.paths)].map((p) => (
         <div className="board-path" key={p}>
           <Icon name="file" size="s" />
-          <bdi dir="ltr">{visibleText(p)}</bdi>
+          <PathLabel path={p} cwd={cwd} warnOutside />
         </div>
       ))}
       {a.command && (
@@ -90,9 +91,7 @@ export const ApprovalDetails = memo(function ApprovalDetails({
       )}
       {a.diffs.map((d, i) => (
         <section key={JSON.stringify([d.path, i + 1])}>
-          <bdi dir="ltr" className="b">
-            {visibleText(d.path)}
-          </bdi>
+          <PathLabel path={d.path} cwd={cwd} className="b" warnOutside />
           {d.oldText != null && (
             <>
               <div className="rd">{t.before}</div>

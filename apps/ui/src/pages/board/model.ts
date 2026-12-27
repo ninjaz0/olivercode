@@ -34,6 +34,10 @@ export async function replyOnce(
   if (!sent) throw new Error("reply_pending");
 }
 
+export function boardColumns(count: number, preferred: number) {
+  return count === 1 || count === 2 ? count : preferred;
+}
+
 export function boardGroups(
   tasks: ReadonlyMap<string, Task>,
   selection: readonly string[],

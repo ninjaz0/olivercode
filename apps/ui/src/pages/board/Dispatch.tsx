@@ -11,6 +11,7 @@ import { Confirm } from "../settings/Confirm.tsx";
 import { baseName, issue } from "../settings/operations.ts";
 import { permissionLabels, shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
+import { PathLabel } from "../task/PathLabel.tsx";
 import { AgentIcon } from "./TaskCell.tsx";
 import { t } from "./text.ts";
 
@@ -196,7 +197,7 @@ export function Dispatch({
           {draft.files.map((path) => (
             <span className="att" key={path} title={path}>
               <Icon name="file" size="s" />
-              <span className="el">{baseName(path)}</span>
+              <PathLabel path={path} cwd={folder ?? undefined} />
               <IconButton
                 icon="x"
                 label={`${t.removeFile} ${baseName(path)}`}
@@ -273,7 +274,9 @@ export function Dispatch({
                   <Icon name="folder" />
                   <span>
                     {baseName(p.projectDir)}
-                    <small className="k2">{p.projectDir}</small>
+                    <small className="k2">
+                      <PathLabel path={p.projectDir} />
+                    </small>
                   </span>
                   {folder === p.projectDir && (
                     <span className="v">

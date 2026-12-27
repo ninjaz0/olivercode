@@ -118,8 +118,8 @@ async function create() {
   expect(existsSync(output())).toBe(false);
 }
 async function completed() {
-  await expect(button("看改动").first()).toBeVisible();
   await expect(page.getByRole("region", { name: "对话记录" })).toContainText("写好了。");
+  await expect(button("看改动").first()).toBeVisible();
   expect(await readFile(output(), "utf8")).toBe("模拟任务已完成。\r\n");
 }
 async function approve() {
@@ -230,9 +230,10 @@ test("终端可输入，关窗留托盘，重开还是原进程，退出后清�
   await approve();
   await button("新开一个终端").first().click();
   await page.locator(".xterm-screen").click();
+  // Exercise early input and repaint without a cold PowerShell module search.
   const command =
     process.platform === "win32"
-      ? 'Clear-Host; Write-Output "OliverCode $(6 * 7) PID=$PID"'
+      ? '[Console]::Clear(); [Console]::WriteLine("OliverCode $(6 * 7) PID=$PID")'
       : 'PS1="$ "; printf "\\033[2J\\033[H"; echo "OliverCode $((6 * 7)) PID=$$"';
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
@@ -246,7 +247,7 @@ test("终端可输入，关窗留托盘，重开还是原进程，退出后清�
   await expect(rows).toContainText(`OliverCode 42 PID=${pid}`);
   await page.locator(".xterm-screen").click();
   await page.keyboard.type(
-    process.platform === "win32" ? 'Write-Output "reopen $PID"' : 'echo "reopen $$"',
+    process.platform === "win32" ? '[Console]::WriteLine("reopen $PID")' : 'echo "reopen $$"',
   );
   await page.keyboard.press("Enter");
   await expect(rows).toContainText(`reopen ${pid}`);
@@ -270,18 +271,39 @@ test("文件页保存文本，外部改动触发冲突而不覆盖磁盘", async
   await button("改好了").click();
   await expect.poll(() => readFile(file, "utf8")).toBe("保存新内容");
   await button("直接改").click();
-  await editor.fill("我的草稿");
+  await expect(editor).toHaveValue("保存新内容");
   await writeFile(file, "外部编辑");
+  await editor.fill("我的草稿");
+  // Autosave can raise the conflict sheet before a click reaches the editor.
+  // Check both versions, then verify that manual save still refuses the stale edit.
+  const conflict = dialog("文件在别处改过了");
+  await expect(conflict).toBeVisible();
+  await expect(conflict).toContainText("我的草稿");
+  await expect(conflict).toContainText("外部编辑");
+  await conflict.getByRole("button", { name: "稍后处理" }).click();
+  await expect(conflict).toBeHidden();
   await button("改好了").click();
+  await expect(editor).toHaveValue("我的草稿");
+  await button("对比两版").click();
+  await expect(conflict).toBeVisible();
   await expect(page.getByText("文件在别处改过了", { exact: true }).first()).toBeVisible();
   expect(await readFile(file, "utf8")).toBe("外部编辑");
 });
 
+// The column picker only exists in the wide layout. Use the desktop's default
+// content size even when the CI display is narrower, including after relaunch.
+async function openWideBoard() {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await navigation("指挥台").click();
+}
+async function showSidebar() {
+  if (await button("展开侧栏").isVisible()) await button("展开侧栏").click();
+}
 test("设置即时生效，清理只删过期副本，重开保留主题、天数和指挥台列数", async () => {
   const desktop = await launch();
   await create();
   await approve();
-  await navigation("指挥台").click();
+  await openWideBoard();
   await button("三列").click();
   await expect(button("三列")).toHaveAttribute("aria-pressed", "true");
   await shot("指挥台");
@@ -319,7 +341,7 @@ test("设置即时生效，清理只删过期副本，重开保留主题、天�
   expect(await saved()).toMatchObject({ theme: "dark", keepBackupsDays: 7, board: { columns: 3 } });
   await launch();
   await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
-  await navigation("指挥台").click();
+  await openWideBoard();
   await expect(button("三列")).toHaveAttribute("aria-pressed", "true");
   await navigation("任务").click();
   await button("设置").first().click();
@@ -387,6 +409,9 @@ const quitDialog = () => dialog("退出 OliverCode？");
 const draftDialog = () => dialog("工具还没存好，确定离开吗？");
 async function newDraft() {
   await navigation("工具箱").click();
+  const categories = button("分类");
+  await expect(categories.or(button("做一个工具"))).toBeVisible();
+  if (await categories.isVisible()) await categories.click();
   await button("做一个工具").click();
   await page.getByRole("textbox", { name: "工具名字" }).fill("我的草稿");
 }
@@ -426,6 +451,7 @@ for (const task of [true, false]) {
 test("关闭托盘后关窗可取消，确认一次后退出", async () => {
   const desktop = await launch();
   await create();
+  await showSidebar();
   await button("设置").first().click();
   await button("通用").click();
   await page.getByRole("switch", { name: "关掉窗口后留在托盘" }).click();
@@ -458,6 +484,7 @@ test("引擎被杀后页面自动显示中断，只有点继续才再运行", as
   await expect
     .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "promptMessage")))
     .toBe("任务引擎已重新启动");
+  await showSidebar();
   await expect(page.getByText("停在一半", { exact: true }).first()).toBeVisible();
   await expect(button("继续").first()).toBeVisible();
   await expect(approval()).toHaveCount(0);
@@ -653,7 +680,9 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
 test("同一开发资料只打开一次，第二次启动唤回原窗口", async () => {
   const desktop = await launch();
   await closeWindow(desktop);
-  const child = spawn(desktop.process().spawnfile, [join(dir, "dist"), `--user-data-dir=${data}`], {
+  // On Windows Playwright's launcher is cmd.exe. Start Electron itself again.
+  const executable = await desktop.evaluate(() => process.execPath);
+  const child = spawn(executable, [join(dir, "dist"), `--user-data-dir=${data}`], {
     env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
     stdio: "ignore",
     windowsHide: true,

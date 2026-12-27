@@ -27,10 +27,11 @@ import {
   useRestoreStatus,
 } from "../../panels/ChangesPanel.tsx";
 import { useTerminals } from "../../panels/TerminalPanel/sessions.ts";
-import { webAddress } from "../../panels/WebPanel.tsx";
+import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { baseName, issue } from "../settings/operations.ts";
 import { shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
+import { relativeLabel } from "../task/path.ts";
 import { Activity } from "./Activity.tsx";
 import { ApprovalActions } from "./Approval.tsx";
 import { type PendingEntry, pendingEntry } from "./model.ts";
@@ -96,11 +97,13 @@ function Progress({ task, turn }: { task: Task; turn?: Turn }) {
       </b>
       <Meter percent={(100 * (progress.current - 0.5)) / progress.total} width={96} />
       <span className="k2 el" title={progress.label}>
-        {progress.label}
+        {relativeLabel(task.workDir, progress.label ?? "")}
       </span>
     </>
   ) : (
-    <span className="k2 el">{progress?.label || statusOf(task).text}</span>
+    <span className="k2 el">
+      {progress?.label ? relativeLabel(task.workDir, progress.label ?? "") : statusOf(task).text}
+    </span>
   );
 }
 
@@ -165,7 +168,7 @@ function Summary({ files, additions, deletions }: NonNullable<Task["summary"]>) 
 function ViewButtons({ task }: { task: Task }) {
   const { taskId, state } = task;
   const { sessions } = useTerminals(task);
-  const preview = sessions?.some((session) => session.urls.some((url) => webAddress(url, true)));
+  const preview = previewAddress(sessions);
   const done = state === "completed";
   return (
     <>
@@ -182,7 +185,7 @@ function ViewButtons({ task }: { task: Task }) {
         <Button
           size="sm"
           kind={done ? "primary" : "outline"}
-          onClick={() => go({ page: "task", taskId, panel: "web" })}
+          onClick={() => go({ page: "task", taskId, panel: "web", path: preview })}
         >
           {done ? t.result : t.preview}
         </Button>
@@ -307,7 +310,7 @@ export const TaskCell = memo(function TaskCell({
           title={task.projectDir}
           onClick={() => go({ page: "task", taskId })}
         >
-          <b className="el">{task.title || shared.untitled}</b>
+          <b className="el">{relativeLabel(task.workDir, task.title || shared.untitled)}</b>
           <span className="el k3 t12">{baseName(task.projectDir)}</span>
         </button>
         <span className="sp" />

@@ -16,7 +16,7 @@ export const t = {
   previous: "查看前面的过程",
   thinking: "正在想下一步",
   writing: "正在写",
-  fileChanged: (path: string) => `改了 ${path}`,
+  fileChanged: "改了",
   relatedFiles: (count: number) => `${count} 个相关文件`,
   readFailed: "没能读到这个任务，请重试。",
   backup: "先备份一遍，再动手",

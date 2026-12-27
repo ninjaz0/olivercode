@@ -23,6 +23,7 @@ import { useApp } from "../app/store.ts";
 import { Button, Icon, IconButton, Key, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
+import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { textAnswer } from "../pages/task/schema.ts";
 import { useAction } from "./actions.ts";
 import { droppedPart, imagePart, pathPart } from "./attachments.ts";
@@ -523,7 +524,11 @@ function TaskComposer({
                   size="s"
                   name={"reference" in p ? "msg" : p.file.type === "image" ? "img" : "file"}
                 />
-                <span className="el">{p.label}</span>
+                {"file" in p && p.file.type === "file" ? (
+                  <PathLabel path={p.file.path} cwd={task?.workDir ?? dir ?? undefined} />
+                ) : (
+                  <span className="el">{p.label}</span>
+                )}
                 <IconButton
                   icon="x"
                   size="sm"

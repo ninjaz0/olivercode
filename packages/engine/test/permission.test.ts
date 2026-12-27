@@ -311,3 +311,29 @@ test("edit requests a decision on project rules and all still uses allow_once", 
   assert.equal(approval?.automatic, true);
   assert.equal(approval?.selected, "allow:1");
 });
+
+test("only a complete edit accepts a boolean replace_all, and Write aliases remain path checked", async (t) => {
+  const project = realpathSync.native(join(temporary(t).root, "project"));
+  const request = Approval.parse({
+    title: "编辑",
+    requestId: "r",
+    status: "pending",
+    options: [],
+    toolKind: "edit",
+    detailsMissing: false,
+  });
+  const check = (input: unknown) =>
+    safeEdit(project, { ...request, rawInput: JSON.stringify(input) });
+  const raw = { file_path: "文件.txt", old_string: "原文", new_string: "新文" };
+  assert.equal(await check({ ...raw, replace_all: true }), true);
+  assert.equal(await check({ ...raw, replace_all: "true" }), false);
+  assert.equal(await check({ ...raw, replace_all: true, command: "echo sample" }), false);
+  assert.equal(await check({ file_path: "文件.txt", content: "新文", replace_all: true }), false);
+  assert.equal(await check({ path: "文件.txt", file_text: "新文" }), true);
+  assert.equal(await check({ path: "../文件.txt", file_content: "新文" }), false);
+  assert.equal(
+    await check({ path: "文件.txt", file_content: "新文", file_path: "../文件.txt" }),
+    false,
+  );
+  assert.equal(await check({ notebook_path: "笔记", edit_mode: "delete" }), false);
+});

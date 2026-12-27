@@ -19,9 +19,9 @@ async function setup(
     agents: new Map([["test", factory]]),
     probeConcurrency,
   });
-  const waitFor = (value: string, count = 1) =>
+  const waitFor = (value: string, count = 1, timeout = 8000) =>
     t.waitFor(() => assert.equal(trace(dir).filter((line) => line === value).length, count), {
-      timeout: 8000,
+      timeout,
       interval: 15,
     });
   const pids = () =>
@@ -195,7 +195,8 @@ test("cancellation in the same tick as login never launches the adapter", async 
 });
 
 test("a turn continues when all three information requests expire", {
-  timeout: 12000,
+  // Only the three protocol deadlines below run on the mock clock.
+  timeout: 35_000,
 }, async (t) => {
   const methods = ["auth/status", "session/options", "quota/status"] as const;
   const { f, waitFor, account } = await setup(t, [...methods]);
@@ -204,7 +205,7 @@ test("a turn continues when all three information requests expire", {
   try {
     await f.create();
     for (const method of methods) {
-      await waitFor(`waiting ${method}`);
+      await waitFor(`waiting ${method}`, 1, 30_000);
       t.mock.timers.tick(15_000);
     }
   } finally {

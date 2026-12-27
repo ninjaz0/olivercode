@@ -10,9 +10,8 @@ import {
 import { useClient } from "../../app/client.tsx";
 import type { Panel } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
-import { isWaiting } from "../../app/status.ts";
+import { isBusy, isWaiting } from "../../app/status.ts";
 import { useApp } from "../../app/store.ts";
-import { baseName } from "../../composer/model.ts";
 import { words } from "../../composer/text.ts";
 import {
   Button,
@@ -28,6 +27,8 @@ import {
 import { cx } from "../../kit/cx.ts";
 import { useToast } from "../../kit/overlay.tsx";
 import { MiniTerminal, openPanel, PanelBody } from "./integrations.tsx";
+import { PathLabel } from "./PathLabel.tsx";
+import { displayPath, relativeLabel } from "./path.ts";
 import { visible } from "./schema.ts";
 import {
   changeNames,
@@ -78,7 +79,7 @@ function StepRow({ step, task }: { step: Step; task: Task }) {
         title={step.content}
         className={cx("el", active ? "b" : step.status === "completed" ? "k2" : "k3")}
       >
-        {step.content}
+        {relativeLabel(task.workDir, step.content)}
       </span>
       <span className="sp" />
       <span className={cx("k3 n t12", !active && !time && "oc-sr")}>
@@ -146,7 +147,7 @@ export function useChanges(task: Task, turn?: Turn) {
       live = false;
     };
   }, [engine, snapshot, taskId, turnId, active]);
-  const changes = active?.changes ?? (entries ? liveChanges(entries, turnId) : []);
+  const changes = active?.changes ?? (entries ? liveChanges(entries, turnId, task.workDir) : []);
   const skipped = active?.skipped.length ? active.skipped : (turn?.skipped ?? []);
   return {
     changes,
@@ -171,27 +172,29 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
   const open = (path?: string) => openPanel(task.taskId, "changes", path);
   return (
     <>
-      <section className="pn oc-steps">
-        <div className="ph">
-          <b>{t.steps}</b>
-          {!!steps.length && (
-            <span className="k3 n">
-              {step} / {steps.length}
-            </span>
-          )}
-          <span className="sp" />
-          {turn && <Time turn={turn} />}
-        </div>
-        {steps.length ? (
-          <div className="ps">
-            {steps.map((s, i) => (
-              <StepRow step={s} task={task} key={JSON.stringify([s.content, i + 1])} />
-            ))}
+      {(steps.length > 0 || isBusy(task)) && (
+        <section className="pn oc-steps">
+          <div className="ph">
+            <b>{t.steps}</b>
+            {!!steps.length && (
+              <span className="k3 n">
+                {step} / {steps.length}
+              </span>
+            )}
+            <span className="sp" />
+            {turn && <Time turn={turn} />}
           </div>
-        ) : (
-          <Empty>{task.state === "queued" ? t.notStarted : t.noSteps}</Empty>
-        )}
-      </section>
+          {steps.length ? (
+            <div className="ps">
+              {steps.map((s, i) => (
+                <StepRow step={s} task={task} key={JSON.stringify([s.content, i + 1])} />
+              ))}
+            </div>
+          ) : (
+            <Empty>{task.state === "queued" ? t.notStarted : t.noSteps}</Empty>
+          )}
+        </section>
+      )}
       <section className="pn oc-changes">
         <div className="ph">
           <b>{t.changes}</b>
@@ -228,17 +231,14 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
               <button
                 type="button"
                 key={c.path}
-                title={visible(c.path)}
+                title={visible(displayPath(task.workDir, c.path))}
                 className={cx("fr", turn?.undonePaths.includes(c.path) && "u")}
                 onClick={() => open(c.path)}
               >
                 <span className="k3">
                   <Icon name="file" size="s" />
                 </span>
-                <bdi className="el">
-                  <span className="k3">{visible(c.path.slice(0, -baseName(c.path).length))}</span>
-                  {visible(baseName(c.path))}
-                </bdi>
+                <PathLabel path={c.path} cwd={task.workDir} />
                 <span className="sp" />
                 <Tally change={c} />
               </button>
@@ -253,7 +253,7 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
                 <b>{t.skipped}</b>
                 {skipped.map((s) => (
                   <div key={s.path}>
-                    <bdi>{visible(s.path)}</bdi> · {skipNames[s.reason]}
+                    <PathLabel path={s.path} cwd={task.workDir} /> · {skipNames[s.reason]}
                   </div>
                 ))}
               </div>

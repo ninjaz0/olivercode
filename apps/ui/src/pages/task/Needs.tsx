@@ -1,4 +1,3 @@
-import "./requests.css";
 import type { Entry, QueuedMessage, Task } from "@olivercode/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { agentName } from "../../app/agents.ts";

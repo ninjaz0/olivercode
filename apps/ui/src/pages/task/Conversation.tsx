@@ -17,6 +17,7 @@ import { isComposing, mockScene } from "../../composer/model.ts";
 import { Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { End, type EntryActions, EntryRow, type FinishActions, Progress } from "./Entries.tsx";
+import { relativeLabel } from "./path.ts";
 import { t } from "./text.ts";
 import { atBottom, locate, type Match, searchRows, timeline } from "./timeline.ts";
 import "./conversation.css";
@@ -61,7 +62,7 @@ type Props = {
 };
 const noEntries: Entry[] = [];
 const noTurns: Turn[] = [];
-function useRows(taskId: string) {
+function useRows(taskId: string, workDir: string) {
   const {
     settings: { toolCalls, sidebar },
   } = useSettings();
@@ -69,15 +70,15 @@ function useRows(taskId: string) {
   const entries = detail?.entries ?? noEntries;
   const turns = detail?.turns ?? noTurns;
   const rows = useMemo(
-    () => timeline(entries, turns, toolCalls, !sidebar.rightOpen),
-    [entries, turns, toolCalls, sidebar.rightOpen],
+    () => timeline(entries, turns, toolCalls, !sidebar.rightOpen, workDir),
+    [entries, turns, toolCalls, sidebar.rightOpen, workDir],
   );
   return { rows, entries, progress: detail?.progress };
 }
 export function Conversation({ task, turn, panel, web, count, actions }: Props) {
   const { taskId } = task;
   const { settings } = useSettings();
-  const { rows, entries, progress } = useRows(taskId);
+  const { rows, entries, progress } = useRows(taskId, task.workDir);
   const route = useRoute();
 
   const scene = mockScene(useClient());
@@ -153,6 +154,10 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     if (!column.current || !scroller.current) return;
     const observer = new ResizeObserver(() => {
       if (following.current) bottom();
+      else if (scroller.current) {
+        following.current = atBottom(scroller.current);
+        setAway(!following.current);
+      }
     });
     observer.observe(column.current);
     observer.observe(scroller.current);
@@ -313,6 +318,10 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
           // biome-ignore lint/a11y/noNoninteractiveTabindex: Allow Page Up and Down in a scroll area containing buttons.
           tabIndex={0}
           aria-label={t.focusText}
+          onClickCapture={(e) => {
+            if (e.target instanceof Element && e.target.closest('.op[aria-expanded="false"]'))
+              following.current = false;
+          }}
           onWheel={(e) => {
             if (e.deltaY < 0) following.current = false;
           }}
@@ -355,7 +364,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
             ) : task.state === "running" && !writing ? (
               <div className="wait1">
                 <Spinner />
-                {task.progress?.label ?? t.working}
+                {relativeLabel(task.workDir, task.progress?.label ?? t.working)}
               </div>
             ) : task.state === "stopped" && rows.length > 0 ? (
               <div className="wait1">

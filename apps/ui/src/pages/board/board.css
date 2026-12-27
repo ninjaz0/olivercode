@@ -1,3 +1,6 @@
+.board .cells[data-columns="1"] {
+  --c: 1;
+}
 .board .cells[data-columns="3"] {
   --c: 3;
 }
@@ -98,6 +101,28 @@
 }
 .board-log-row > :first-child {
   font-size: calc(11px * var(--scale));
+}
+.board-log-label {
+  display: flex;
+  gap: 0.3em;
+}
+.board-response {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+.board-response:hover {
+  background: var(--bg2);
+}
+.board-response .f {
+  gap: 5px;
+}
+.board-response:where([aria-expanded="true"]) :where(.f > .i:last-child) {
+  transform: rotate(90deg);
+}
+.board-response + .outp {
+  padding: 6px 12px;
+  overflow-wrap: anywhere;
 }
 .board-code .oc-eof {
   display: none;

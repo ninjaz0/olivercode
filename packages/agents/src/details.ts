@@ -33,13 +33,33 @@ export function mergeTool(patch: ToolCallUpdate, old?: Tool): Tool {
     ) ??
     old?.diffs ??
     [];
+  // Search tools may only include the root in the input, without locations.
+  const suppliedPath =
+    input && typeof input === "object" && "path" in input ? input.path : undefined;
   const paths = [
     ...new Set([
       ...(patch.locations?.map((l) => l.path) ?? old?.paths ?? []),
       ...diffs.map((d) => d.path),
+      ...(typeof suppliedPath === "string" && suppliedPath.trim() ? [suppliedPath] : []),
     ]),
   ];
-  const toolKind = patch.kind ?? old?.toolKind;
+  let toolKind: string | undefined = patch.kind ?? old?.toolKind;
+  // The public timeline groups ACP fetch and web searches under "web".
+  if (
+    toolKind === "fetch" ||
+    (toolKind === "search" &&
+      input &&
+      typeof input === "object" &&
+      "type" in input &&
+      input.type === "webSearch")
+  )
+    toolKind = "web";
+  if (toolKind === "edit") {
+    const changes = patch.content?.filter((item) => item.type === "diff");
+    if (changes?.length && changes.every((item) => item._meta?.kind === "delete"))
+      toolKind = "delete";
+    else if (!changes?.length && old?.toolKind === "delete") toolKind = "delete";
+  }
   const raw = rawInput?.trim();
   const hasInput = !!raw && !/^(?:\{\s*\}|\[\s*\])$/.test(raw);
   const hasDetails = () => {
@@ -69,6 +89,45 @@ export function mergeTool(patch: ToolCallUpdate, old?: Tool): Tool {
     diffs,
     detailsMissing: !hasDetails(),
   };
+}
+
+// Some peers use "edit" for a batch containing deletes, renames or
+// omitted hunks. A subsequent permission request can contain only locations.
+// Check every reported target against the earlier preview before allowing it.
+export function requiresReview(patch: ToolCallUpdate, tool: Tool) {
+  if (tool.command !== undefined || (tool.toolKind && tool.toolKind !== "edit")) return true;
+  if (tool.toolKind !== "edit") return false;
+  for (const item of patch.content ?? []) {
+    if (item.type !== "diff") return true;
+    const kind = item._meta?.kind;
+    if (kind !== undefined && kind !== "add" && kind !== "update") return true;
+    if (kind === "update" && item.oldText === "" && item.newText === "") return true;
+  }
+  if (tool.rawInput === undefined && tool.diffs.length > 0) {
+    const previewed = new Set(tool.diffs.map(({ path }) => path));
+    if (tool.paths.some((path) => !previewed.has(path))) return true;
+  }
+  return false;
+}
+
+// Answers are part of the persisted conversation. Never present a field
+// explicitly marked secret as a normal question with a saved answer.
+export function asksForSecret(schema: unknown) {
+  if (!schema || typeof schema !== "object" || !("properties" in schema)) return false;
+  const fields = schema.properties;
+  if (!fields || typeof fields !== "object") return false;
+  return Object.values(fields).some((field: unknown) => {
+    if (!field || typeof field !== "object") return false;
+    if ("format" in field && field.format === "password") return true;
+    if (!("_meta" in field) || !field._meta || typeof field._meta !== "object") return false;
+    return Object.values(field._meta).some(
+      (extension: unknown) =>
+        extension &&
+        typeof extension === "object" &&
+        "isSecret" in extension &&
+        extension.isSecret === true,
+    );
+  });
 }
 
 export function blocks(

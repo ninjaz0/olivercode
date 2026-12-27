@@ -2,8 +2,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Entry, Turn } from "@olivercode/contracts";
+import { responseLabel, stepLabel } from "./label.ts";
+import { displayPath, pathKey, relativeLabel } from "./path.ts";
 import {
   atBottom,
+  displayEntries,
   liveChanges,
   locate,
   type Message,
@@ -115,4 +118,142 @@ test("任务里的路径兼容 Windows 盘符和 UNC，不把同名前缀与上�
   assert.equal(projectPath("/dir", "/dir/a"), "a");
   for (const s of ["D:\\项目二\\a", "C:/a", "..\\a", "a/../../b", "/elsewhere"])
     assert.equal(projectPath("D:\\项目", s), undefined);
+});
+
+const cwd = "D:\\客户 资料\\站点";
+const absolute = `${cwd}\\src\\模拟 结果.txt`;
+const relative = "src/模拟 结果.txt";
+
+function writeEntry() {
+  const e = Entry.parse({
+    ...base,
+    kind: "tool",
+    entryId: "operation",
+    toolCallId: "write",
+    toolKind: "edit",
+    title: "Edit src/app.ts",
+    status: "completed",
+    paths: [absolute],
+    diffs: [{ path: relative, newText: "模拟任务已完成。\r\n" }],
+  });
+  assert.ok(e.kind === "tool");
+  return e;
+}
+function permission() {
+  const e = Entry.parse({
+    ...base,
+    kind: "approval",
+    entryId: "request",
+    approval: {
+      status: "answered",
+      requestId: "a",
+      toolCallId: "write",
+      toolKind: "edit",
+      detailsMissing: false,
+      title: "写入「模拟 结果.txt」？",
+      paths: [relative],
+      selected: "yes",
+      options: [
+        { optionId: "yes", kind: "allow_once", name: "仅这一次" },
+        { optionId: "no", kind: "reject_once", name: "不允许" },
+      ],
+    },
+  });
+  assert.ok(e.kind === "approval");
+  return e;
+}
+test("步骤按命令、路径、文件数、原始标题的优先顺序显示，保留英文原题", () => {
+  const edit = writeEntry();
+  assert.equal(stepLabel(edit, cwd).label, "新建了 src/模拟 结果.txt");
+  assert.equal(stepLabel(edit, cwd).title, "Edit src/app.ts");
+  const read = { ...edit, toolKind: "read", diffs: [], title: "Read file" };
+  assert.equal(stepLabel(read, cwd).label, "读了 src/模拟 结果.txt");
+  assert.equal(searchRows(timeline([read], [], "all", false, cwd), "模拟 结果.txt").length, 1);
+  assert.equal(stepLabel({ ...read, paths: [] }, cwd).label, "读了 Read file");
+  assert.equal(
+    stepLabel({ ...read, paths: [relative, absolute, "说明.md"] }, cwd).label,
+    "读了 2 个文件",
+  );
+  const command = 'type "D:\\客户 资料\\站点\\src\\模拟 结果.txt"';
+  assert.equal(
+    stepLabel({ ...read, command, toolKind: "execute" }, cwd).label,
+    `运行了 ${command}`,
+  );
+  assert.equal(stepLabel({ ...edit, diffs: [] }, cwd).label, "改了 src/模拟 结果.txt");
+  const outside = `D:\\客户 资料\\站点旧版\\${"a".repeat(600)}.txt`;
+  assert.equal(stepLabel({ ...read, paths: [outside] }, cwd).subject, outside);
+});
+test("项目内路径用于显示和匹配，项目外、上级目录和同名前缀不会被截断", () => {
+  assert.equal(displayPath("/var/tmp/project", "/var/tmp/project/模拟结果.txt"), "模拟结果.txt");
+  assert.equal(projectPath(cwd, cwd), ".");
+  assert.equal(displayPath(cwd, "d:/客户 资料/站点/./src/模拟 结果.txt"), relative);
+  assert.equal(pathKey(cwd, absolute), pathKey(cwd, "SRC/模拟 结果.TXT"));
+  assert.notEqual(pathKey("/dir", "/dir/A.txt"), pathKey("/dir", "a.txt"));
+  assert.equal(displayPath("\\\\nas\\项目", "//NAS/项目/目录/稿件.doc"), "目录/稿件.doc");
+  for (const path of [
+    "/var/tmp/project2/模拟结果.txt",
+    "/var/tmp/project/../other",
+    "C:\\外部\\a",
+    "../a",
+  ]) {
+    assert.equal(displayPath("/var/tmp/project", path), path);
+  }
+  assert.equal(relativeLabel(cwd, `Edit ${absolute}`), "Edit src\\模拟 结果.txt");
+  assert.equal(
+    relativeLabel("/dir/a.b", "写入「/dir/a.b/模拟结果.txt」？"),
+    "写入「模拟结果.txt」？",
+  );
+  assert.equal(relativeLabel("/dir/a.b", "Edit /dir/aXb/other"), "Edit /dir/aXb/other");
+  assert.equal(relativeLabel("/dir", "Read /other/dir/a"), "Read /other/dir/a");
+});
+test("同一轮相邻的答复和工具合为一步，文件通知先到或后到、路径格式不同都不重复", () => {
+  const edit = writeEntry(),
+    approval = permission();
+  const file: Entry = {
+    ...base,
+    kind: "file",
+    entryId: "file",
+    path: "d:/客户 资料/站点/SRC/模拟 结果.TXT",
+  };
+  for (const entries of [
+    [edit, approval, file],
+    [file, approval, edit],
+    [edit, file, approval],
+  ]) {
+    const rows = timeline(entries, [], "all", false, cwd);
+    assert.equal(rows.length, 1);
+    const row = rows[0];
+    assert.ok(row?.kind === "approval");
+    assert.equal(row.text, "同意了 新建 src/模拟 结果.txt");
+    assert.equal(row.entry.tool, edit);
+    assert.equal(locate(rows, entries, edit.entryId), 0);
+    assert.equal(locate(rows, entries, approval.entryId), 0);
+    assert.deepEqual(liveChanges(entries, "t", cwd), [
+      { path: relative, kind: "added", binary: false, additions: 1, deletions: 0 },
+    ]);
+  }
+  assert.equal(displayEntries([edit, { ...file, turnId: "next" }], cwd).length, 2);
+  assert.equal(displayEntries([{ ...edit, diffs: [], toolKind: "read" }, file], cwd).length, 2);
+  assert.equal(displayEntries([edit, text(2, "继续"), approval], cwd).length, 3);
+  assert.equal(displayEntries([edit, { ...approval, turnId: "next" }], cwd).length, 2);
+  assert.equal(
+    displayEntries([edit, { ...edit, entryId: "b", toolCallId: "new" }, approval], cwd).length,
+    3,
+  );
+  assert.equal(displayEntries([file, { ...file, path: relative }], cwd).length, 1);
+});
+test("同意、拒绝和未知答复只认转接器提供的选项，等待中不宣称已获准", () => {
+  const e = permission();
+  const a = { ...e.approval, toolKind: "execute", command: "rm -rf demo", selected: "no" };
+  assert.equal(responseLabel({ ...e, approval: a }, cwd).label, "没同意 运行 rm -rf demo");
+  assert.equal(
+    responseLabel({ ...e, approval: { ...a, selected: "invalid" } }, cwd).label,
+    "已答复 运行 rm -rf demo",
+  );
+  assert.equal(
+    responseLabel({ ...e, approval: { ...a, selected: "yes", automatic: true } }, cwd).label,
+    "自动同意了 运行 rm -rf demo",
+  );
+  const wait = { ...e, approval: { ...a, status: "pending" as const, selected: undefined } };
+  assert.deepEqual(timeline([writeEntry(), wait], [], "all", false, cwd), []);
 });

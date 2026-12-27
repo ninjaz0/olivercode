@@ -6,7 +6,7 @@ import { draftFor } from "../../composer/draft.ts";
 import { issue } from "../../composer/model.ts";
 import { Button, Icon, Spinner } from "../../kit/basic.tsx";
 import { Sheet } from "../../kit/overlay.tsx";
-import { visible } from "./schema.ts";
+import { PathLabel } from "./PathLabel.tsx";
 import { t } from "./text.ts";
 import type { Message } from "./timeline.ts";
 
@@ -59,7 +59,9 @@ export function Rewind({ task, entry, close }: { task: Task; entry: Message; clo
           <div className="oc-warning rd">{t.conflict}</div>
           <div className="path m oc-path">
             {conflicts.map((p) => (
-              <div key={p}>{visible(p)}</div>
+              <div key={p}>
+                <PathLabel full cwd={task.workDir} path={p} />
+              </div>
             ))}
           </div>
         </>

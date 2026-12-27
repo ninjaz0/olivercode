@@ -17,7 +17,9 @@
     "@olivercode/testing-agent": "workspace:*",
     "@olivercode/ui": "workspace:*",
     "@playwright/test": "1.66.1",
+    "@resvg/resvg-js": "2.6.2",
     "electron": "45.8.2",
+    "resedit": "3.1.1",
     "vite": "8.4.6"
   },
   "main": "dist/main.cjs",
@@ -25,6 +27,8 @@
   "scripts": {
     "build": "node build.ts && pnpm --dir dist/adapters install --ignore-workspace --ignore-scripts --no-optional --frozen-lockfile",
     "start": "node start.ts",
+    "app:local": "node local/pack.ts",
+    "test:app": "playwright test --config e2e/packaged.config.ts",
     "test:e2e": "playwright test --config e2e/playwright.config.ts"
   }
 }

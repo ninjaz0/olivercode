@@ -370,10 +370,7 @@ export class MockEngine implements EnginePort {
         reason: task.reason,
         resetsAt: task.resetsAt,
         usage: percent ? { used: percent * 2000, size: 200000 } : undefined,
-        before:
-          state === "queued" || (scene === "backup" && taskId === "form")
-            ? undefined
-            : `before-${turn.turnId}`,
+        before: state === "queued" || task.backingUp ? undefined : `before-${turn.turnId}`,
         after: end ? `after-${turn.turnId}` : undefined,
       });
       if (turn.before) turn.backedUpAt = startedAt;
@@ -704,6 +701,21 @@ export class MockEngine implements EnginePort {
       [],
       { box: "settled" },
     );
+    if (scene === "boardnew") {
+      const title = "做一个个人主页，带作品和联系方式";
+      seed(
+        "home",
+        folder("个人主页"),
+        "codex",
+        title,
+        "running",
+        3,
+        [],
+        [note(title, "user")],
+        [],
+        { backingUp: true },
+      );
+    }
     if (scene === "run" && !still) this.play(form, this.booking(form));
   }
   subscribe(listener: (event: EngineEvent) => void) {
@@ -824,12 +836,7 @@ export class MockEngine implements EnginePort {
         return { type, ...this.project(q.projectDir) };
       case "conversation": {
         const c = this.conversation(q.taskId);
-        if (
-          this.scene === "backup" &&
-          q.taskId === "form" &&
-          c.task.state === "running" &&
-          !current(c).before
-        )
+        if (c.task.backingUp && c.task.state === "running" && !current(c).before)
           this.snapshot(c, "before", false);
         return { type, ...c };
       }

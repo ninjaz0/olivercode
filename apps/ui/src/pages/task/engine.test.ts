@@ -196,3 +196,29 @@ test("整轮和每步计时各用对应格式，旧记录没时间不猜测", as
   assert.equal(diff.undoHint(clock(turn.backedUpAt, "24")), "选中的文件会回到 10:19 的样子。");
   assert.equal(diff.undoHint(), "选中的文件会回到这一轮开始前的样子。");
 });
+
+test("指挥台新任务有备份进度，备份完成前没有快照和时间", async () => {
+  const { read, kinds } = model("boardnew");
+  const { task, turns } = await read("home");
+  assert.equal(task.title, "做一个个人主页，带作品和联系方式");
+  assert.equal(task.backingUp, true);
+  assert.equal(task.state, "running");
+  assert.equal(turns[0]?.before, undefined);
+  assert.equal(turns[0]?.backedUpAt, undefined);
+  assert.deepEqual(kinds(), ["snapshot_progress"]);
+  assert.notEqual(statusOf(task).text, statusOf({ ...task, backingUp: undefined }).text);
+});
+
+test("侧栏进度和待同意标题去掉项目路径，项目外的长路径保住文件名", async () => {
+  const { task } = await model("approve").read("inv");
+  const workDir = "D:\\客户 资料\\网站";
+  const pending = "Edit D:\\客户 资料\\网站\\src\\app.ts";
+  assert.equal(statusOf({ ...task, workDir, pending }).text, "Edit src\\app.ts");
+  const external = `Read C:\\归档\\${"q".repeat(140)}\\最终方案.md`;
+  assert.match(statusOf({ ...task, workDir, pending: external }).text, /…最终方案.md$/);
+  const progress = { current: 2, total: 3, label: "Edit d:/客户 资料/网站/src/首页.html" };
+  assert.equal(
+    statusOf({ ...task, workDir, progress, state: "running" }).text,
+    "第 2 步，Edit src/首页.html",
+  );
+});

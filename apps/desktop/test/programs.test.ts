@@ -123,7 +123,13 @@ test("isolated version probe and a temporary fake ACP peer use the supplied home
   });
   t.after(() => setup.close());
   const provide = agentProvider(
-    { mode: "external", homeDir: root, env, adapters: { codex: peer, claude: peer } },
+    {
+      mode: "external",
+      homeDir: root,
+      env,
+      terminalEnv: {},
+      adapters: { codex: peer, claude: peer },
+    },
     process.execPath,
     setup,
   );

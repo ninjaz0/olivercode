@@ -10,11 +10,15 @@ import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
 import { useAction } from "../../composer/actions.ts";
-import { type Action, isComposing, issue, once } from "../../composer/model.ts";
+import { type Action, baseName, isComposing, issue, once } from "../../composer/model.ts";
 import { Button, Icon, Key, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
+import { PathLabel } from "./PathLabel.tsx";
+import { relativeLabel } from "./path.ts";
 import { type Field, fields, initialValues, primaryOption, validate, visible } from "./schema.ts";
 import { t } from "./text.ts";
+import type { ResponseEntry } from "./timeline.ts";
+import "./requests.css";
 
 function useRespond(taskId: string, requestId: string) {
   const { engine } = useClient();
@@ -39,7 +43,17 @@ function withKeys(diffs: ToolDetails["diffs"]) {
     return { diff, key: JSON.stringify([diff.path, n]) };
   });
 }
-export function Details({ info, compact = false }: { info: ToolDetails; compact?: boolean }) {
+export function Details({
+  info,
+  cwd,
+  warnOutside,
+  compact = false,
+}: {
+  info: ToolDetails;
+  cwd: string;
+  warnOutside?: boolean;
+  compact?: boolean;
+}) {
   return (
     <div className="oc-details">
       {info.command !== undefined && (
@@ -54,14 +68,14 @@ export function Details({ info, compact = false }: { info: ToolDetails; compact?
               <span className="k3">
                 <Icon name="file" size="s" />
               </span>
-              <bdi>{visible(p)}</bdi>
+              <PathLabel path={p} cwd={cwd} warnOutside={warnOutside} full />
             </div>
           ))}
         </div>
       )}
       {withKeys(info.diffs).map(({ diff, key }) => (
         <div className="oc-patch" key={key}>
-          <bdi className="m">{visible(diff.path)}</bdi>
+          <PathLabel path={diff.path} cwd={cwd} warnOutside={warnOutside} className="m" full />
           {diff.oldText != null ? (
             <>
               <span className="rd">{t.before}</span>
@@ -96,7 +110,8 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
   const label =
     approval.detailsMissing && kind === "execute"
       ? t.unclearCommand
-      : visible(approval.title) + (approval.detailsMissing ? `，${t.unclear}` : "");
+      : visible(relativeLabel(task.workDir, approval.title)) +
+        (approval.detailsMissing ? `，${t.unclear}` : "");
   const shortcut = !approval.detailsMissing && best;
   function choose(optionId: string) {
     submit({ type: "approve", taskId: task.taskId, requestId: approval.requestId, optionId });
@@ -131,24 +146,26 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
   const mod = document.querySelector(".win")?.getAttribute("data-os") === "mac" ? "⌘" : "Ctrl";
   return (
     <section className="need oc-request" aria-label={t.details} aria-busy={pending}>
-      <div className="nh">
-        <span className="am">
-          <Icon name={approval.detailsMissing ? "info" : "shield"} />
-        </span>
-        <b>
-          {agentName(task.agentId)} {label}
-        </b>
-        <span className="sp" />
-        <bdi className="k3 m t12 oc-path">{visible(task.workDir)}</bdi>
-      </div>
       <div className="oc-request-body">
+        <div className="nh" title={visible(approval.title)}>
+          <span className="am">
+            <Icon name={approval.detailsMissing ? "info" : "shield"} />
+          </span>
+          <b>
+            {agentName(task.agentId)} {label}
+          </b>
+          <span className="sp" />
+          <bdi className="k3 m t12 oc-path" title={visible(task.workDir)}>
+            {visible(baseName(task.workDir))}
+          </bdi>
+        </div>
         {approval.detailsMissing &&
           kind === "execute" &&
           approval.title &&
           approval.title !== t.runCommand && (
-            <div className="oc-label">{visible(approval.title)}</div>
+            <div className="oc-label">{visible(relativeLabel(task.workDir, approval.title))}</div>
           )}
-        <Details info={approval} compact={approval.detailsMissing} />
+        <Details info={approval} cwd={task.workDir} warnOutside compact={approval.detailsMissing} />
       </div>
       <div className="bs">
         {pending && <Spinner />}
@@ -402,5 +419,58 @@ export function QuestionCard({ task, question: q }: { task: Task; question: Ques
         </div>
       )}
     </form>
+  );
+}
+
+export function ResponseDetails({ entry, cwd }: { entry: ResponseEntry; cwd: string }) {
+  if (entry.kind === "question") {
+    const q = entry.question;
+    return (
+      <>
+        <div>{visible(q.message)}</div>
+        <div>
+          {q.status === "cancelled"
+            ? t.canceled
+            : q.answer
+              ? Object.values(q.answer)
+                  .map((v) => (v === true ? t.yes : v === false ? t.no : visible(String(v))))
+                  .join("、")
+              : t.declined}
+        </div>
+      </>
+    );
+  }
+  const { approval: a, tool } = entry;
+  const selected = a.options.find((o) => o.optionId === a.selected);
+  // The final tool result may contain a command or patch missing from the request.
+  const result = tool && {
+    ...tool,
+    rawInput: undefined,
+    rawInputTruncated: false,
+    command: tool.command !== a.command ? tool.command : undefined,
+    paths: a.paths.length || a.diffs.length ? [] : tool.paths,
+    diffs: a.diffs.length ? [] : tool.diffs,
+  };
+  return (
+    <>
+      <div>
+        {visible(relativeLabel(cwd, a.title))} ·{" "}
+        {a.status === "cancelled" ? (
+          t.canceled
+        ) : (
+          <>
+            {a.automatic ? t.automatic : t.approved} {visible(selected?.name || a.selected || "")}
+          </>
+        )}
+      </div>
+      {a.detailsMissing && <div className="am">{t.unclear}</div>}
+      <Details info={a} cwd={cwd} warnOutside />
+      {tool && (tool.status === "failed" || tool.status === "cancelled") && (
+        <div className="rd">{tool.status === "failed" ? t.failed : t.canceled}</div>
+      )}
+      {result && (result.command || result.paths.length > 0 || result.diffs.length > 0) && (
+        <Details info={result} cwd={cwd} warnOutside />
+      )}
+    </>
   );
 }

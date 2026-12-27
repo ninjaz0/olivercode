@@ -15,6 +15,7 @@ import { text } from "../diff/text.ts";
 import { Button, Empty, Icon, IconButton, LineCount, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
+import { displayPath, pathKey } from "../pages/task/path.ts";
 import "./ChangesPanel.css";
 
 export type { LineNote, SendNotes } from "../diff/notes.tsx";
@@ -246,7 +247,10 @@ function Panel({
   );
   const found = useResource(query && changes ? find : null);
   const filtered = (query ? found.data : changes) ?? [];
-  const targetIndex = target ? filtered.findIndex((c) => c.path === target) : -1;
+  const targetKey = target && pathKey(task.workDir, target);
+  const targetIndex = targetKey
+    ? filtered.findIndex((c) => pathKey(task.workDir, c.path) === targetKey)
+    : -1;
   const current =
     targetIndex >= 0
       ? Math.floor(targetIndex / perPage)
@@ -316,7 +320,7 @@ function Panel({
     const candidate = preview.data?.get(change.path);
     const done = undone.has(change.path) || candidate?.undone;
     const checked = review.seen.has(change.path);
-    const focus = target === change.path;
+    const focus = targetIndex >= 0 && filtered[targetIndex] === change;
     const open =
       focus ||
       (query
@@ -335,7 +339,7 @@ function Panel({
               <Icon name="cr" size="xs" />
             </span>
             <Tag kind={change.kind} />
-            <FileName file={change} />
+            <FileName file={change} cwd={task.workDir} />
             {!status.running &&
               (done ? (
                 <span className="t12 k2">{text.undone}</span>
@@ -358,7 +362,7 @@ function Panel({
           <Check
             className="seen"
             checked={checked}
-            label={[text.seen, visiblePath(change.path)].join(" ")}
+            label={[text.seen, visiblePath(displayPath(task.workDir, change.path))].join(" ")}
             onChange={() => openFile(change.path, checked, !checked)}
           >
             {text.seen}
@@ -505,9 +509,9 @@ function Panel({
         {preview.data === null && !whole && !blocked && (
           <Problem message={text.previewFailed} retry={preview.retry} />
         )}
-        <Skipped files={skipped} />
+        <Skipped files={skipped} cwd={task.workDir} />
       </div>
-      <Notes review={review} onNotes={onNotes} />
+      <Notes review={review} cwd={task.workDir} onNotes={onNotes} />
       {dialog?.type === "undo" && (
         <UndoDialog
           task={task}

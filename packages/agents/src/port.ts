@@ -14,6 +14,7 @@ import type {
   ToolDetails,
   Usage,
 } from "@olivercode/contracts";
+import type { FailureReason } from "./config.ts";
 
 export type AgentEvent =
   | { type: "commands"; commands: AgentCommand[] }
@@ -61,6 +62,7 @@ export class AgentError extends Error {
   readonly resetsAt?: string;
   constructor(
     reason:
+      | FailureReason
       | "login_required"
       | "quota_exhausted"
       | "unsupported_image"

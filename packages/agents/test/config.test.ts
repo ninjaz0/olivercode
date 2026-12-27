@@ -3,21 +3,28 @@ import { test } from "node:test";
 import { claude, codex } from "../src/config.ts";
 import { killPlan, launchPlan } from "../src/process.ts";
 
-test("pinned launch metadata only points at the chosen CLI", () => {
+test("pinned adapters require manual permissions and supported sign-in methods", () => {
   const cli = "C:\\新 文件夹\\tool.exe";
-  assert.deepEqual(codex(cli), {
+  const { failures: codexErrors, ...first } = codex(cli);
+  assert.equal(codexErrors?.field, "codexErrorInfo");
+  assert.deepEqual(first, {
     id: "codex",
     command: "codex-acp",
     adapterVersion: "2.18.0",
     minimumCliVersion: "0.166.0",
-    env: { CODEX_PATH: cli },
+    env: { CODEX_PATH: cli, INITIAL_AGENT_MODE: "read-only" },
+    permissionMode: "read-only",
+    loginMethods: ["chat-gpt"],
   });
-  assert.deepEqual(claude(cli), {
+  const { failures: claudeErrors, ...second } = claude(cli);
+  assert.equal(claudeErrors?.field, "errorKind");
+  assert.deepEqual(second, {
     id: "claude",
     command: "claude-agent-acp",
     adapterVersion: "0.120.1",
     minimumCliVersion: "2.1.327",
     env: { CLAUDE_CODE_EXECUTABLE: cli },
+    permissionMode: "default",
   });
 });
 test("the Windows command interpreter is confined to batch launchers", () => {

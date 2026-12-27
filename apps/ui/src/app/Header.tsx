@@ -36,6 +36,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
   const save = useSave();
   const [anchor, setAnchor] = useState<Anchor>();
   const { running, queued, waiting, done } = counts(useApp((s) => s.tasks));
+  const simulated = useApp((s) => s.agents.has("test"));
   const tab = page === "board" || page === "tools" ? page : "task";
   const welcome = page === "welcome";
   const waitLabel = text.waitingCount(waiting.length);
@@ -43,6 +44,21 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
     <header className="hd">
       <div>
         <b className="brand">{text.brand}</b>
+        {simulated && (
+          <span
+            className="am"
+            style={{
+              background: "var(--amberbg)",
+              fontSize: 12,
+              fontWeight: 600,
+              borderRadius: 6,
+              padding: "2px 7px",
+              whiteSpace: "nowrap",
+            }}
+          >
+            模拟
+          </span>
+        )}
         {page === "board" ? (
           <Segmented
             label={text.columns}

@@ -6,6 +6,7 @@ import { isWaiting } from "../../app/status.ts";
 import { Button, Empty, IconButton, LineCount } from "../../kit/basic.tsx";
 import { RecoveryBanner, useRestoreStatus } from "../../panels/ChangesPanel.tsx";
 import { shared } from "../settings/text.ts";
+import { relativeLabel } from "../task/path.ts";
 import { ApprovalActions, ApprovalSummary } from "./Approval.tsx";
 import { type boardGroups, pendingEntry } from "./model.ts";
 import { QuestionActions } from "./Question.tsx";
@@ -27,7 +28,7 @@ const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
   return (
     <div className="todo">
       <button type="button" className="k3 t12 el" title={task.title} onClick={open}>
-        {task.title || shared.untitled}
+        {relativeLabel(task.workDir, task.title || shared.untitled)}
       </button>
       {restore && (
         <IconButton
@@ -54,7 +55,12 @@ const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
         <QuestionActions key={entry.entryId} task={task} entry={entry} />
       ) : (
         <>
-          <h4>{task.pending ?? (task.state === "login_required" ? t.login : t.waiting)}</h4>
+          <h4>
+            {relativeLabel(
+              task.workDir,
+              task.pending ?? (task.state === "login_required" ? t.login : t.waiting),
+            )}
+          </h4>
           <Button size="sm" kind="primary" onClick={open}>
             {task.state === "login_required" ? t.login : t.open}
           </Button>
@@ -87,7 +93,7 @@ export function WaitingList({
           onClick={() => go({ page: "task", taskId: task.taskId })}
         >
           <Badge task={task} />
-          <span className="el">{task.title || shared.untitled}</span>
+          <span className="el">{relativeLabel(task.workDir, task.title || shared.untitled)}</span>
         </button>
         {!selected.has(task.taskId) ? (
           <IconButton

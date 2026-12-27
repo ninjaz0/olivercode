@@ -13,6 +13,8 @@
     "dev:cli": "pnpm --filter @olivercode/dev-cli start",
     "dev:ui": "pnpm --filter @olivercode/ui dev",
     "build:desktop": "pnpm --filter @olivercode/ui build && pnpm --filter @olivercode/desktop build",
+    "app:local": "pnpm build:desktop && pnpm --filter @olivercode/desktop app:local",
+    "test:app": "pnpm app:local && pnpm --filter @olivercode/desktop test:app",
     "dev:desktop": "pnpm build:desktop && pnpm --filter @olivercode/desktop start",
     "test:desktop": "pnpm build:desktop && pnpm --filter @olivercode/desktop test:e2e"
   },

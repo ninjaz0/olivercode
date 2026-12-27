@@ -7,6 +7,7 @@ import { issue, operationFor } from "../settings/operations.ts";
 import {
   approvalSummary,
   approvalWarning,
+  boardColumns,
   boardGroups,
   pendingEntry,
   replyOnce,
@@ -349,4 +350,28 @@ test("按字段类型回答，检查必填、数字范围、单选、多选和�
     assert.equal(answerOf(fields, new Map(Object.entries({ ...input, ...patch }))), undefined);
   }
   assert.equal(fieldsOf({ type: "object", properties: { x: { type: "object" } } }), undefined);
+});
+
+test("格子按可见任务数量占满一行，三项以上保留列数设置", () => {
+  assert.equal(boardColumns(1, 3), 1);
+  assert.equal(boardColumns(2, 3), 2);
+  assert.equal(boardColumns(3, 2), 2);
+  assert.equal(boardColumns(4, 3), 3);
+});
+test("指挥台使用任务页的步骤说明，合并同一操作的文件和答复", () => {
+  const edit = tool({
+    title: "Edit src/app.ts",
+    toolKind: "edit",
+    paths: ["D:\\资料\\src\\app.ts"],
+    diffs: [{ path: "src/app.ts", newText: "a" }],
+  });
+  const a = {
+    ...entry,
+    approval: { ...approval, toolCallId: edit.toolCallId, status: "answered", selected: "ok" },
+  };
+  const f = { kind: "file", turnId: edit.turnId, entryId: "changed", path: "d:/资料/src/APP.ts" };
+  const rows = logEntries([edit, a, f], undefined, cwd);
+  assert.deepEqual(rows, [{ ...a, tool: edit }]);
+  assert.equal(stepOf(edit, cwd).label, "新建了 src/app.ts");
+  assert.equal(stepOf(edit, cwd).title, edit.title);
 });

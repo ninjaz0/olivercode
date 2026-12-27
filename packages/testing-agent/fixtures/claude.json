@@ -1,0 +1,706 @@
+{
+  "initialize": {
+    "protocolVersion": 1,
+    "agentInfo": {
+      "name": "@agentclientprotocol/claude-agent-acp",
+      "title": "Claude Agent",
+      "version": "0.120.1"
+    },
+    "agentCapabilities": {
+      "auth": {
+        "logout": {},
+        "status": {}
+      },
+      "providers": {},
+      "quota": {},
+      "loadSession": true,
+      "promptCapabilities": {
+        "embeddedContext": true,
+        "image": true
+      },
+      "sessionCapabilities": {
+        "resume": {},
+        "list": {},
+        "close": {},
+        "delete": {},
+        "fork": {},
+        "options": {},
+        "title": {},
+        "additionalDirectories": {},
+        "systemPrompt": {
+          "mode": {
+            "override": {}
+          }
+        },
+        "status": {}
+      },
+      "mcpCapabilities": {
+        "acp": true,
+        "http": true,
+        "sse": true
+      },
+      "_meta": {
+        "authStatus": {},
+        "claudeCode": {
+          "promptQueueing": true
+        }
+      }
+    },
+    "authMethods": [],
+    "_meta": {
+      "steering": {
+        "supported": true
+      },
+      "sessionRead": {
+        "supported": true
+      }
+    }
+  },
+  "configOptions": [
+    {
+      "id": "model",
+      "name": "Model",
+      "type": "select",
+      "category": "model",
+      "currentValue": "sample",
+      "options": [
+        {
+          "value": "sample",
+          "name": "Sample"
+        }
+      ]
+    },
+    {
+      "id": "effort",
+      "name": "Effort",
+      "type": "select",
+      "category": "thought_level",
+      "currentValue": "default",
+      "options": [
+        {
+          "value": "default",
+          "name": "Default"
+        },
+        {
+          "value": "medium",
+          "name": "Medium"
+        },
+        {
+          "value": "high",
+          "name": "High"
+        }
+      ]
+    },
+    {
+      "id": "mode",
+      "name": "Mode",
+      "type": "select",
+      "category": "mode",
+      "currentValue": "auto",
+      "options": [
+        {
+          "value": "default",
+          "name": "Manual"
+        },
+        {
+          "value": "acceptEdits",
+          "name": "Accept edits"
+        },
+        {
+          "value": "plan",
+          "name": "Plan"
+        },
+        {
+          "value": "auto",
+          "name": "Auto"
+        }
+      ]
+    }
+  ],
+  "quota": {
+    "pools": [
+      {
+        "poolId": "plan",
+        "label": "Plan usage",
+        "url": "https://claude.ai/settings/usage",
+        "state": "available",
+        "meters": [
+          {
+            "meterId": "five_hour",
+            "label": "5-hour limit",
+            "window": "PT5H",
+            "usedPercent": 18.5,
+            "resetsAt": "2031-02-03T04:05:06.000Z",
+            "status": "ok"
+          }
+        ]
+      }
+    ]
+  },
+  "turns": {
+    "edit": [
+      {
+        "update": {
+          "sessionUpdate": "plan_update",
+          "plan": {
+            "type": "items",
+            "planId": "plan",
+            "entries": [
+              {
+                "content": "更新样例",
+                "priority": "medium",
+                "status": "in_progress"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "edit",
+          "title": "Edit",
+          "kind": "edit",
+          "status": "pending",
+          "name": "Edit",
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "rawInput": {},
+          "locations": [],
+          "content": []
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "edit",
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "title": "Edit 样例 文件.txt",
+          "kind": "edit",
+          "rawInput": {
+            "file_path": "$file",
+            "old_string": "原文",
+            "new_string": "新文",
+            "replace_all": false
+          },
+          "locations": [
+            {
+              "path": "$file"
+            }
+          ],
+          "content": [
+            {
+              "type": "diff",
+              "path": "$file",
+              "oldText": "原文",
+              "newText": "新文"
+            }
+          ]
+        }
+      },
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "edit",
+            "name": "Edit",
+            "title": "Edit 样例 文件.txt",
+            "kind": "edit",
+            "status": "pending",
+            "rawInput": {
+              "file_path": "$file",
+              "old_string": "原文",
+              "new_string": "新文",
+              "replace_all": false
+            },
+            "locations": [
+              {
+                "path": "$file"
+              }
+            ],
+            "content": [
+              {
+                "type": "diff",
+                "path": "$file",
+                "oldText": "原文",
+                "newText": "新文"
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow-once",
+              "name": "Yes",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow-with-updates",
+              "name": "Yes, allow all edits during this session",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "reject",
+              "name": "No",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "allow-once"
+      },
+      {
+        "write": "新文"
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "edit",
+          "status": "completed",
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Edit"
+            }
+          },
+          "rawOutput": "Updated sample file."
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "plan_update",
+          "plan": {
+            "type": "items",
+            "planId": "plan",
+            "entries": [
+              {
+                "content": "更新样例",
+                "priority": "medium",
+                "status": "completed"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "messageId": "reply",
+          "content": {
+            "type": "text",
+            "text": "已更新。"
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "usage_update",
+          "used": 120,
+          "size": 200000,
+          "cost": {
+            "currency": "USD",
+            "amount": 0.002
+          },
+          "cumulativeUsage": {
+            "totalTokens": 120,
+            "inputTokens": 100,
+            "outputTokens": 20,
+            "cachedReadTokens": 0,
+            "cachedWriteTokens": 0,
+            "models": [
+              {
+                "model": "sample",
+                "usage": {
+                  "totalTokens": 120,
+                  "inputTokens": 100,
+                  "outputTokens": 20,
+                  "cachedReadTokens": 0,
+                  "cachedWriteTokens": 0
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "cursor_update",
+          "cursorId": "after:sample",
+          "capabilities": {
+            "fork": {}
+          },
+          "anchor": {
+            "type": "agent_message",
+            "messageId": "reply",
+            "position": "after"
+          }
+        }
+      }
+    ],
+    "outside": [
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "toolCallId": "edit",
+            "name": "Edit",
+            "title": "Edit 样例 文件.txt",
+            "kind": "edit",
+            "status": "pending",
+            "rawInput": {
+              "file_path": "$file",
+              "old_string": "原文",
+              "new_string": "新文",
+              "replace_all": false
+            },
+            "locations": [
+              {
+                "path": "$file"
+              },
+              {
+                "path": "../其他文件.txt"
+              }
+            ],
+            "content": [
+              {
+                "type": "diff",
+                "path": "$file",
+                "oldText": "原文",
+                "newText": "新文"
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow-once",
+              "name": "Yes",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow-with-updates",
+              "name": "Yes, allow all edits during this session",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "reject",
+              "name": "No",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "reject"
+      }
+    ],
+    "command": [
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "name": "Bash",
+          "kind": "execute",
+          "title": "echo sample",
+          "toolCallId": "run",
+          "rawInput": {
+            "command": "echo sample",
+            "description": "显示样例"
+          },
+          "status": "pending",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "显示样例"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "permission": {
+          "sessionId": "session-1",
+          "toolCall": {
+            "name": "Bash",
+            "kind": "execute",
+            "title": "echo sample",
+            "toolCallId": "run",
+            "rawInput": {
+              "command": "echo sample",
+              "description": "显示样例"
+            },
+            "status": "pending",
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": "显示样例"
+                }
+              }
+            ]
+          },
+          "options": [
+            {
+              "optionId": "allow-once",
+              "name": "Yes",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "allow-with-updates",
+              "name": "Yes, and don't ask again for echo commands",
+              "kind": "allow_always"
+            },
+            {
+              "optionId": "reject",
+              "name": "No",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "reject"
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "run",
+          "_meta": {
+            "claudeCode": {
+              "toolName": "Bash"
+            }
+          },
+          "status": "failed",
+          "rawOutput": "User refused permission to run tool",
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "User refused permission to run tool"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "question": [
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "ask",
+          "title": "要哪种风格？",
+          "kind": "other",
+          "status": "pending",
+          "name": "AskUserQuestion",
+          "_meta": {
+            "claudeCode": {
+              "toolName": "AskUserQuestion"
+            }
+          },
+          "rawInput": {
+            "questions": [
+              {
+                "question": "要哪种风格？",
+                "header": "风格",
+                "multiSelect": true,
+                "options": [
+                  {
+                    "label": "简洁",
+                    "description": "只写结论"
+                  },
+                  {
+                    "label": "详细",
+                    "description": "补充说明"
+                  }
+                ]
+              }
+            ]
+          },
+          "content": [
+            {
+              "type": "content",
+              "content": {
+                "type": "text",
+                "text": "要哪种风格？"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "question": {
+          "sessionId": "session-1",
+          "toolCallId": "ask",
+          "mode": "form",
+          "message": "要哪种风格？",
+          "requestedSchema": {
+            "type": "object",
+            "properties": {
+              "question_0": {
+                "type": "array",
+                "title": "风格",
+                "items": {
+                  "anyOf": [
+                    {
+                      "const": "简洁",
+                      "title": "简洁",
+                      "description": "只写结论"
+                    },
+                    {
+                      "const": "详细",
+                      "title": "详细",
+                      "description": "补充说明"
+                    }
+                  ]
+                }
+              },
+              "question_0_custom": {
+                "type": "string",
+                "title": "Other",
+                "description": "Type your own answer to add to your selection above (optional)."
+              }
+            }
+          }
+        },
+        "expect": {
+          "action": "accept",
+          "content": {
+            "question_0": ["简洁"],
+            "question_0_custom": "加上标题"
+          }
+        }
+      },
+      {
+        "update": {
+          "sessionUpdate": "tool_call_update",
+          "toolCallId": "ask",
+          "status": "completed",
+          "_meta": {
+            "claudeCode": {
+              "toolName": "AskUserQuestion"
+            }
+          },
+          "rawOutput": "Answered"
+        }
+      }
+    ],
+    "network": [
+      {
+        "error": {
+          "code": -32603,
+          "message": "The Claude Agent process exited unexpectedly. Please start a new session."
+        }
+      }
+    ],
+    "context": [
+      {
+        "result": {
+          "stopReason": "max_tokens"
+        }
+      }
+    ],
+    "limit": [
+      {
+        "quota": {
+          "pools": [
+            {
+              "poolId": "plan",
+              "label": "Plan usage",
+              "url": "https://claude.ai/settings/usage",
+              "state": "exhausted",
+              "meters": [
+                {
+                  "meterId": "five_hour",
+                  "label": "5-hour limit",
+                  "window": "PT5H",
+                  "usedPercent": 100,
+                  "resetsAt": "2031-02-03T04:05:06.000Z",
+                  "status": "exceeded"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "error": {
+          "code": -32003,
+          "message": "Quota exceeded",
+          "data": {
+            "poolId": "plan",
+            "meterId": "five_hour",
+            "resetsAt": "2031-02-03T04:05:06.000Z",
+            "errorKind": "rate_limit",
+            "rateLimit": {
+              "status": "rejected",
+              "rateLimitType": "five_hour",
+              "resetsAt": 1927857906,
+              "utilization": 1
+            }
+          }
+        }
+      }
+    ],
+    "login": [
+      {
+        "error": {
+          "code": -32000,
+          "message": "Authentication required"
+        }
+      }
+    ],
+    "changed-mode": [
+      {
+        "update": {
+          "sessionUpdate": "current_mode_update",
+          "currentModeId": "auto"
+        }
+      },
+      { "result": { "stopReason": "end_turn" } }
+    ],
+    "again": [
+      {
+        "update": {
+          "sessionUpdate": "agent_message_chunk",
+          "messageId": "reply",
+          "content": {
+            "type": "text",
+            "text": "继续。"
+          }
+        }
+      }
+    ],
+    "cancelled": [
+      {
+        "result": {
+          "stopReason": "cancelled"
+        }
+      }
+    ],
+    "refusal": [
+      {
+        "result": {
+          "stopReason": "refusal"
+        }
+      }
+    ],
+    "burst-limit": [
+      {
+        "error": {
+          "code": -32603,
+          "message": "Internal error",
+          "data": {
+            "errorKind": "rate_limit"
+          }
+        }
+      }
+    ]
+  }
+}

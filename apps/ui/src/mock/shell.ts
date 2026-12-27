@@ -1,13 +1,25 @@
 import type { AppClient } from "@olivercode/contracts";
 import { missing } from "./missing.ts";
 
+// "?realai=0" or "?realai=1" shows the switch of the installed app.
 export const shellMock = (): AppClient["shell"] =>
   missing<AppClient["shell"]>("shell", {
     pathForFile: undefined,
-    info: async () => ({
-      version: "0.1.0",
-      platform: new URLSearchParams(location.search).get("os") === "mac" ? "darwin" : "win32",
-      titleBar: { left: 0, right: 138, height: 48 },
-      homeDir: "C:\\Users\\you",
-    }),
+    info: async () => {
+      const query = new URLSearchParams(location.search);
+      const realAI = query.get("realai");
+      return {
+        version: "0.1.0",
+        platform: query.get("os") === "mac" ? "darwin" : "win32",
+        titleBar: { left: 0, right: 138, height: 48 },
+        homeDir: "C:\\Users\\you",
+        ...(realAI !== null && { realAI: realAI === "1" }),
+      };
+    },
+    async setRealAI({ enabled }) {
+      const url = new URL(location.href);
+      url.searchParams.set("realai", enabled ? "1" : "0");
+      location.replace(url);
+      return { ok: true };
+    },
   });

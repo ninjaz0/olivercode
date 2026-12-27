@@ -1,8 +1,13 @@
 import type { AppSettings, Change, Entry, Step, Turn } from "@olivercode/contracts";
 import { diffLines } from "diff";
+import { responseLabel, stepLabel } from "./label.ts";
+import { displayPath, pathKey } from "./path.ts";
 import { t } from "./text.ts";
 
 export type Tool = Extract<Entry, { kind: "tool" }>;
+export type ApprovalEntry = Extract<Entry, { kind: "approval" }> & { tool?: Tool };
+export type ResponseEntry = ApprovalEntry | Extract<Entry, { kind: "question" }>;
+export type DisplayEntry = Exclude<Entry, { kind: "approval" }> | ApprovalEntry;
 export type Message = Extract<Entry, { kind: "message" }>;
 type Base = { key: string; turnId: string; text: string };
 export type Row = Base &
@@ -11,8 +16,9 @@ export type Row = Base &
     | { kind: "tools"; tools: Tool[]; folded: boolean }
     | { kind: "writing"; entry: Tool }
     | { kind: "plan"; steps: Step[]; markdown?: string }
-    | { kind: "divider" | "file" }
-    | { kind: "approval"; entry: Extract<Entry, { kind: "approval" }> }
+    | { kind: "divider" }
+    | { kind: "file"; path: string }
+    | { kind: "approval"; entry: ApprovalEntry }
     | { kind: "question"; entry: Extract<Entry, { kind: "question" }> }
     | { kind: "end"; turn: Turn }
   );
@@ -40,38 +46,102 @@ export function edits(tool: Tool): Change[] {
   stats.set(tool, changes);
   return changes;
 }
-export function liveChanges(entries: Entry[], turnId: string) {
+const writes = new Set(["edit", "move", "delete", "create", "write"]);
+
+function matches(approval: ApprovalEntry, tool: Tool) {
+  return (
+    !!approval.approval.toolCallId &&
+    approval.taskId === tool.taskId &&
+    approval.turnId === tool.turnId &&
+    approval.approval.toolCallId === tool.toolCallId &&
+    approval.approval.status !== "pending"
+  );
+}
+
+// Adapters can report one operation as a tool, a permission request and a file event.
+// Keep independent reads, replies separated by other steps, and changes in other turns.
+export function displayEntries(entries: readonly Entry[], workDir = ""): DisplayEntry[] {
+  const files = new Set<string>();
+  const pending = new Set<string>();
+  const key = (turnId: string, value: string) => `${turnId}\0${value}`;
+  const fileKey = (turnId: string, path: string) => key(turnId, pathKey(workDir, path));
+  for (const e of entries) {
+    if (e.kind === "approval" && e.approval.status === "pending" && e.approval.toolCallId)
+      pending.add(key(e.turnId, e.approval.toolCallId));
+    if (e.kind !== "tool" || e.status === "failed" || e.status === "cancelled") continue;
+    for (const diff of e.diffs) files.add(fileKey(e.turnId, diff.path));
+    if (writes.has(e.toolKind ?? ""))
+      for (const path of e.paths) files.add(fileKey(e.turnId, path));
+  }
+  const result: DisplayEntry[] = [];
+  for (const e of entries) {
+    if (e.kind === "usage" || e.kind === "cursor") continue;
+    if (e.kind === "file") {
+      const id = fileKey(e.turnId, e.path);
+      if (files.has(id)) continue;
+      files.add(id);
+    }
+    if (e.kind === "tool" && pending.has(key(e.turnId, e.toolCallId))) continue;
+    const prev = result.at(-1);
+    if (prev?.kind === "tool" && e.kind === "approval" && matches(e, prev)) {
+      result[result.length - 1] = { ...e, tool: prev };
+    } else if (prev?.kind === "approval" && !prev.tool && e.kind === "tool" && matches(prev, e)) {
+      result[result.length - 1] = { ...prev, tool: e };
+    } else result.push(e);
+  }
+  return result;
+}
+
+export function liveChanges(entries: Entry[], turnId: string, workDir = "") {
   const changed = new Map<string, Change>();
+  const fallback = (path: string, kind: Change["kind"]) => {
+    const key = pathKey(workDir, path);
+    if (!changed.has(key)) changed.set(key, { path, kind, binary: false });
+  };
   for (const e of entries) {
     if (e.turnId !== turnId) continue;
-    if (e.kind === "file" && !changed.has(e.path))
-      changed.set(e.path, { path: e.path, kind: "modified", binary: false });
-    if (e.kind === "tool" && e.status !== "failed" && e.status !== "pending") {
-      for (const file of edits(e)) changed.set(file.path, file);
-      if (e.toolKind === "edit" || e.toolKind === "move" || e.toolKind === "delete") {
-        for (const path of e.paths)
-          if (!changed.has(path))
-            changed.set(path, {
-              path,
-              kind:
-                e.toolKind === "delete"
-                  ? "deleted"
-                  : e.toolKind === "move"
-                    ? "renamed"
-                    : "modified",
-              binary: false,
-            });
+    if (e.kind === "file") fallback(e.path, "modified");
+    if (
+      e.kind === "tool" &&
+      e.status !== "failed" &&
+      e.status !== "pending" &&
+      e.status !== "cancelled"
+    ) {
+      for (const file of edits(e)) changed.set(pathKey(workDir, file.path), file);
+      if (writes.has(e.toolKind ?? "")) {
+        const kind =
+          e.toolKind === "delete"
+            ? "deleted"
+            : e.toolKind === "move"
+              ? "renamed"
+              : e.toolKind === "create"
+                ? "added"
+                : "modified";
+        for (const path of e.paths) fallback(path, kind);
       }
     }
   }
   return [...changed.values()];
 }
+
+export function counts(tool: Tool) {
+  let added = 0;
+  let removed = 0;
+  for (const { additions, deletions } of edits(tool)) {
+    if (additions === undefined || deletions === undefined) return;
+    added += additions;
+    removed += deletions;
+  }
+  if (added || removed) return { added, removed };
+}
+
 const roles = new Set(["thought", "assistant"]);
 export function timeline(
   entries: Entry[],
   turns: Turn[],
   mode: AppSettings["toolCalls"],
   inlinePlans = false,
+  workDir = "",
 ): Row[] {
   const rows: Row[] = [];
   const byId = new Map(turns.map((turn) => [turn.turnId, turn]));
@@ -81,7 +151,7 @@ export function timeline(
     if (turn && turn.state === "completed")
       rows.push({ kind: "end", key: `end-${turn.turnId}`, turnId: turn.turnId, text: "", turn });
   }
-  for (const e of entries) {
+  for (const e of displayEntries(entries, workDir)) {
     if (e.turnId !== turnId) {
       finish();
       turnId = e.turnId;
@@ -107,9 +177,10 @@ export function timeline(
       }
       case "tool": {
         if (mode === "result" || (mode === "failed" && e.status !== "failed")) break;
-        const text = Array.from(new Set([e.title, e.command, ...e.paths]))
-          .filter(Boolean)
-          .join("\n");
+        const step = stepLabel(e, workDir);
+        const text = step.path
+          ? step.label
+          : [step.label, ...new Set(e.paths.map((p) => displayPath(workDir, p)))].join("\n");
         if (
           mode === "all" &&
           e.diffs.length &&
@@ -125,7 +196,8 @@ export function timeline(
         break;
       }
       case "file":
-        if (mode === "all") rows.push({ ...base, kind: "file", text: e.path });
+        if (mode === "all")
+          rows.push({ ...base, kind: "file", text: displayPath(workDir, e.path), path: e.path });
         break;
       case "plan":
         if (
@@ -143,7 +215,7 @@ export function timeline(
         break;
       case "approval":
         if (e.approval.status !== "pending")
-          rows.push({ ...base, kind: "approval", text: e.approval.title, entry: e });
+          rows.push({ ...base, kind: "approval", text: responseLabel(e, workDir).label, entry: e });
         break;
       case "question":
         if (e.question.status !== "pending")
@@ -170,6 +242,7 @@ export function locate(rows: Row[], entries: Entry[], entryId: string) {
   const direct = rows.findIndex(
     (row) =>
       row.key === entryId ||
+      (row.kind === "approval" && row.entry.tool?.entryId === entryId) ||
       (row.kind === "tools" && row.tools.some((tool) => tool.entryId === entryId)),
   );
   if (direct >= 0) return direct;
@@ -212,14 +285,4 @@ export function safeUrl(value: string) {
 export function atBottom(el: { scrollHeight: number; scrollTop: number; clientHeight: number }) {
   return el.scrollHeight - el.scrollTop - el.clientHeight <= 3;
 }
-// The files panel accepts project-relative paths. The file service still resolves symlinks.
-export function projectPath(workDir: string, path: string) {
-  const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(workDir);
-  const normalize = (s: string) => (windows ? s.replaceAll("\\", "/") : s);
-  const base = `${normalize(workDir).replace(/\/+$/, "")}/`;
-  let file = normalize(path);
-  const key = (s: string) => (windows ? s.toLowerCase() : s);
-  if (key(file).startsWith(key(base))) file = file.slice(base.length);
-  if (!file || /^(?:\/|\\|[a-z]:)/i.test(file) || file.split(/[\\/]/).includes("..")) return;
-  return file;
-}
+export { projectPath } from "./path.ts";

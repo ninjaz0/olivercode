@@ -232,6 +232,7 @@ export async function inspectProgram(
     args: [...args],
     envNames: Object.keys(env),
     path: path ?? program.path,
+    terminalLogin: false,
     pathChosen: !!program.path,
     minimumVersion,
     state: path ? "broken" : "missing",

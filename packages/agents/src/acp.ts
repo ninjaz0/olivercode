@@ -28,7 +28,7 @@ import {
 } from "@olivercode/contracts";
 import { z } from "zod";
 import type { Launch } from "./config.ts";
-import { blocks, mergeTool } from "./details.ts";
+import { asksForSecret, blocks, mergeTool, requiresReview } from "./details.ts";
 import {
   type Agent,
   AgentError,
@@ -58,6 +58,14 @@ function quotaOf(data: unknown): Quota {
 }
 function supported(value: unknown) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function failureReason(mapping: Launch["failures"], data: unknown) {
+  if (!mapping || !data || typeof data !== "object") return;
+  const raw: unknown = Reflect.get(data, mapping.field);
+  const tags =
+    typeof raw === "string" ? [raw] : raw && typeof raw === "object" ? Object.keys(raw) : [];
+  const tag = tags.length === 1 && tags[0];
+  if (tag && Object.hasOwn(mapping.reasons, tag)) return mapping.reasons[tag];
 }
 function requireFeature(value: unknown): asserts value {
   if (!value) throw new AgentError("unsupported");
@@ -93,9 +101,11 @@ class AcpAgent implements Agent {
   private draining = false;
   private readonly stream;
   private load = false;
+  private setupOptions = false;
+  private modeVerified = false;
   private modelKey?: string;
   private preflight = false;
-  private readonly nonEditTools = new Set<string>();
+  private readonly manualReviewTools = new Set<string>();
   private tools = new Map<string, ReturnType<typeof mergeTool>>();
   private cursors = new Map<string, Cursor>();
 
@@ -124,7 +134,10 @@ class AcpAgent implements Agent {
           this.earlyCommands = params;
         if (
           params.sessionId === this.sessionId &&
-          (this.running || params.update.sessionUpdate === "available_commands_update") &&
+          (this.running ||
+            params.update.sessionUpdate === "available_commands_update" ||
+            params.update.sessionUpdate === "current_mode_update" ||
+            params.update.sessionUpdate === "config_option_update") &&
           (!this.stopping || this.draining)
         )
           this.update(params.update);
@@ -163,6 +176,7 @@ class AcpAgent implements Agent {
       .onRequest("elicitation/create", ({ params, signal }) => {
         if (params.mode !== "form" || !("sessionId" in params) || !this.accepts(params.sessionId))
           return { action: "cancel" };
+        if (asksForSecret(params.requestedSchema)) return { action: "decline" };
         const requestId = randomUUID();
         const question = Question.parse({
           requestId,
@@ -222,11 +236,9 @@ class AcpAgent implements Agent {
   private observeTool(update: ToolCallUpdate) {
     const id = update.toolCallId;
     const tool = mergeTool(update, this.tools.get(id));
-    // A later edit patch must not erase the fact that the same tool also
-    // requested execution. Keep the original operation subject to review.
-    if (tool.command !== undefined || (tool.toolKind && tool.toolKind !== "edit"))
-      this.nonEditTools.add(id);
-    if (tool.toolKind === "edit" && this.nonEditTools.has(id)) tool.detailsMissing = true;
+    // A partial patch must not clear a previous command or destructive edit.
+    if (requiresReview(update, tool)) this.manualReviewTools.add(id);
+    if (tool.toolKind === "edit" && this.manualReviewTools.has(id)) tool.detailsMissing = true;
     this.tools.set(id, tool);
     this.emit(tool);
     return tool;
@@ -290,6 +302,9 @@ class AcpAgent implements Agent {
         this.emit({ type: "cursor", cursor });
         break;
       }
+      case "current_mode_update":
+        this.modeVerified = u.currentModeId === this.config.permissionMode;
+        break;
       case "config_option_update":
         this.models(u.configOptions);
         break;
@@ -334,6 +349,10 @@ class AcpAgent implements Agent {
       signal.throwIfAborted();
       if (error instanceof AgentError) throw error;
       if (error instanceof RequestError) {
+        if (error.code === -32603) {
+          const reason = failureReason(this.config.failures, error.data);
+          if (reason) throw new AgentError(reason);
+        }
         if (error.code === -32800) throw new AgentError("cancelled");
         if (error.code === -32000) {
           this.loginState("unauthenticated");
@@ -354,7 +373,13 @@ class AcpAgent implements Agent {
   }
   private models(options?: SessionConfigOption[] | null) {
     if (!options) return;
-    this.info.configOptions = ConfigOption.array().parse(options);
+    // Never expose a second switch that could bypass task permission checks.
+    const mode = this.config.permissionMode;
+    const modes = options.filter((o) => o.id === "mode");
+    this.modeVerified = modes.length === 1 && modes[0]?.currentValue === mode;
+    this.info.configOptions = ConfigOption.array().parse(
+      mode ? options.filter((o) => o.id !== "mode") : options,
+    );
     this.info.models = [];
     this.modelKey = undefined;
     this.emit({ type: "config", configOptions: this.info.configOptions });
@@ -382,7 +407,9 @@ class AcpAgent implements Agent {
     this.info.version = result.agentInfo?.version;
     if (this.config.adapterVersion && this.info.version !== this.config.adapterVersion)
       throw new AgentError("version_mismatch");
-    this.load = caps.loadSession === true;
+    // We already have the transcript. Prefer restoring without replay.
+    this.load = caps.loadSession === true && !supported(session?.resume);
+    this.setupOptions = supported(session?.options);
     const extensions = z
       .object({ autoReview: z.boolean().optional() })
       .safeParse(result._meta?.olivercode).data;
@@ -402,9 +429,10 @@ class AcpAgent implements Agent {
     };
     this.info.loginMethods = (result.authMethods ?? [])
       .filter((m) => !("type" in m && m.type === "terminal"))
+      .filter((m) => !this.config.loginMethods || this.config.loginMethods.includes(m.id))
       .map(({ id, name }) => ({ id, name }));
     if (this.info.capabilities.authStatus) await this.readAuth();
-    if (supported(session?.options)) {
+    if (this.setupOptions) {
       const options = await this.call("session/options", { cwd: this.cwd }).catch(() => undefined);
       this.preflight = !!options?.configOptions?.length;
       this.models(options?.configOptions);
@@ -428,42 +456,58 @@ class AcpAgent implements Agent {
   async logout() {
     requireFeature(this.info.capabilities.logout);
     await this.call("logout", {});
-    this.loginState("unauthenticated");
+    // Another configured provider may still be active after CLI sign-out.
+    if (this.info.capabilities.authStatus) await this.readAuth();
+    else this.loginState("unauthenticated");
   }
   async quota() {
     if (!this.info.capabilities.quota) return unknown;
     return this.call("quota/status", {}).then(quotaOf, () => unknown);
   }
+  private setup(settings: Settings = {}) {
+    const mode = this.config.permissionMode;
+    if (mode && (!this.setupOptions || Object.hasOwn(settings, "mode")))
+      throw new AgentError("unsupported_config");
+    // User choices need preflight validation. Some peers only report them on
+    // setup, in which case the scheduler applies them before the first prompt.
+    const initial = this.preflight ? settings : {};
+    checkSettings(this.info.configOptions, initial);
+    const configOptions = [
+      ...(mode ? [{ configId: "mode", value: mode }] : []),
+      ...Object.entries(initial).map(([configId, value]) =>
+        typeof value === "boolean"
+          ? { configId, type: "boolean" as const, value }
+          : { configId, value },
+      ),
+    ];
+    return {
+      cwd: this.cwd,
+      mcpServers: [],
+      configOptions: configOptions.length ? configOptions : undefined,
+    };
+  }
+  private assertMode() {
+    if (this.config.permissionMode && !this.modeVerified)
+      throw new AgentError("unsupported_config");
+  }
   private attach(sessionId: string, options?: SessionConfigOption[] | null) {
+    // Both pinned peers may silently skip unsupported initial values.
+    this.modeVerified = false;
+    this.models(options);
+    this.assertMode();
     this.sessionId = z.string().min(1).parse(sessionId);
     this.cursors.clear();
     if (this.earlyCommands?.sessionId === this.sessionId) this.update(this.earlyCommands.update);
     this.earlyCommands = undefined;
-    this.models(options);
     return this.sessionId;
   }
   async newSession(settings: Settings = {}) {
-    // Only supply options on session/new if session/options advertised them.
-    // Some agents report their choices for the first time in the new session.
-    const initial = this.preflight && Object.keys(settings).length > 0;
-    if (initial) checkSettings(this.info.configOptions, settings);
-    const configOptions = initial
-      ? Object.entries(settings).map(([configId, value]) =>
-          typeof value === "boolean"
-            ? { configId, type: "boolean" as const, value }
-            : { configId, value },
-        )
-      : undefined;
-    const result = await this.call("session/new", {
-      cwd: this.cwd,
-      mcpServers: [],
-      configOptions,
-    });
+    const result = await this.call("session/new", this.setup(settings));
     return this.attach(result.sessionId, result.configOptions);
   }
   async resume(sessionId: string) {
     requireFeature(this.info.capabilities.resume);
-    const params = { sessionId, cwd: this.cwd, mcpServers: [] };
+    const params = { sessionId, ...this.setup() };
     const result = this.load
       ? await this.call("session/load", params)
       : await this.call("session/resume", params);
@@ -472,10 +516,9 @@ class AcpAgent implements Agent {
   async fork(sessionId: string, cursor: Cursor) {
     requireFeature(this.info.capabilities.fork && cursor.canFork && cursor.anchor);
     const result = await this.call("session/fork", {
+      ...this.setup(),
       sessionId,
       cursorId: cursor.cursorId,
-      cwd: this.cwd,
-      mcpServers: [],
     });
     return this.attach(result.sessionId, result.configOptions);
   }
@@ -515,6 +558,7 @@ class AcpAgent implements Agent {
   }
   async steer(text: string, attachments?: Attachment[]) {
     requireFeature(this.info.capabilities.steer && this.running && !this.stopping);
+    this.assertMode();
     const result = await this.call("_session/steering", {
       sessionId: this.sessionId,
       prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
@@ -524,8 +568,9 @@ class AcpAgent implements Agent {
   }
   async prompt(text: string, attachments?: Attachment[]) {
     if (!this.sessionId || this.running || this.stopping) throw new Error("not_ready");
+    this.assertMode();
     this.tools.clear();
-    this.nonEditTools.clear();
+    this.manualReviewTools.clear();
     const run = this.call("session/prompt", {
       sessionId: this.sessionId,
       prompt: blocks(text, attachments, this.cwd, this.info.capabilities),

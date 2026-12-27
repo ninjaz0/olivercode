@@ -84,7 +84,9 @@ export function createMockClient(): AppClient {
           ? []
           : scene === "board3"
             ? ["form", "inv", "book", "ppt", "menu", "done"]
-            : ["form", "inv", "book", "done"],
+            : scene === "boardnew"
+              ? ["home", "inv", "book", "done"]
+              : ["form", "inv", "book", "done"],
     },
   });
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();

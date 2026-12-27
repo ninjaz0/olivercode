@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { z } from "zod";
 
 export const Runtime = z.strictObject({
@@ -14,6 +14,7 @@ export const Runtime = z.strictObject({
       mode: z.literal("external"),
       homeDir: z.string().refine(isAbsolute),
       env: z.record(z.string(), z.string()),
+      terminalEnv: z.record(z.string(), z.string()),
       adapters: z.strictObject({
         codex: z.string().refine(isAbsolute),
         claude: z.string().refine(isAbsolute),
@@ -27,6 +28,19 @@ export const Runtime = z.strictObject({
   }),
 });
 export type Runtime = z.infer<typeof Runtime>;
+
+export function appDirectory(appData: string) {
+  // Resolve the OS user's home, independently of Chromium's --user-data-dir.
+  const base =
+    process.platform === "darwin"
+      ? join(homedir(), "Library", "Application Support")
+      : process.platform === "win32" && process.env.APPDATA && isAbsolute(process.env.APPDATA)
+        ? process.env.APPDATA
+        : appData;
+  const path = join(base, "OliverCode");
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  return realpathSync.native(path);
+}
 
 export function devDirectory(codeDir: string, profile = process.env.OLIVERCODE_DEV_PROFILE) {
   const hash = createHash("sha256").update(codeDir).digest("hex").slice(0, 16);
@@ -66,8 +80,33 @@ function systemGit() {
   throw new Error("git_missing");
 }
 
-// Explicit opt-in at the launcher and at the main process. Never copy the
-// parent's complete environment, especially authentication or injection flags.
+export function terminalEnvironment(source: NodeJS.ProcessEnv) {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (value !== undefined && !/^(?:ELECTRON|OLIVERCODE)_/i.test(key)) env[key] = value;
+  }
+  return env;
+}
+
+// Finder doesn't inherit shell initialization. The setup service still checks
+// each candidate against trusted locations and excludes project directories.
+export function macSearchPath(home: string, source: NodeJS.ProcessEnv) {
+  const prefix = source.NPM_CONFIG_PREFIX ?? source.npm_config_prefix;
+  const paths = [
+    ...(source.PATH ?? "").split(":"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    ...(prefix && posix.isAbsolute(prefix) ? [posix.join(prefix, "bin")] : []),
+    posix.join(home, ".npm-global", "bin"),
+    posix.join(home, ".npm-packages", "bin"),
+    posix.join(home, ".local", "bin"),
+    posix.join(home, ".volta", "bin"),
+    posix.join(home, "Library", "pnpm"),
+  ];
+  return [...new Set(paths.filter(posix.isAbsolute))].join(":");
+}
+
+// AI processes only receive explicitly selected variables.
 export function aiEnvironment(home: string, source: NodeJS.ProcessEnv = process.env) {
   const env: Record<string, string> = { HOME: home, USERPROFILE: home, PATH: source.PATH ?? "" };
   for (const key of [
@@ -93,6 +132,7 @@ export function aiEnvironment(home: string, source: NodeJS.ProcessEnv = process.
     if (source[key]) env[key] = source[key];
   }
   env.XDG_CONFIG_HOME ??= join(home, ".config");
+  if (process.platform === "darwin") env.PATH = macSearchPath(home, source);
   return env;
 }
 export function aiConfig(codeDir: string): Runtime["ai"] {
@@ -106,22 +146,27 @@ export function aiConfig(codeDir: string): Runtime["ai"] {
     mode: "external",
     homeDir,
     env: aiEnvironment(homeDir),
+    terminalEnv: terminalEnvironment(process.env),
     adapters: { codex: program("codex-acp"), claude: program("claude-agent-acp") },
   };
 }
 
 // Supplied by the host, never by settings, a project or an IPC message from the page.
-export function runtime(dataDir: string, codeDir: string): Runtime {
+export function runtime(dataDir: string, codeDir: string, packaged: boolean): Runtime {
   const script = resolve(codeDir, "fake.mjs");
   if (dirname(script) !== codeDir || !statSync(script).isFile()) throw new Error("missing_adapter");
   return Runtime.parse({
     dataDir,
-    gitPath: systemGit(),
+    gitPath: packaged
+      ? executable(join(codeDir, "git", "bin", process.platform === "win32" ? "git.exe" : "git"))
+      : systemGit(),
     builtinDir: join(codeDir, "tools"),
-    ai: aiConfig(codeDir),
+    ai: packaged ? { mode: "simulation" } : aiConfig(codeDir),
     adapter: {
       id: "test",
-      executable: executable(process.env.OLIVERCODE_ADAPTER_NODE ?? process.execPath),
+      executable: executable(
+        packaged ? process.execPath : (process.env.OLIVERCODE_ADAPTER_NODE ?? process.execPath),
+      ),
       script,
     },
   });

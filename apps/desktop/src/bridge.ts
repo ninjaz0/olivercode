@@ -163,6 +163,10 @@ export function attachBridge(options: Options) {
       options.quit();
       return ok;
     },
+    // The desktop line replaces this with the confirmed switch.
+    async setRealAI() {
+      throw new ServiceError("unsupported");
+    },
     ...preview.handlers,
   };
 

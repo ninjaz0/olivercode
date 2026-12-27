@@ -10,11 +10,12 @@ import { baseName, isComposing, issue, mockScene } from "../../composer/model.ts
 import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
-import { webAddress } from "../../panels/WebPanel.tsx";
+import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { Conversation } from "./Conversation.tsx";
 import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
 import { Needs } from "./Needs.tsx";
 import { Right, useChanges } from "./Overview.tsx";
+import { relativeLabel } from "./path.ts";
 import { Rewind } from "./Rewind.tsx";
 import { visible } from "./schema.ts";
 import { t } from "./text.ts";
@@ -92,11 +93,7 @@ function Workspace({ task }: { task: Task }) {
   const summary = useChanges(task, turn);
   const count = task.summary?.files ?? summary.changes.length;
   const terminals = useTerminals(task);
-  const url = terminals.sessions
-    ?.filter((s) => s.running)
-    .flatMap((s) => s.urls)
-    .map((address) => webAddress(address, true))
-    .find(Boolean);
+  const url = previewAddress(terminals.sessions);
   const web = !!url;
   const [inline, setInline] = useState<{ panel: Panel; path: string }>();
   const [rewind, setRewind] = useState<Message | undefined>(() =>
@@ -134,6 +131,7 @@ function Workspace({ task }: { task: Task }) {
     return () => window.removeEventListener("keydown", key);
   });
   const actions = {
+    workDir: task.workDir,
     open: (target: Panel, raw: string) => {
       const path = projectPath(task.workDir, raw);
       if (!path) {
@@ -168,7 +166,7 @@ function Workspace({ task }: { task: Task }) {
           </span>
           <span className="k3 hn">/</span>
           <b className="el" title={visible(task.title)}>
-            {visible(task.title)}
+            {visible(relativeLabel(task.workDir, task.title))}
           </b>
           <More task={task} save={actions.save} />
           <span className="sp" />
