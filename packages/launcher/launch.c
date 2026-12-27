@@ -11,7 +11,12 @@ BOOL release_browsers(HANDLE job);
 
 static BOOL WINAPI console_event(DWORD type) {
     // A NULL handler would also make the child ignore Ctrl+C.
-    return type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT;
+    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) return TRUE;
+    // The engine died and took our console with it. Windows ends this process once the handler
+    // returns, or after five seconds. wmain sees the same event and exits first, so hold on:
+    // leaving now would close the job and the user's browser along with it.
+    Sleep(4500);
+    return FALSE;
 }
 
 static HANDLE owner(const wchar_t *arg) {
