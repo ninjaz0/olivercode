@@ -1,13 +1,15 @@
-name: Windows terminal
-on:
-  push:
-    branches: [aninjaz/ci-windows-terminal]
+name: Engine and desktop
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
-  terminal:
-    runs-on: windows-latest
-    timeout-minutes: 4
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -17,99 +19,17 @@ jobs:
           node-version: 24.24.0
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm --filter @olivercode/terminal... install --frozen-lockfile
-      - name: Test terminal startup, I/O, process trees and natural Node exit
-        run: node --test "packages/terminal/test/*.test.ts"
-      - name: Check the startup handshake against ConPTY 1.23
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm lint
+      # A lint failure must not hide what the tests would have found.
+      - run: pnpm test
         if: ${{ !cancelled() }}
-        working-directory: packages/terminal
-        shell: bash
-        run: |
-          node --input-type=module <<'SCRIPT'
-          import { spawn } from "node-pty";
-          import { mkdtemp, realpath, rm, readFile } from "node:fs/promises";
-          import { join } from "node:path";
-          import { tmpdir } from "node:os";
-          import { stripVTControlCharacters as plain } from "node:util";
-          import { setTimeout as delay } from "node:timers/promises";
-          import { loginShell } from "./src/index.ts";
-          import { conptyStartup } from "./src/conpty.ts";
-          import { endTree } from "./src/tree.ts";
-
-          const resources = () => process.getActiveResourcesInfo().sort();
-          async function probe(mode, dll, cursor, answer) {
-            const extra = [], init = [];
-            const command = "Microsoft.PowerShell.Utility\\Write-Output (21+21)";
-            const cwd = await realpath(await mkdtemp(join(tmpdir(), "oc-pty-")));
-            const env = {
-              HOME: cwd, USERPROFILE: cwd, APPDATA: cwd, LOCALAPPDATA: cwd,
-              PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: cwd, TMP: cwd, PS1: "$ ",
-            };
-            for (const name of extra) if (process.env[name]) env[name] = process.env[name];
-            const stats = {mode};
-            const start = performance.now();
-            const now = () => Math.round(performance.now() - start);
-            const stamp = key => { stats[key] ??= now(); };
-            const shell = spawn(loginShell().file, ["-NoLogo", "-NoProfile", ...init], {
-              name: "xterm-256color", cwd, cols: 100, rows: 30, env, useConpty: true, useConptyDll: dll, conptyInheritCursor: cursor,
-            });
-            const ended = Promise.withResolvers();
-            let raw = "";
-            const scrub = () => plain(raw).replaceAll(cwd, "<cwd>").replaceAll(process.env.SystemRoot, "<windows>");
-            const initial = Promise.withResolvers();
-            const gate = answer ? conptyStartup(data => {
-              stats.replies ??= [];
-              stats.replies.push([now(), data]);
-              shell.write(data);
-            }) : undefined;
-            shell.onData(part => {
-              gate?.receive(part);
-              initial.resolve();
-              stamp("firstData");
-              raw += part;
-              if (/PS [^\r\n]*>/.test(scrub())) stamp("prompt");
-              if (/(?:^|[^0-9])42(?![0-9])/.test(scrub())) stamp("result");
-              if (/\x1b\[(?:0?c|6n)/.test(raw)) stamp("query");
-            });
-            shell.onExit(e => {
-              stats.code = e.exitCode;
-              stamp("exited");
-              ended.resolve();
-            });
-            await (gate?.ready ?? initial.promise);
-            stamp("write");
-            shell.write(command + "\r");
-            shell.resize(80, 20);
-            try {
-              while (!stats.exited && !stats.result && now() < 11000) await delay(25);
-              await delay(120);
-              stats.ran = (await readFile(join(cwd, "ran")).catch(() => null)) !== null;
-              if (!stats.exited) {
-                shell.write("exit 7\r");
-                const t = now();
-                while (!stats.exited && now() - t < 2600) await delay(30);
-              }
-              if (!stats.exited) {
-                stamp("taskkill");
-                await endTree(shell.pid, () => !!stats.exited, ended.promise);
-              }
-              stats.initial = raw.slice(0, 65);
-            } finally {
-              // This auxiliary DLL is only for testing startup. It bypasses the OS
-              // ConPTY drain callback and is never enabled in the desktop service.
-              if (dll && stats.exited) {
-                shell._agent._inSocket.destroy();
-                shell._agent._conoutSocketWorker.dispose();
-              }
-              await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
-            }
-            console.log("MEASURE " + JSON.stringify(stats));
-          }
-          console.log("BEFORE " + JSON.stringify(resources()));
-          await probe("system", false, false, true);
-          await probe("DLL-no-response", true, false, false);
-          await probe("DLL-response", true, false, true);
-          await probe("DLL-response-cursor", true, true, true);
-          await delay(2500);
-          console.log("AFTER " + JSON.stringify(resources()));
-          SCRIPT
+      - run: pnpm dev:cli
+        if: ${{ !cancelled() }}
+      - name: Prepare Electron from the locked dependency
+        if: ${{ !cancelled() }}
+        run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
+      - name: Build the UI and desktop, then test the real Electron window
+        if: ${{ !cancelled() }}
+        run: pnpm test:desktop
