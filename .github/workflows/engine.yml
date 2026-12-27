@@ -18,7 +18,10 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm --filter @olivercode/terminal... install --frozen-lockfile
-      - name: Measure startup on system ConPTY and the bundled ConPTY 1.23
+      - name: Test terminal startup, I/O, process trees and natural Node exit
+        run: node --test "packages/terminal/test/*.test.ts"
+      - name: Check the startup handshake against ConPTY 1.23
+        if: ${{ !cancelled() }}
         working-directory: packages/terminal
         shell: bash
         run: |
@@ -30,6 +33,7 @@ jobs:
           import { stripVTControlCharacters as plain } from "node:util";
           import { setTimeout as delay } from "node:timers/promises";
           import { loginShell } from "./src/index.ts";
+          import { conptyStartup } from "./src/conpty.ts";
           import { endTree } from "./src/tree.ts";
 
           const resources = () => process.getActiveResourcesInfo().sort();
@@ -52,16 +56,15 @@ jobs:
             const ended = Promise.withResolvers();
             let raw = "";
             const scrub = () => plain(raw).replaceAll(cwd, "<cwd>").replaceAll(process.env.SystemRoot, "<windows>");
-            let first = true;
             const initial = Promise.withResolvers();
+            const gate = answer ? conptyStartup(data => {
+              stats.replies ??= [];
+              stats.replies.push([now(), data]);
+              shell.write(data);
+            }) : undefined;
             shell.onData(part => {
-              if (first) {
-                first = false;
-                stats.initial = part.slice(0, 48);
-                if (answer && part.startsWith("\x1b[6n")) shell.write("\x1b[1;1R");
-                if (answer && part.includes("\x1b[c")) shell.write("\x1b[?1;0c");
-                initial.resolve();
-              }
+              gate?.receive(part);
+              initial.resolve();
               stamp("firstData");
               raw += part;
               if (/PS [^\r\n]*>/.test(scrub())) stamp("prompt");
@@ -73,7 +76,8 @@ jobs:
               stamp("exited");
               ended.resolve();
             });
-            await initial.promise;
+            await (gate?.ready ?? initial.promise);
+            stamp("write");
             shell.write(command + "\r");
             shell.resize(80, 20);
             try {
@@ -89,7 +93,7 @@ jobs:
                 stamp("taskkill");
                 await endTree(shell.pid, () => !!stats.exited, ended.promise);
               }
-              stats.output = scrub().replace(/\s+/g, " ").slice(-360);
+              stats.initial = raw.slice(0, 65);
             } finally {
               // This auxiliary DLL is only for testing startup. It bypasses the OS
               // ConPTY drain callback and is never enabled in the desktop service.
@@ -102,7 +106,7 @@ jobs:
             console.log("MEASURE " + JSON.stringify(stats));
           }
           console.log("BEFORE " + JSON.stringify(resources()));
-          await probe("system", false, false, false);
+          await probe("system", false, false, true);
           await probe("DLL-no-response", true, false, false);
           await probe("DLL-response", true, false, true);
           await probe("DLL-response-cursor", true, true, true);
