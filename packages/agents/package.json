@@ -1,0 +1,11 @@
+{
+  "name": "@olivercode/agents",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.16.1",
+    "@olivercode/contracts": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

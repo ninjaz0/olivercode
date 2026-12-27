@@ -1,0 +1,452 @@
+import { randomUUID } from "node:crypto";
+import { Readable, Writable } from "node:stream";
+import { setImmediate as nextTick } from "node:timers/promises";
+import {
+  ClientApp,
+  type ClientConnection,
+  type CreateElicitationResponse,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
+  ndJsonStream,
+  type PromptRequest,
+  type PromptResponse,
+  RequestError,
+  type RequestPermissionResponse,
+  type ResumeSessionRequest,
+  type ResumeSessionResponse,
+  type SessionConfigOption,
+  type SessionUpdate,
+} from "@agentclientprotocol/sdk/unstable";
+import {
+  AgentStatus,
+  type Answer,
+  Approval,
+  Cursor,
+  LoginState,
+  Question,
+  Quota,
+} from "@olivercode/contracts";
+import { z } from "zod";
+import type { Launch } from "./config.ts";
+import {
+  type Agent,
+  AgentError,
+  type AgentEvent,
+  type AgentFactory,
+  initialStatus,
+} from "./port.ts";
+import { endTree, startChild } from "./process.ts";
+
+const unknown: Quota = { kind: "unknown" };
+function quotaOf(data: unknown): Quota {
+  const parsed = Quota.safeParse({
+    kind: "known",
+    pools: z.object({ pools: z.array(z.unknown()) }).safeParse(data).data?.pools,
+  });
+  return parsed.success ? parsed.data : unknown;
+}
+function supported(value: unknown) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function requireFeature(value: unknown): asserts value {
+  if (!value) throw new AgentError("unsupported");
+}
+function prompt(text: string) {
+  return [{ type: "text" as const, text }];
+}
+type Pending = { cancel: () => void } & (
+  | { kind: "approval"; select: (id: string) => void }
+  | { kind: "question"; answer: (answer: Answer | null) => void }
+);
+
+export function acpFactory(config: Launch): AgentFactory {
+  return (cwd, emit) => new AcpAgent(config, cwd, emit);
+}
+
+// One connection per active task. A fresh connection resumes from the stored
+// session id. No session replay is forwarded as new assistant output.
+class AcpAgent implements Agent {
+  private readonly child;
+  private readonly connection: ClientConnection;
+  private readonly config: Launch;
+  private readonly cwd: string;
+  private readonly emit: (event: AgentEvent) => void;
+  private readonly info: AgentStatus;
+  private readonly pending = new Map<string, Pending>();
+  private initialized?: Promise<void>;
+  private closing?: Promise<void>;
+  private sessionId?: string;
+  private running?: Promise<string>;
+  private stopping = false;
+  private load = false;
+  private modelKey?: string;
+  private cursors = new Map<string, Cursor>();
+
+  constructor(config: Launch, cwd: string, emit: (event: AgentEvent) => void) {
+    this.config = config;
+    this.cwd = cwd;
+    this.info = initialStatus(config.id);
+    this.emit = (event) => {
+      if (!this.stopping && !this.closing) emit(event);
+    };
+    this.child = startChild(config, cwd);
+    this.child.on("error", (err) => this.connection.close(err));
+    const stream = ndJsonStream(
+      Writable.toWeb(this.child.stdin) as WritableStream<Uint8Array>,
+      Readable.toWeb(this.child.stdout) as ReadableStream<Uint8Array>,
+    );
+    const app = new ClientApp({ name: "OliverCode" })
+      .onNotification("session/update", ({ params }) => {
+        if (params.sessionId === this.sessionId && this.running && !this.stopping)
+          this.update(params.update);
+      })
+      .onNotification("quota/status_update", ({ params }) => {
+        if (this.info.capabilities.quota) this.emit({ type: "quota", quota: quotaOf(params) });
+      })
+      .onNotification("auth/status_update", ({ params }) => {
+        if (this.info.capabilities.authStatus) this.loginState(params.state);
+      })
+      .onRequest("session/request_permission", ({ params, signal }) => {
+        if (!this.accepts(params.sessionId)) return { outcome: { outcome: "cancelled" as const } };
+        const requestId = randomUUID();
+        const approval = Approval.parse({
+          requestId,
+          status: "pending",
+          toolCallId: params.toolCall.toolCallId,
+          title: params.toolCall.title ?? "",
+          options: params.options,
+        });
+        return new Promise<RequestPermissionResponse>((resolve) => {
+          this.track(requestId, signal, {
+            kind: "approval",
+            cancel: () => resolve({ outcome: { outcome: "cancelled" } }),
+            select: (optionId) => {
+              if (!approval.options.some((o) => o.optionId === optionId))
+                throw new Error("unknown_option");
+              resolve({ outcome: { outcome: "selected", optionId } });
+            },
+          });
+          this.emit({ type: "approval", approval });
+        });
+      })
+      .onRequest("elicitation/create", ({ params, signal }) => {
+        if (params.mode !== "form" || !("sessionId" in params) || !this.accepts(params.sessionId))
+          return { action: "cancel" };
+        const requestId = randomUUID();
+        const question = Question.parse({
+          requestId,
+          status: "pending",
+          toolCallId: params.toolCallId ?? undefined,
+          message: params.message,
+          schema: params.requestedSchema,
+        });
+        return new Promise<CreateElicitationResponse>((resolve) => {
+          this.track(requestId, signal, {
+            kind: "question",
+            cancel: () => resolve({ action: "cancel" }),
+            answer: (content) =>
+              resolve(content === null ? { action: "decline" } : { action: "accept", content }),
+          });
+          this.emit({ type: "question", question });
+        });
+      });
+    this.connection = app.connect(stream);
+  }
+  private accepts(sessionId: unknown) {
+    return this.running && !this.stopping && sessionId === this.sessionId;
+  }
+  private track(id: string, signal: AbortSignal, pending: Pending) {
+    this.pending.set(id, pending);
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (this.pending.delete(id)) {
+          pending.cancel();
+          this.emit({ type: "cancel_request", requestId: id });
+        }
+      },
+      { once: true },
+    );
+  }
+  private cancelAll() {
+    for (const p of this.pending.values()) p.cancel();
+    this.pending.clear();
+  }
+  approve(requestId: string, optionId: string) {
+    const p = this.pending.get(requestId);
+    if (p?.kind !== "approval") throw new Error("stale_request");
+    p.select(optionId);
+    this.pending.delete(requestId);
+  }
+  answer(requestId: string, answer: Answer | null) {
+    const p = this.pending.get(requestId);
+    if (p?.kind !== "question") throw new Error("stale_request");
+    p.answer(answer);
+    this.pending.delete(requestId);
+  }
+  private update(u: SessionUpdate) {
+    switch (u.sessionUpdate) {
+      case "agent_message_chunk":
+      case "agent_thought_chunk":
+        if (u.content.type === "text")
+          this.emit({
+            type: "message",
+            role: u.sessionUpdate === "agent_thought_chunk" ? "thought" : "assistant",
+            text: u.content.text,
+            messageId: u.messageId ?? undefined,
+          });
+        break;
+      case "tool_call":
+      case "tool_call_update":
+        this.emit({
+          type: "tool",
+          toolCallId: u.toolCallId,
+          title: u.title ?? undefined,
+          status: u.status ?? undefined,
+          paths: u.locations?.map((l) => l.path),
+        });
+        for (const content of u.content ?? [])
+          if (content.type === "diff") this.emit({ type: "file", path: content.path });
+        break;
+      case "cursor_update": {
+        const previous = this.cursors.get(u.cursorId);
+        const cursor = Cursor.parse({
+          cursorId: u.cursorId,
+          anchor: u.anchor ?? previous?.anchor,
+          canFork:
+            this.info.capabilities.fork &&
+            (u.capabilities ? supported(u.capabilities.fork) : previous?.canFork === true),
+        });
+        if (!cursor.anchor) return;
+        this.cursors.set(cursor.cursorId, cursor);
+        this.emit({ type: "cursor", cursor });
+        break;
+      }
+      case "config_option_update":
+        this.models(u.configOptions);
+        break;
+    }
+  }
+  private get rpc() {
+    return this.connection.agent;
+  }
+  private loginState(value: unknown) {
+    this.info.login = LoginState.safeParse(value).data ?? "unknown";
+    this.emit({ type: "login", login: this.info.login });
+  }
+  private async call<T>(promise: Promise<T>, timeout = this.config.requestMs ?? 15000): Promise<T> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await (timeout === 0
+        ? promise
+        : Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new AgentError("timeout")), timeout);
+            }),
+          ]));
+    } catch (error) {
+      if (error instanceof AgentError) throw error;
+      if (error instanceof RequestError) {
+        if (error.code === -32000) {
+          this.loginState("unauthenticated");
+          throw new AgentError("login_required");
+        }
+        if (error.code === -32003 && this.info.capabilities.quota) {
+          const resetsAt = z
+            .object({ resetsAt: z.iso.datetime({ offset: true }) })
+            .safeParse(error.data).data?.resetsAt;
+          throw new AgentError("quota_exhausted", resetsAt);
+        }
+      }
+      if (!this.child.pid) throw new AgentError("not_installed");
+      throw new AgentError("agent_failed");
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  private models(options?: SessionConfigOption[] | null) {
+    const option = options?.find((o) => o.category === "model");
+    if (option?.type !== "select") return;
+    this.modelKey = option.id;
+    this.info.models = option.options
+      .flatMap((o) => ("options" in o ? o.options : [o]))
+      .map((o) => ({ id: o.value, name: o.name }));
+  }
+  private async initialize() {
+    const result = await this.call(
+      this.rpc.request("initialize", {
+        protocolVersion: 1,
+        clientInfo: { name: "OliverCode", version: "0.1.0" },
+        clientCapabilities: { session: { cursors: {} }, elicitation: { form: {} } },
+      }),
+    );
+    if (result.protocolVersion !== 1) throw new AgentError("version_mismatch");
+    const caps = result.agentCapabilities ?? {};
+    const session = caps.sessionCapabilities;
+    this.info.installed = true;
+    this.info.version = result.agentInfo?.version;
+    if (this.config.adapterVersion && this.info.version !== this.config.adapterVersion)
+      throw new AgentError("version_mismatch");
+    this.load = caps.loadSession === true;
+    this.info.capabilities = {
+      resume: this.load || supported(session?.resume),
+      fork: supported(session?.fork),
+      steer: z.object({ supported: z.literal(true) }).safeParse(result._meta?.steering).success,
+      quota: supported(caps.quota),
+      logout: supported(caps.auth?.logout),
+      authStatus: supported(caps.auth?.status),
+    };
+    this.info.loginMethods = (result.authMethods ?? [])
+      .filter((m) => !("type" in m && m.type === "terminal"))
+      .map(({ id, name }) => ({ id, name }));
+    if (this.info.capabilities.authStatus) await this.readAuth();
+    if (supported(session?.options)) {
+      const options = await this.call(this.rpc.request("session/options", { cwd: this.cwd })).catch(
+        () => undefined,
+      );
+      this.models(options?.configOptions);
+    }
+  }
+  private async readAuth() {
+    const state = await this.call(this.rpc.request("auth/status", {})).catch(() => undefined);
+    this.loginState(state?.state);
+  }
+  async status() {
+    this.initialized ??= this.initialize();
+    await this.initialized;
+    return AgentStatus.parse(this.info);
+  }
+  async login(methodId: string) {
+    requireFeature(this.info.loginMethods.some((m) => m.id === methodId));
+    await this.call(this.rpc.request("authenticate", { methodId }), 120000);
+    if (this.info.capabilities.authStatus) await this.readAuth();
+    else this.loginState("unknown");
+  }
+  async logout() {
+    requireFeature(this.info.capabilities.logout);
+    await this.call(this.rpc.request("logout", {}));
+    this.loginState("unauthenticated");
+  }
+  async quota() {
+    if (!this.info.capabilities.quota) return unknown;
+    return this.call(this.rpc.request("quota/status", {})).then(quotaOf, () => unknown);
+  }
+  private attach(sessionId: string, options?: SessionConfigOption[] | null) {
+    this.sessionId = z.string().min(1).parse(sessionId);
+    this.cursors.clear();
+    this.models(options);
+    return this.sessionId;
+  }
+  async newSession() {
+    const result = await this.call(
+      this.rpc.request("session/new", { cwd: this.cwd, mcpServers: [] }),
+    );
+    return this.attach(result.sessionId, result.configOptions);
+  }
+  async resume(sessionId: string) {
+    requireFeature(this.info.capabilities.resume);
+    const params = { sessionId, cwd: this.cwd, mcpServers: [] };
+    const result = this.load
+      ? await this.call(
+          this.rpc.request<LoadSessionResponse, LoadSessionRequest>("session/load", params),
+        )
+      : await this.call(
+          this.rpc.request<ResumeSessionResponse, ResumeSessionRequest>("session/resume", params),
+        );
+    return this.attach(sessionId, result.configOptions);
+  }
+  async fork(sessionId: string, cursor: Cursor) {
+    requireFeature(this.info.capabilities.fork && cursor.canFork && cursor.anchor);
+    const result = await this.call(
+      this.rpc.request("session/fork", {
+        sessionId,
+        cursorId: cursor.cursorId,
+        cwd: this.cwd,
+        mcpServers: [],
+      }),
+    );
+    return this.attach(result.sessionId, result.configOptions);
+  }
+  async setModel(modelId: string) {
+    requireFeature(
+      this.sessionId && this.modelKey && this.info.models.some((m) => m.id === modelId),
+    );
+    await this.call(
+      this.rpc.request("session/set_config_option", {
+        sessionId: this.sessionId,
+        configId: this.modelKey,
+        value: modelId,
+      }),
+    );
+  }
+  async steer(text: string) {
+    requireFeature(this.info.capabilities.steer && this.running && !this.stopping);
+    const result = await this.call(
+      this.rpc.request("_session/steering", {
+        sessionId: this.sessionId,
+        prompt: prompt(text),
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      }),
+    );
+    requireFeature(z.object({ outcome: z.literal("injected") }).safeParse(result).success);
+  }
+  async prompt(text: string) {
+    if (!this.sessionId || this.running || this.stopping) throw new Error("not_ready");
+    const run = this.call(
+      this.rpc.request<PromptResponse, PromptRequest>("session/prompt", {
+        sessionId: this.sessionId,
+        prompt: prompt(text),
+      }),
+      0,
+    ).then((r) =>
+      z
+        .enum(["end_turn", "cancelled", "refusal", "max_tokens", "max_turn_requests"])
+        .parse(r.stopReason),
+    );
+    this.running = run;
+    let reason = "agent_failed";
+    try {
+      reason = await run;
+      return reason;
+    } catch (e) {
+      if (e instanceof AgentError) reason = e.message;
+      throw e;
+    } finally {
+      this.running = undefined;
+      this.cancelAll();
+      this.emit({ type: "end", reason });
+    }
+  }
+  async stop() {
+    this.stopping = true;
+    this.cancelAll();
+    // Resolve handlers before cancelling so the peer receives cancelled even
+    // when it abandons its outstanding requests on session/cancel.
+    await nextTick();
+    if (this.sessionId && this.running) {
+      const run = this.running;
+      const cancelled = this.rpc.notify("session/cancel", { sessionId: this.sessionId });
+      await this.call(Promise.allSettled([cancelled, run]), this.config.stopMs ?? 1500).catch(
+        () => {},
+      );
+    }
+    await this.close();
+  }
+  close() {
+    this.closing ??= this.dispose();
+    return this.closing;
+  }
+  private async dispose() {
+    this.cancelAll();
+    await nextTick();
+    try {
+      await endTree(this.child);
+    } finally {
+      this.connection.close();
+      this.child.stdin.destroy();
+      this.child.stdout.destroy();
+      this.child.stderr.destroy();
+    }
+  }
+}
