@@ -2,21 +2,29 @@ import type {
   AgentStatus,
   Answer,
   Approval,
+  Attachment,
+  ConfigOption,
   Cursor,
   LoginState,
   Question,
   Quota,
+  Settings,
+  Step,
+  ToolDetails,
+  Usage,
 } from "@olivercode/contracts";
 
 export type AgentEvent =
   | { type: "message"; role: "assistant" | "thought"; text: string; messageId?: string }
-  | {
+  | (ToolDetails & {
       type: "tool";
       toolCallId: string;
       title?: string;
       status?: "pending" | "in_progress" | "completed" | "failed";
-      paths?: string[];
-    }
+    })
+  | { type: "config"; configOptions: ConfigOption[] }
+  | { type: "plan"; steps: Step[]; planId?: string; markdown?: string; removed?: boolean }
+  | { type: "usage"; usage: Usage }
   | { type: "file"; path: string }
   | { type: "approval"; approval: Approval }
   | { type: "question"; question: Question }
@@ -34,8 +42,9 @@ export interface Agent {
   resume(sessionId: string): Promise<string>;
   fork(sessionId: string, cursor: Cursor): Promise<string>;
   setModel(modelId: string): Promise<void>;
-  prompt(text: string): Promise<string>;
-  steer(text: string): Promise<void>;
+  setConfig(settings: Settings): Promise<void>;
+  prompt(text: string, attachments?: Attachment[]): Promise<string>;
+  steer(text: string, attachments?: Attachment[]): Promise<void>;
   approve(requestId: string, optionId: string): void;
   answer(requestId: string, answer: Answer | null): void;
   quota(): Promise<Quota>;
@@ -49,6 +58,9 @@ export class AgentError extends Error {
     reason:
       | "login_required"
       | "quota_exhausted"
+      | "unsupported_image"
+      | "unsupported_file"
+      | "unsupported_config"
       | "unsupported"
       | "agent_failed"
       | "not_installed"
@@ -67,7 +79,11 @@ export function initialStatus(agentId: string): AgentStatus {
     login: "unknown",
     loginMethods: [],
     models: [],
+    configOptions: [],
     capabilities: {
+      image: false,
+      file: false,
+      embeddedContext: false,
       resume: false,
       fork: false,
       steer: false,
@@ -76,4 +92,23 @@ export function initialStatus(agentId: string): AgentStatus {
       logout: false,
     },
   };
+}
+
+// Use only values advertised by this agent, including options nested in groups.
+export function checkSettings(options: ConfigOption[], settings: Settings) {
+  for (const [id, value] of Object.entries(settings)) {
+    const option = options.find((o) => o.id === id);
+    const valid =
+      option?.type === "boolean"
+        ? typeof value === "boolean"
+        : option?.options.some((o) =>
+            typeof o.group === "string" && Array.isArray(o.options)
+              ? o.options.some(
+                  (c) =>
+                    typeof c === "object" && c !== null && !Array.isArray(c) && c.value === value,
+                )
+              : o.value === value,
+          );
+    if (!valid) throw new AgentError("unsupported_config");
+  }
 }

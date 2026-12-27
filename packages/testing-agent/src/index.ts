@@ -6,10 +6,12 @@ import { acpFactory } from "@olivercode/agents";
 export type Step =
   | { op: "text" | "thought"; text: string }
   | { op: "write"; name: string; text: string }
-  | { op: "tool"; status?: "in_progress" | "completed" }
+  | { op: "tool"; status?: "in_progress" | "completed"; input?: unknown; details?: boolean }
+  | { op: "permission"; title?: string; input?: unknown }
+  | { op: "plan"; done?: boolean }
+  | { op: "usage" | "config" }
   | {
       op:
-        | "permission"
         | "question"
         | "quota"
         | "cursor"

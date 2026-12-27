@@ -106,3 +106,92 @@ test("stop replies cancelled on the wire", async (t) => {
   assert.equal(await run, "cancelled");
   assert.ok(trace(data).some((line) => line.includes('"outcome":"cancelled"')));
 });
+
+test("permission details merge by tool id, limit raw text, and never infer an opaque command", async (t) => {
+  const { agent, events } = fixture(t, {
+    turns: [
+      [
+        { op: "tool", input: { command: "example --check" }, details: true },
+        { op: "permission", title: "" },
+      ],
+      [
+        { op: "tool", input: { command: "old" } },
+        { op: "permission", input: { args: "x".repeat(20000) } },
+      ],
+      [{ op: "permission", title: "" }],
+    ],
+  });
+  await agent.status();
+  await agent.newSession();
+  for (let i = 0; i < 3; i++) {
+    events.length = 0;
+    const run = agent.prompt("test");
+    const approval = () => events.find((e) => e.type === "approval")?.approval;
+    await t.waitFor(() => assert.ok(approval()));
+    const item = approval();
+    assert.ok(item);
+    if (i === 0) {
+      assert.equal(item.title, "写文件");
+      assert.equal(item.toolKind, "execute");
+      assert.equal(item.command, "example --check");
+      assert.equal(item.rawInput, '{"command":"example --check"}');
+      assert.deepEqual(item.paths, ["目录/文件"]);
+      assert.deepEqual(item.diffs, [{ path: "目录/文件", oldText: "原文", newText: "新文" }]);
+      assert.ok(events.some((e) => e.type === "tool" && e.command === item.command));
+    } else if (i === 1) {
+      assert.equal(item.command, undefined);
+      assert.equal(item.rawInput?.length, 16384);
+      assert.equal(item.rawInputTruncated, true);
+    }
+    assert.equal(item.detailsMissing, i === 2);
+    agent.approve(item.requestId, "allow:1");
+    await run;
+  }
+});
+test("declared config groups, boolean, plan and context usage travel through the SDK", async (t) => {
+  const { agent, events, data } = fixture(t, {
+    turns: [[{ op: "plan" }, { op: "plan", done: true }, { op: "usage" }, { op: "config" }]],
+  });
+  const status = await agent.status();
+  assert.equal(status.configOptions.find((o) => o.category === "mode")?.id, "permissions");
+  assert.deepEqual(status.configOptions.find((o) => o.id === "flag")?._meta, { example: "test" });
+  await agent.newSession();
+  await assert.rejects(agent.setConfig({ permissions: "bypass" }), /unsupported_config/);
+  await agent.setConfig({ effort: "high", flag: true });
+  assert.equal(
+    (await agent.status()).configOptions.find((o) => o.id === "flag")?.currentValue,
+    true,
+  );
+  assert.ok(trace(data).includes("config effort high"));
+  await agent.prompt("test");
+  assert.equal(
+    (await agent.status()).configOptions.some((o) => o.id === "flag"),
+    false,
+  );
+  assert.ok(
+    events.some((e) => e.type === "plan" && e.planId === "p" && e.steps[0]?.status === "completed"),
+  );
+  assert.ok(
+    events.some(
+      (e) => e.type === "usage" && e.usage.cost?.amount === 0.002 && e.usage.used === 150,
+    ),
+  );
+});
+test("file links require no embedded context, unsupported image is rejected before prompting", async (t) => {
+  const { agent, data } = fixture(t, { turns: [[]], basic: true });
+  const status = await agent.status();
+  assert.equal(status.capabilities.file, true);
+  assert.equal(status.capabilities.embeddedContext, false);
+  await agent.newSession();
+  await assert.rejects(
+    agent.prompt("x", [{ type: "image", mimeType: "image/png", data: "AQ==" }]),
+    /unsupported_image/,
+  );
+  assert.ok(!trace(data).includes("prompt"));
+  await agent.prompt("x", [{ type: "file", path: "空 格.txt" }]);
+  assert.ok(
+    trace(data).some(
+      (l) => l.includes('"type":"resource_link"') && l.includes(encodeURIComponent("空 格.txt")),
+    ),
+  );
+});

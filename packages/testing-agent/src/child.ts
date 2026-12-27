@@ -37,6 +37,41 @@ const configOptions: SessionConfigOption[] = [
     currentValue: "default",
     options: [{ value: "default", name: "测试" }],
   },
+  {
+    id: "effort",
+    type: "select",
+    category: "thought_level",
+    name: "思考强度",
+    currentValue: "low",
+    options: [
+      {
+        group: "levels",
+        name: "选项",
+        options: [
+          { value: "low", name: "低" },
+          { value: "high", name: "高" },
+        ],
+      },
+    ],
+  },
+  {
+    id: "permissions",
+    type: "select",
+    category: "mode",
+    name: "权限",
+    currentValue: "ask",
+    options: [
+      { value: "ask", name: "先询问" },
+      { value: "read", name: "只读" },
+    ],
+  },
+  {
+    id: "flag",
+    type: "boolean",
+    name: "测试选项",
+    currentValue: false,
+    _meta: { example: "test" },
+  },
 ];
 let stopped = false;
 let login = "authenticated";
@@ -53,6 +88,7 @@ const app = new AgentApp()
         ? {}
         : {
             loadSession: true,
+            promptCapabilities: { image: true },
             quota: {},
             sessionCapabilities: { fork: {}, options: {} },
             auth: { logout: {}, status: {} },
@@ -81,7 +117,14 @@ const app = new AgentApp()
     log(`new ${sessionId}`);
     return { sessionId, configOptions };
   })
-  .onRequest("session/set_config_option", () => ({ configOptions }))
+  .onRequest("session/set_config_option", ({ params }) => {
+    const item = configOptions.find((o) => o.id === params.configId);
+    if (!item || typeof item.currentValue !== typeof params.value)
+      throw new RequestError(-32602, "unknown setting");
+    item.currentValue = params.value;
+    log(`config ${params.configId} ${params.value}`);
+    return { configOptions };
+  })
   .onRequest("session/load", async ({ params, client }) => {
     const { sessionId } = params;
     if (!readFileSync(logPath, "utf8").split("\n").includes(`new ${sessionId}`))
@@ -104,11 +147,12 @@ const app = new AgentApp()
     "_session/steering",
     z.object({
       sessionId: z.string(),
-      prompt: z.array(z.object({ type: z.literal("text"), text: z.string() })),
+      prompt: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
       _meta: z.object({ steering: z.object({ idleBehavior: z.literal("promptRequired") }) }),
     }),
     ({ params }) => {
       log(`steer ${params.prompt[0]?.text}`);
+      if (params.prompt.length > 1) log(`steer-files ${JSON.stringify(params.prompt)}`);
       return { outcome: "injected" };
     },
   )
@@ -125,6 +169,7 @@ const app = new AgentApp()
       .split("\n")
       .filter((line) => line === "prompt").length;
     log("prompt");
+    if (params.prompt.length > 1) log(`files ${JSON.stringify(params.prompt)}`);
     stopped = false;
     for (const step of script.turns[index] ?? []) {
       if (stopped) break;
@@ -143,11 +188,50 @@ const app = new AgentApp()
             await update({ sessionUpdate: "agent_message_chunk", content: first });
           break;
         }
+        case "config":
+          await update({
+            sessionUpdate: "config_option_update",
+            configOptions: configOptions.filter((o) => o.id !== "flag"),
+          });
+          break;
+        case "plan": {
+          const entries = [
+            {
+              content: "核对文件",
+              priority: "high" as const,
+              status: step.done ? ("completed" as const) : ("in_progress" as const),
+            },
+          ];
+          await update({ sessionUpdate: "plan", entries });
+          await update({
+            sessionUpdate: "plan_update",
+            plan: { type: "items", planId: "p", entries },
+          });
+          break;
+        }
+        case "usage":
+          await update({
+            sessionUpdate: "usage_update",
+            used: 150,
+            size: 1024,
+            cost: { amount: 0.002, currency: "USD" },
+          });
+          break;
         case "tool":
           await update({
             sessionUpdate: "tool_call",
             toolCallId: "tool",
             title: "写文件",
+            rawInput: step.input,
+            ...(step.details
+              ? {
+                  kind: "execute" as const,
+                  locations: [{ path: "目录/文件" }],
+                  content: [
+                    { type: "diff" as const, path: "目录/文件", oldText: "原文", newText: "新文" },
+                  ],
+                }
+              : {}),
             status: step.status ?? "in_progress",
           });
           break;
@@ -170,7 +254,11 @@ const app = new AgentApp()
         case "permission": {
           const response = await client.request("session/request_permission", {
             sessionId,
-            toolCall: { title: "允许写文件？", toolCallId: "tool" },
+            toolCall: {
+              title: step.title ?? "允许写文件？",
+              toolCallId: "tool",
+              rawInput: step.input,
+            },
             options: [
               { optionId: "allow:1", name: "仅这一次", kind: "allow_once" },
               { optionId: "deny", name: "不要", kind: "reject_once" },

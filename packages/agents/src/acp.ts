@@ -21,18 +21,24 @@ import {
   AgentStatus,
   type Answer,
   Approval,
+  type Attachment,
+  ConfigOption,
   Cursor,
   LoginState,
   Question,
   Quota,
+  type Settings,
+  Usage,
 } from "@olivercode/contracts";
 import { z } from "zod";
 import type { Launch } from "./config.ts";
+import { blocks, mergeTool } from "./details.ts";
 import {
   type Agent,
   AgentError,
   type AgentEvent,
   type AgentFactory,
+  checkSettings,
   initialStatus,
 } from "./port.ts";
 import { endTree, startChild } from "./process.ts";
@@ -50,9 +56,6 @@ function supported(value: unknown) {
 }
 function requireFeature(value: unknown): asserts value {
   if (!value) throw new AgentError("unsupported");
-}
-function prompt(text: string) {
-  return [{ type: "text" as const, text }];
 }
 type Pending = { cancel: () => void } & (
   | { kind: "approval"; select: (id: string) => void }
@@ -80,6 +83,7 @@ class AcpAgent implements Agent {
   private stopping = false;
   private load = false;
   private modelKey?: string;
+  private tools = new Map<string, ReturnType<typeof mergeTool>>();
   private cursors = new Map<string, Cursor>();
 
   constructor(config: Launch, cwd: string, emit: (event: AgentEvent) => void) {
@@ -126,11 +130,15 @@ class AcpAgent implements Agent {
       .onRequest("session/request_permission", ({ params, signal }) => {
         if (!this.accepts(params.sessionId)) return { outcome: { outcome: "cancelled" as const } };
         const requestId = randomUUID();
+        const tool = mergeTool(params.toolCall, this.tools.get(params.toolCall.toolCallId));
+        this.tools.set(tool.toolCallId, tool);
+        this.emit(tool);
         const approval = Approval.parse({
+          ...tool,
           requestId,
           status: "pending",
           toolCallId: params.toolCall.toolCallId,
-          title: params.toolCall.title ?? "",
+          title: tool.title ?? "",
           options: params.options,
         });
         return new Promise<RequestPermissionResponse>((resolve) => {
@@ -214,16 +222,30 @@ class AcpAgent implements Agent {
           });
         break;
       case "tool_call":
-      case "tool_call_update":
-        this.emit({
-          type: "tool",
-          toolCallId: u.toolCallId,
-          title: u.title ?? undefined,
-          status: u.status ?? undefined,
-          paths: u.locations?.map((l) => l.path),
-        });
+      case "tool_call_update": {
+        const tool = mergeTool(u, this.tools.get(u.toolCallId));
+        this.tools.set(u.toolCallId, tool);
+        this.emit(tool);
         for (const content of u.content ?? [])
           if (content.type === "diff") this.emit({ type: "file", path: content.path });
+        break;
+      }
+      case "plan":
+        this.emit({ type: "plan", steps: u.entries });
+        break;
+      case "plan_update":
+        this.emit({
+          type: "plan",
+          planId: u.plan.planId,
+          steps: u.plan.type === "items" ? u.plan.entries : [],
+          markdown: u.plan.type === "markdown" ? u.plan.content : undefined,
+        });
+        break;
+      case "plan_removed":
+        this.emit({ type: "plan", planId: u.planId, steps: [], removed: true });
+        break;
+      case "usage_update":
+        this.emit({ type: "usage", usage: Usage.parse(u) });
         break;
       case "cursor_update": {
         const previous = this.cursors.get(u.cursorId);
@@ -283,7 +305,12 @@ class AcpAgent implements Agent {
     }
   }
   private models(options?: SessionConfigOption[] | null) {
-    const option = options?.find((o) => o.category === "model");
+    if (!options) return;
+    this.info.configOptions = ConfigOption.array().parse(options);
+    this.info.models = [];
+    this.modelKey = undefined;
+    this.emit({ type: "config", configOptions: this.info.configOptions });
+    const option = options.find((o) => o.category === "model");
     if (option?.type !== "select") return;
     this.modelKey = option.id;
     this.info.models = option.options
@@ -295,7 +322,11 @@ class AcpAgent implements Agent {
       this.rpc.request("initialize", {
         protocolVersion: 1,
         clientInfo: { name: "OliverCode", version: "0.1.0" },
-        clientCapabilities: { session: { cursors: {} }, elicitation: { form: {} } },
+        clientCapabilities: {
+          session: { cursors: {}, configOptions: { boolean: {} }, tokenUsage: {} },
+          plan: {},
+          elicitation: { form: {} },
+        },
       }),
     );
     if (result.protocolVersion !== 1) throw new AgentError("version_mismatch");
@@ -307,6 +338,10 @@ class AcpAgent implements Agent {
       throw new AgentError("version_mismatch");
     this.load = caps.loadSession === true;
     this.info.capabilities = {
+      image: caps.promptCapabilities?.image === true,
+      // ACP v1 requires resource links even without embedded context.
+      file: true,
+      embeddedContext: caps.promptCapabilities?.embeddedContext === true,
       resume: this.load || supported(session?.resume),
       fork: supported(session?.fork),
       steer: z.object({ supported: z.literal(true) }).safeParse(result._meta?.steering).success,
@@ -389,31 +424,43 @@ class AcpAgent implements Agent {
     requireFeature(
       this.sessionId && this.modelKey && this.info.models.some((m) => m.id === modelId),
     );
-    await this.call(
-      this.rpc.request("session/set_config_option", {
-        sessionId: this.sessionId,
-        configId: this.modelKey,
-        value: modelId,
-      }),
-    );
+    await this.setConfig({ [this.modelKey]: modelId });
   }
-  async steer(text: string) {
+  async setConfig(settings: Settings) {
+    requireFeature(this.sessionId);
+    checkSettings(this.info.configOptions, settings);
+    for (const [configId, value] of Object.entries(settings)) {
+      // Each change may alter the remaining options.
+      checkSettings(this.info.configOptions, { [configId]: value });
+      if (this.info.configOptions.find((o) => o.id === configId)?.currentValue === value) continue;
+      const result = await this.call(
+        this.rpc.request("session/set_config_option", {
+          sessionId: this.sessionId,
+          configId,
+          ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
+        }),
+      );
+      this.models(result.configOptions);
+    }
+  }
+  async steer(text: string, attachments?: Attachment[]) {
     requireFeature(this.info.capabilities.steer && this.running && !this.stopping);
     const result = await this.call(
       this.rpc.request("_session/steering", {
         sessionId: this.sessionId,
-        prompt: prompt(text),
+        prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
         _meta: { steering: { idleBehavior: "promptRequired" } },
       }),
     );
     requireFeature(z.object({ outcome: z.literal("injected") }).safeParse(result).success);
   }
-  async prompt(text: string) {
+  async prompt(text: string, attachments?: Attachment[]) {
     if (!this.sessionId || this.running || this.stopping) throw new Error("not_ready");
+    this.tools.clear();
     const run = this.call(
       this.rpc.request<PromptResponse, PromptRequest>("session/prompt", {
         sessionId: this.sessionId,
-        prompt: prompt(text),
+        prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
       }),
       0,
     ).then((r) =>
