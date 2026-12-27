@@ -4,6 +4,7 @@ import {
   type Command,
   Entry,
   type Receipt,
+  type SnapshotProgress,
   Task,
   type TaskState,
   Turn,
@@ -60,7 +61,7 @@ function cancelEntry(entry: Entry, id?: string): Entry | undefined {
     entry.kind === "tool" &&
     (entry.status === "pending" || entry.status === "in_progress")
   )
-    return { ...entry, status: "cancelled" };
+    return { ...entry, status: "cancelled", endedAt: Date.now() };
   if (
     entry.kind === "approval" &&
     entry.approval.status === "pending" &&
@@ -132,7 +133,7 @@ export class Ledger {
             : undefined,
       ...details,
     };
-    this.db.put("commands", command.commandId, { command, receipt });
+    this.db.put("commands", command.commandId, { command, receipt }, receipt.taskId);
     this.db.publish({ type: "receipt", receipt });
     return receipt;
   }
@@ -146,6 +147,7 @@ export class Ledger {
     const first = outstanding(this.db.all("entries", task.taskId))[0];
     const state =
       first?.kind === "approval" ? "awaiting_approval" : first ? "awaiting_answer" : "running";
+    if (first) task.unread = true;
     if (task.state !== state) this.move(task, this.turn(task.taskId, task.turnId), state);
   }
   finish(task: Task, to: TaskState, reason: string, resetsAt?: string) {
@@ -154,6 +156,7 @@ export class Ledger {
       const cancelled = cancelEntry(e);
       if (cancelled) this.saveEntry(cancelled);
     }
+    task.unread = true;
     task.reason = reason;
     task.resetsAt = resetsAt;
     Object.assign(row.turn, { endedAt: Date.now(), reason, resetsAt });
@@ -173,6 +176,12 @@ export class Ledger {
       for (const intent of this.db.all("commands"))
         if (intent.receipt.status === "accepted") this.receipt(intent.command, "interrupted");
     });
+  }
+  progress(taskId: string, turnId: string) {
+    return (progress: SnapshotProgress) =>
+      this.db.transaction(() =>
+        this.db.publish({ type: "snapshot_progress", taskId, turnId, progress }),
+      );
   }
   agentEvent(taskId: string, turnId: string, event: AgentEvent) {
     const task = this.task(taskId);
@@ -211,14 +220,50 @@ export class Ledger {
               (e) => e.turnId === turnId && e.kind === "tool" && e.toolCallId === event.toolCallId,
             );
           const tool = previous?.kind === "tool" ? previous : undefined;
+          if (tool?.endedAt) break;
+          const status = event.status ?? tool?.status ?? "pending";
           this.saveEntry({
             ...(tool ?? base),
+            ...event,
+            startedAt: tool?.startedAt ?? base.at,
+            endedAt: status === "completed" || status === "failed" ? base.at : undefined,
             kind: "tool",
             title: event.title ?? tool?.title ?? "",
             toolCallId: event.toolCallId,
-            status: event.status ?? tool?.status ?? "pending",
-            paths: event.paths ?? tool?.paths ?? [],
+            status,
           });
+          break;
+        }
+        case "config": {
+          task.configOptions = event.configOptions;
+          this.saveTask(task);
+          const agent = this.db.get("agents", task.agentId);
+          if (agent) {
+            agent.status.configOptions = event.configOptions;
+            this.saveAgent(agent);
+          }
+          break;
+        }
+        case "plan":
+        case "usage": {
+          const row = this.turn(taskId, turnId);
+          const old = this.db
+            .all("entries", taskId)
+            .find(
+              (e) =>
+                e.turnId === turnId &&
+                (event.type === "usage"
+                  ? e.kind === "usage"
+                  : e.kind === "plan" && event.planId === e.planId),
+            );
+          if (event.type === "plan") {
+            row.turn.steps = event.steps;
+            this.saveEntry({ ...(old ?? base), kind: "plan", ...event });
+          } else {
+            row.turn.usage = event.usage;
+            this.saveEntry({ ...(old ?? base), kind: "usage", usage: event.usage });
+          }
+          this.saveTurn(row);
           break;
         }
         case "approval":

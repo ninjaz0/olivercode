@@ -1,14 +1,26 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { AgentFactory } from "@olivercode/agents";
 import type { Command, EngineEvent, Request, TaskState } from "@olivercode/contracts";
 import { type SnapshotOptions, Snapshots } from "@olivercode/snapshots";
 import { type Script, testingAgent, trace } from "@olivercode/testing-agent";
-import { openEngine } from "../src/index.ts";
+import { type EngineOptions, openEngine } from "../src/index.ts";
+import { processState } from "./process-state.ts";
 
 const gitPath =
   execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" })
@@ -26,7 +38,13 @@ function temporary(t: TestContext, close?: () => Promise<void>) {
   });
   return root;
 }
-async function fixture(t: TestContext, script: Script, concurrency = 3, existing?: string) {
+async function fixture(
+  t: TestContext,
+  script: Script,
+  concurrency = 3,
+  existing?: string,
+  extra: Partial<EngineOptions> = {},
+) {
   const root = existing ?? temporary(t, async () => engine?.close());
   const projectDir = join(root, "project");
   const dataDir = join(root, "data");
@@ -36,6 +54,7 @@ async function fixture(t: TestContext, script: Script, concurrency = 3, existing
     gitPath,
     concurrency,
     agents: new Map([["test", testingAgent(agentDir, script)]]),
+    ...extra,
   };
   let engine = await openEngine(options);
   if (existing) t.after(async () => engine.close());
@@ -255,9 +274,8 @@ test("cancel pending permission, ignore late output and kill an uncooperative ch
   assert.ok(pid > 1);
   await send({ type: "stop", commandId: "stop-hang", taskId: "hang" });
   await wait("stopped", "hang");
-  await t.waitFor(() => assert.throws(() => process.kill(pid, 0), { code: "ESRCH" }), {
-    timeout: 5000,
-  });
+  await t.waitFor(() => assert.notEqual(processState(pid), "running"), { timeout: 5000 });
+  t.diagnostic(`descendant after stop: ${processState(pid)}`);
 });
 test("same, aliased and nested folders queue, unrelated roots can run to the cap", async (t) => {
   const { send, trust, create, root, projectDir, conversation, wait } = await fixture(
@@ -305,6 +323,7 @@ test("abrupt engine crash leaves no automatic work on reopen and closes pending 
     { encoding: "utf8", timeout: 15000 },
   );
   assert.equal(result.status, 73, result.stderr);
+  writeFileSync(join(root, "project", "manual"), "user");
   const { send, wait, agentDir, engine } = await fixture(
     t,
     { turns: [[], [{ op: "text", text: "resumed" }]] },
@@ -313,6 +332,18 @@ test("abrupt engine crash leaves no automatic work on reopen and closes pending 
   );
   close = () => engine.close();
   const original = await wait("interrupted");
+  const id = { taskId: "t", turnId: original.task.turnId };
+  assert.equal(original.turns[0]?.mayIncludeUserChanges, true);
+  assert.ok(original.turns[0]?.after);
+  const preview = await send({ type: "undo_preview", ...id });
+  assert.ok(preview.type === "undo_preview" && preview.requiresConfirmation);
+  assert.deepEqual(
+    preview.files.map((f) => f.path),
+    ["agent", "manual"],
+  );
+  const denied = await send({ type: "undo", commandId: "unsafe", ...id });
+  assert.ok(denied.type === "receipt" && denied.error === "mixed_changes_confirmation_required");
+  assert.ok(existsSync(join(root, "project", "agent")));
   assert.ok(
     original.entries.some((e) => e.kind === "approval" && e.approval.status === "cancelled"),
   );
@@ -321,6 +352,15 @@ test("abrupt engine crash leaves no automatic work on reopen and closes pending 
   await send({ type: "continue", commandId: "resume", taskId: "t" });
   const next = await wait("completed");
   assert.equal(next.task.sessionId, original.task.sessionId);
+  await send({
+    type: "undo",
+    ...id,
+    commandId: "safe",
+    confirmMixedChanges: true,
+    paths: ["agent"],
+  });
+  assert.ok(!existsSync(join(root, "project", "agent")));
+  assert.equal(readFileSync(join(root, "project", "manual"), "utf8"), "user");
   assert.equal(trace(agentDir).filter((l) => l === "prompt").length, 2);
 });
 
@@ -492,3 +532,395 @@ test("rejected permission cannot write and undo without a cursor rebuilds only r
   assert.doesNotMatch(echo.text, /discard me|undo this/);
   assert.equal(trace(agentDir).filter((line) => line.startsWith("new ")).length, 2);
 });
+
+test("a sleeping Linux descendant must fail the exit check, a zombie has already exited", () => {
+  assert.equal(
+    processState(process.pid, "linux", (id) => `${id} (name ) Z ) S 1 2`),
+    "running",
+  );
+  assert.equal(
+    processState(process.pid, "linux", (id) => `${id} (name ) S ) Z 1 2`),
+    "zombie",
+  );
+  assert.equal(processState(process.pid, "darwin"), "running");
+});
+
+test("projectless account commands have clean private directories and a separate bounded queue", async (t) => {
+  const root = temporary(t);
+  const dataDir = join(root, "data"),
+    projectDir = join(root, "project");
+  const factory = testingAgent(join(root, "probe-agent"), { turns: [[{ op: "permission" }]] });
+  let live = 0,
+    peak = 0;
+  const probes: string[] = [];
+  const wrapper: AgentFactory = (cwd, emit) => {
+    const privateDir = cwd !== realpathSync(projectDir);
+    if (privateDir) {
+      assert.deepEqual(readdirSync(cwd), []);
+      assert.ok(cwd.startsWith(realpathSync(dataDir)));
+      probes.push(cwd);
+      peak = Math.max(peak, ++live);
+    }
+    const agent = factory(cwd, emit);
+    if (privateDir) {
+      const close = agent.close.bind(agent);
+      agent.close = async () => {
+        await close();
+        live--;
+      };
+    }
+    return agent;
+  };
+  const { send, trust, create, wait, engine } = await fixture(t, { turns: [] }, 1, root, {
+    probeConcurrency: 2,
+    agents: new Map([["test", wrapper]]),
+  });
+  try {
+    const results = await Promise.all([
+      send({ type: "inspect", commandId: "i", agentId: "test" }),
+      send({ type: "login", commandId: "l", agentId: "test", methodId: "browser" }),
+      send({ type: "logout", commandId: "o", agentId: "test" }),
+      send({ type: "refresh_quota", commandId: "q", agentId: "test" }),
+    ]);
+    assert.ok(results.every((r) => r.type === "receipt" && r.status === "done"));
+    assert.equal(peak, 2);
+    assert.equal(live, 0);
+    assert.equal(new Set(probes).size, 4);
+    assert.ok(!probes.some((p) => existsSync(p)));
+    await trust();
+    await create();
+    await wait("awaiting_approval");
+    for (const project of [undefined, projectDir]) {
+      const result = await send({
+        type: "inspect",
+        commandId: `busy-${project}`,
+        agentId: "test",
+        projectDir: project,
+      });
+      assert.ok(result.type === "receipt" && result.status === "done");
+    }
+    await wait("awaiting_approval");
+  } finally {
+    await engine.close();
+  }
+});
+
+test("selective undo, manual changes, LIFO redo across restart and fresh continuation", async (t) => {
+  const { trust, create, send, wait, projectDir, conversation, agentDir, reopen } = await fixture(
+    t,
+    {
+      turns: [
+        [
+          { op: "write", name: "a", text: "A" },
+          { op: "write", name: "b", text: "B" },
+          { op: "text", text: "obsolete statement" },
+        ],
+        [{ op: "echo" }],
+        [{ op: "echo" }],
+      ],
+    },
+  );
+  const a = join(projectDir, "a"),
+    b = join(projectDir, "b");
+  writeFileSync(a, "before");
+  await trust();
+  await create();
+  const { task } = await wait("completed");
+  const id = { taskId: "t", turnId: task.turnId };
+  writeFileSync(b, "manual");
+  const preview = await send({ type: "undo_preview", ...id });
+  assert.ok(preview.type === "undo_preview" && !preview.requiresConfirmation);
+  assert.deepEqual(
+    preview.files.map((f) => [f.path, f.modified]),
+    [
+      ["a", false],
+      ["b", true],
+    ],
+  );
+  const undo = async (commandId: string, paths?: string[], overwrite?: string[]) =>
+    send({ type: "undo", ...id, commandId, paths, overwrite });
+  await undo("first", ["a"]);
+  assert.equal(readFileSync(a, "utf8"), "before");
+  assert.equal(readFileSync(b, "utf8"), "manual");
+  const first = await conversation();
+  assert.deepEqual(first.turns[0]?.undonePaths, ["a"]);
+  assert.equal(first.task.sessionId, undefined);
+  const repeated = await undo("repeated", ["a"]);
+  assert.ok(repeated.type === "receipt" && repeated.error === "invalid_selection");
+  const conflict = await undo("conflict");
+  assert.ok(conflict.type === "receipt" && conflict.status === "conflict");
+  await undo("remaining", undefined, ["b"]);
+  assert.ok(!existsSync(b));
+  assert.equal((await conversation()).turns[0]?.undone, true);
+  await reopen();
+  await send({ type: "redo", commandId: "redo1", ...id });
+  assert.equal(readFileSync(b, "utf8"), "manual");
+  assert.equal(readFileSync(a, "utf8"), "before");
+  assert.equal((await conversation()).turns[0]?.canRedo, true);
+  await send({ type: "redo", commandId: "redo2", ...id });
+  assert.equal(readFileSync(a, "utf8"), "A");
+  assert.equal((await conversation()).turns[0]?.canRedo, false);
+  assert.equal((await conversation()).task.sessionId, task.sessionId);
+  await undo("again", ["a"]);
+  await send({ type: "send", commandId: "more", taskId: "t", text: "next" });
+  const next = await wait("completed");
+  assert.notEqual(next.task.sessionId, task.sessionId);
+  const echo = next.entries.findLast((e) => e.kind === "message" && e.role === "assistant");
+  assert.ok(
+    echo?.kind === "message" &&
+      echo.text.includes("部分撤回") &&
+      !echo.text.includes("obsolete statement"),
+  );
+  await send({ type: "send", commandId: "last", taskId: "t", text: "last" });
+  assert.equal((await wait("completed")).task.sessionId, next.task.sessionId);
+  assert.ok(trace(agentDir).includes(`resume ${next.task.sessionId}`));
+});
+
+test("session config before and during prompt, attachments on all three messages, plan, usage and tool timing", async (t) => {
+  const { send, trust, wait, projectDir, agentDir, reopen } = await fixture(t, {
+    turns: [
+      [
+        { op: "plan" },
+        { op: "tool", input: { command: "check" }, details: true },
+        { op: "permission", title: "" },
+        { op: "write", name: "a", text: "ok" },
+        { op: "plan", done: true },
+        { op: "usage" },
+        { op: "config" },
+      ],
+      [],
+    ],
+  });
+  await trust();
+  const attachments = [
+    { type: "file" as const, path: "路径 a.txt" },
+    { type: "image" as const, data: "AQ==", mimeType: "image/png" },
+  ];
+  const taskId = "t";
+  await send({
+    type: "create",
+    commandId: "c",
+    taskId,
+    projectDir,
+    agentId: "test",
+    settings: { effort: "high", permissions: "read" },
+    text: "整理目录。先给计划",
+    attachments,
+  });
+  const active = await wait("awaiting_approval");
+  const approval = active.entries.find((e) => e.kind === "approval")?.approval;
+  assert.equal(active.task.title, "整理目录");
+  assert.ok(approval && approval.command === "check" && approval.toolKind === "execute");
+  assert.equal(active.task.configOptions.find((o) => o.id === "permissions")?.currentValue, "read");
+  assert.equal(active.turns[0]?.steps?.[0]?.status, "in_progress");
+  const invalid = await send({
+    type: "set_config",
+    commandId: "bad",
+    taskId,
+    settings: { permissions: "unrestricted" },
+  });
+  assert.ok(invalid.type === "receipt" && invalid.error === "unsupported_config");
+  await send({ type: "set_config", commandId: "change", taskId, settings: { permissions: "ask" } });
+  await send({ type: "steer", taskId, commandId: "steer", text: "再检查", attachments });
+  await send({
+    type: "approve",
+    taskId,
+    commandId: "yes",
+    requestId: approval.requestId,
+    optionId: "allow:1",
+  });
+  const done = await wait("completed");
+  const turn = done.turns[0],
+    tool = done.entries.find((e) => e.kind === "tool");
+  assert.ok(
+    tool?.startedAt &&
+      tool.endedAt &&
+      turn?.endedAt &&
+      tool.startedAt >= turn.startedAt &&
+      tool.endedAt >= tool.startedAt &&
+      tool.endedAt <= turn.endedAt,
+  );
+  assert.equal(tool.command, "check");
+  assert.equal(turn.steps?.[0]?.status, "completed");
+  assert.equal(turn.usage?.cost?.currency, "USD");
+  assert.ok(done.entries.some((e) => e.kind === "usage" && e.usage.used === 150));
+  assert.ok(done.entries.some((e) => e.kind === "plan" && e.steps[0]?.priority === "high"));
+  assert.ok(!done.task.configOptions.some((o) => o.id === "flag"));
+  assert.equal(done.task.settings.permissions, "ask");
+  const log = trace(agentDir);
+  assert.ok(
+    log.indexOf("config effort high") >= 0 &&
+      log.indexOf("config effort high") < log.indexOf("prompt"),
+  );
+  assert.ok(log.includes("config permissions ask"));
+  await send({
+    type: "set_config",
+    commandId: "deferred",
+    taskId,
+    settings: { permissions: "read" },
+  });
+  await reopen();
+  await send({
+    type: "send",
+    commandId: "s",
+    taskId,
+    text: "继续",
+    attachments,
+    settings: { effort: "low" },
+  });
+  const final = await wait("completed");
+  assert.equal(final.task.settings.effort, "low");
+  assert.equal(final.task.configOptions.find((o) => o.id === "permissions")?.currentValue, "read");
+  assert.equal(
+    final.entries.filter((e) => e.kind === "message" && e.attachments?.length === 2).length,
+    3,
+  );
+  assert.equal(
+    trace(agentDir).filter(
+      (l) => l.includes('"type":"image"') && l.includes('"type":"resource_link"'),
+    ).length,
+    3,
+  );
+});
+
+test("pin, title and read flags persist, deletion drops only exclusive snapshots and cannot replay the prompt", async (t) => {
+  const { root, projectDir, trust, send, wait, create, reopen, conversation, agentDir } =
+    await fixture(t, {
+      turns: [[{ op: "write", name: "a", text: "A" }], [{ op: "write", name: "b", text: "B" }]],
+    });
+  await trust();
+  await create();
+  const first = await wait("completed");
+  assert.ok(first.task.unread && !first.task.pinned);
+  await send({ type: "rename", taskId: "t", commandId: "title", title: "自定义" });
+  await send({ type: "pin", taskId: "t", commandId: "pin", pinned: true });
+  await send({ type: "mark_read", taskId: "t", commandId: "read", unread: false });
+  await reopen();
+  const edited = await conversation();
+  assert.ok(edited.task.pinned && !edited.task.unread && edited.task.title === "自定义");
+  await send({ type: "mark_read", taskId: "t", commandId: "unread", unread: true });
+  assert.equal((await conversation()).task.unread, true);
+  await create("second");
+  const second = await wait("completed", "second");
+  const store = await Snapshots.open({
+    dataDir: join(root, "data", "snapshots"),
+    root: projectDir,
+    gitPath,
+  });
+  const exclusive = first.turns[0]?.before,
+    shared = first.turns[0]?.after;
+  assert.ok(exclusive && shared && shared === second.turns[0]?.before);
+  const result = await send({ type: "delete", taskId: "t", commandId: "delete" });
+  assert.ok(result.type === "receipt" && result.status === "done");
+  assert.equal(readFileSync(join(projectDir, "a"), "utf8"), "A");
+  assert.equal(readFileSync(join(projectDir, "b"), "utf8"), "B");
+  await assert.rejects(store.get(exclusive), { code: "ENOENT" });
+  assert.equal((await store.get(shared)).files.length, 1);
+  await reopen();
+  await create();
+  await assert.rejects(conversation(), /not_found/);
+  assert.equal(trace(agentDir).filter((l) => l === "prompt").length, 2);
+  const old = await send({ type: "events", after: 0 });
+  assert.ok(old.type === "events" && old.resetRequired);
+  const recent = await send({ type: "events", after: old.latestSeq - 3 });
+  assert.ok(
+    recent.type === "events" &&
+      recent.events.some((e) => e.type === "task_deleted" && e.taskId === "t"),
+  );
+  const changes = await send({ type: "changes", taskId: "second", turnId: second.task.turnId });
+  assert.ok(changes.type === "changes" && changes.changes[0]?.path === "b");
+});
+
+test("bounded event history signals reload and retention preserves a live redo backup", async (t) => {
+  const { trust, create, send, wait, projectDir, reopen } = await fixture(
+    t,
+    { turns: [[{ op: "write", name: "a", text: "generated" }]] },
+    3,
+    undefined,
+    { eventLimit: 5, snapshotRetentionDays: 0 },
+  );
+  await trust();
+  await create();
+  const { task } = await wait("completed");
+  const id = { taskId: "t", turnId: task.turnId };
+  writeFileSync(join(projectDir, "a"), "manual");
+  await send({ type: "undo", ...id, commandId: "u", overwrite: ["a"] });
+  await reopen();
+  const cleaned = await send({ type: "cleanup", commandId: "clean" });
+  assert.ok(cleaned.type === "receipt" && cleaned.status === "done");
+  const stale = await send({ type: "events", after: 0 });
+  assert.ok(stale.type === "events" && stale.resetRequired && stale.latestSeq > 5);
+  assert.deepEqual(stale.events, []);
+  const recent = await send({ type: "events", after: stale.latestSeq - 5 });
+  assert.ok(recent.type === "events" && !recent.resetRequired);
+  assert.deepEqual(
+    recent.events.map((e) => e.seq),
+    [4, 3, 2, 1, 0].map((i) => stale.latestSeq - i),
+  );
+  await send({ type: "redo", ...id, commandId: "r" });
+  assert.equal(readFileSync(join(projectDir, "a"), "utf8"), "manual");
+});
+
+test("stopping during the pre-turn scan cancels before any agent launch", async (t) => {
+  const { engine, send, trust, create, wait, projectDir, agentDir } = await fixture(t, {
+    turns: [[]],
+  });
+  await trust();
+  for (let i = 0; i < 300; i++) writeFileSync(join(projectDir, `f${i}`), "body");
+  let stopping: ReturnType<typeof send> | undefined;
+  const off = engine.subscribe((e) => {
+    if (
+      e.type === "snapshot_progress" &&
+      e.progress.phase === "before" &&
+      !e.progress.done &&
+      !stopping
+    )
+      stopping = send({ type: "stop", commandId: "stop", taskId: "t" });
+  });
+  await create();
+  const stopped = await wait("stopped");
+  off();
+  assert.ok(stopping);
+  await stopping;
+  assert.equal(stopped.turns[0]?.before, undefined);
+  assert.deepEqual(trace(agentDir), []);
+});
+
+for (const idle of [undefined, 30000, 150]) {
+  test(`idle timeout ${idle ?? "default"} controls process reuse and expiry`, async (t) => {
+    const { trust, create, send, wait, agentDir, engine } = await fixture(
+      t,
+      { turns: [[{ op: "text", text: "first" }], [{ op: "text", text: "second" }]] },
+      3,
+      undefined,
+      { idleTimeoutMs: idle },
+    );
+    await trust();
+    await create();
+    const first = await wait("completed");
+    const starts = () =>
+      trace(agentDir)
+        .filter((l) => l.startsWith("start "))
+        .map((l) => Number(l.slice(6)));
+    const pid = starts()[0];
+    assert.ok(pid && pid > 1);
+    if (idle === 150)
+      await t.waitFor(() => assert.notEqual(processState(pid), "running"), { timeout: 5000 });
+    if (!idle) assert.notEqual(processState(pid), "running");
+    await send({ type: "send", commandId: "next", taskId: "t", text: "next" });
+    const second = await wait("completed");
+    assert.equal(second.task.sessionId, first.task.sessionId);
+    assert.equal(starts().length, idle === 30000 ? 1 : 2);
+    assert.equal(
+      trace(agentDir).filter((l) => l.startsWith("resume ")).length,
+      idle === 30000 ? 0 : 1,
+    );
+    assert.ok(
+      second.entries.some(
+        (e) => e.turnId === second.task.turnId && e.kind === "message" && e.text === "second",
+      ),
+    );
+    await engine.close();
+    for (const child of starts()) assert.notEqual(processState(child), "running");
+  });
+}

@@ -1,3 +1,5 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { type Agent, AgentError, type AgentEvent, type AgentFactory } from "@olivercode/agents";
 import type { Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
 import { canonical, type Snapshots } from "@olivercode/snapshots";
@@ -10,15 +12,27 @@ interface Job {
   turnId: string;
   workDir: string;
   agent?: Agent;
+  controller: AbortController;
   abort?: "stopped" | "interrupted";
   done?: Promise<void>;
   settling?: boolean;
+}
+interface Connection {
+  agent: Agent;
+  workDir: string;
+  agentId: string;
+  sessionId?: string;
+  emit?: (event: AgentEvent) => void;
+  timer?: NodeJS.Timeout;
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
   agents: ReadonlyMap<string, AgentFactory>;
   snapshots: (root: string) => Promise<Snapshots>;
   limit: number;
+  data: string;
+  probeLimit: number;
+  idleTimeoutMs: number;
 }
 export function reasonOf(error: unknown) {
   return error instanceof AgentError ? error.message : "operation_failed";
@@ -29,6 +43,59 @@ export class Scheduler {
   private readonly ledger: Ledger;
   private readonly runtime: Runtime;
   private closing = false;
+  private inspecting = 0;
+  private readonly waiting: (() => void)[] = [];
+  private readonly idle = new Map<string, Connection>();
+  private readonly disposing = new Set<Promise<void>>();
+  private discard(taskId: string) {
+    const entry = this.idle.get(taskId);
+    if (!entry) return;
+    this.idle.delete(taskId);
+    clearTimeout(entry.timer);
+    const closing = entry.agent.close();
+    this.disposing.add(closing);
+    const finish = () => this.disposing.delete(closing);
+    closing.then(finish, finish);
+    return closing;
+  }
+  async discardProject(root: string) {
+    await Promise.all(
+      [...this.idle].filter(([, v]) => overlaps(root, v.workDir)).map(([key]) => this.discard(key)),
+    );
+  }
+  private async connect(job: Job, task: Task, root: string, emit: (event: AgentEvent) => void) {
+    const saved = this.idle.get(task.taskId);
+    const plan = this.ledger.turn(task.taskId, task.turnId).plan;
+    if (
+      saved?.sessionId &&
+      saved.sessionId === plan.sessionId &&
+      !plan.cursor &&
+      saved.workDir === root &&
+      saved.agentId === task.agentId
+    ) {
+      this.idle.delete(task.taskId);
+      clearTimeout(saved.timer);
+      saved.emit = emit;
+      return saved;
+    }
+    await this.discardProject(root);
+    if (job.abort) return;
+    const connection: Connection = {
+      agentId: task.agentId,
+      workDir: root,
+      emit,
+      agent: this.factory(task.agentId)(root, (e) => connection.emit?.(e)),
+    };
+    return connection;
+  }
+  private park(taskId: string, connection: Connection) {
+    connection.emit = undefined;
+    connection.timer = setTimeout(() => this.discard(taskId), this.runtime.idleTimeoutMs);
+    connection.timer.unref();
+    this.idle.set(taskId, connection);
+    const oldest = this.idle.keys().next().value;
+    if (oldest && this.idle.size > this.runtime.limit) this.discard(oldest);
+  }
   constructor(ledger: Ledger, runtime: Runtime) {
     this.ledger = ledger;
     this.runtime = runtime;
@@ -66,19 +133,38 @@ export class Scheduler {
       throw new Error("untrusted_project");
     return real;
   }
-  async inspect(command: ProjectAction, root: string) {
+  async inspect(command: ProjectAction, root?: string) {
     const factory = this.factory(command.agentId);
-    await this.trusted(root);
-    const agent = factory(root, () => {});
+    if (this.inspecting >= this.runtime.probeLimit)
+      await new Promise<void>((resolve) => this.waiting.push(resolve));
+    else this.inspecting++;
+    let temp: string | undefined;
     try {
-      await agent.status();
-      if (command.type === "login") await agent.login(command.methodId);
-      if (command.type === "logout") await agent.logout();
-      const status = await agent.status();
-      const quota = await agent.quota();
-      this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
+      if (this.closing) throw new Error("engine_closed");
+      if (root) await this.trusted(root);
+      else temp = await mkdtemp(join(this.runtime.data, "probe-"));
+      if (command.type === "login" || command.type === "logout")
+        await Promise.all(
+          [...this.idle]
+            .filter(([, item]) => item.agentId === command.agentId)
+            .map(([id]) => this.discard(id)),
+        );
+      const agent = factory(root ?? requireValue(temp), () => {});
+      try {
+        await agent.status();
+        if (command.type === "login") await agent.login(command.methodId);
+        if (command.type === "logout") await agent.logout();
+        const status = await agent.status();
+        const quota = await agent.quota();
+        this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
+      } finally {
+        await agent.close();
+      }
     } finally {
-      await agent.close();
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.inspecting--;
+      if (temp) await rm(temp, { force: true, recursive: true, maxRetries: 5 });
     }
   }
   schedule() {
@@ -95,7 +181,7 @@ export class Scheduler {
         row.turn.startedAt = Date.now();
         this.ledger.move(task, row, "running");
       });
-      const job: Job = { taskId, turnId, workDir };
+      const job: Job = { taskId, turnId, workDir, controller: new AbortController() };
       this.jobs.set(taskId, job);
       job.done = this.run(job, task).finally(() => {
         this.jobs.delete(taskId);
@@ -112,6 +198,7 @@ export class Scheduler {
     const job = this.jobs.get(taskId);
     if (!job || job.settling) throw new Error("task_not_running");
     job.abort = state;
+    job.controller.abort();
     try {
       await job.agent?.stop();
     } finally {
@@ -121,17 +208,22 @@ export class Scheduler {
   async close() {
     this.closing = true;
     const jobs = [...this.jobs.values()];
-    await Promise.allSettled(
-      jobs.map((j) => (j.settling ? j.done : this.stop(j.taskId, "interrupted"))),
-    );
+    for (const key of this.idle.keys()) this.discard(key);
+    await Promise.allSettled([
+      ...jobs.map((j) => (j.settling ? j.done : this.stop(j.taskId, "interrupted"))),
+      ...this.disposing,
+    ]);
   }
-  private async session(agent: Agent, task: Task) {
+  private async session(connection: Connection, task: Task) {
+    const { agent } = connection;
     const row = this.ledger.turn(task.taskId, task.turnId);
     const { sessionId, cursor } = row.plan;
     let id: string;
-    if (sessionId && cursor) id = await agent.fork(sessionId, cursor);
+    if (connection.sessionId) id = connection.sessionId;
+    else if (sessionId && cursor) id = await agent.fork(sessionId, cursor);
     else if (sessionId) id = await agent.resume(sessionId);
     else id = await agent.newSession();
+    connection.sessionId = id;
     this.db.transaction(() => {
       const current = this.ledger.task(task.taskId);
       current.sessionId = id;
@@ -140,13 +232,23 @@ export class Scheduler {
       this.ledger.saveTurn(row);
     });
     if (task.modelId) await agent.setModel(task.modelId);
-    return row.plan.text;
+    if (Object.keys(task.settings).length) await agent.setConfig(task.settings);
+    return row.plan;
   }
-  private async capture(job: Job, store: Snapshots, side: "before" | "after") {
-    const snapshot = await store.take();
+  async capture(
+    job: Pick<Job, "taskId" | "turnId" | "controller">,
+    store: Snapshots,
+    side: "before" | "after" | "recovery",
+  ) {
+    const snapshot = await store.take({
+      phase: side,
+      onProgress: this.ledger.progress(job.taskId, job.turnId),
+      signal: side === "before" ? job.controller.signal : undefined,
+    });
     this.db.transaction(() => {
       const row = this.ledger.turn(job.taskId, job.turnId);
-      row.turn[side] = snapshot.id;
+      if (side === "recovery") row.turn.mayIncludeUserChanges = true;
+      row.turn[side === "before" ? "before" : "after"] = snapshot.id;
       const skips = [...row.turn.skipped, ...snapshot.skipped];
       row.turn.skipped = [...new Map(skips.map((s) => [`${s.path}\0${s.reason}`, s])).values()];
       this.ledger.saveTurn(row);
@@ -159,6 +261,7 @@ export class Scheduler {
     let store: Snapshots | undefined;
     let before = false;
     let cleanupFailed = false;
+    let connection: Connection | undefined;
     try {
       const root = await this.trusted(job.workDir);
       store = await this.runtime.snapshots(root);
@@ -172,14 +275,16 @@ export class Scheduler {
         if (!job.abort && !job.settling && this.jobs.get(job.taskId) === job)
           this.ledger.agentEvent(job.taskId, job.turnId, event);
       };
-      const agent = this.factory(task.agentId)(root, emit);
+      connection = await this.connect(job, task, root, emit);
+      if (!connection) return;
+      const { agent } = connection;
       job.agent = agent;
       const initial = await agent.status();
       if (job.abort) return;
       this.db.transaction(() =>
         this.ledger.saveAgent({ status: initial, quota: { kind: "unknown" } }),
       );
-      const text = await this.session(agent, task);
+      const plan = await this.session(connection, task);
       if (job.abort) return;
       const status = await agent.status();
       const quota = await agent.quota();
@@ -188,9 +293,10 @@ export class Scheduler {
         this.ledger.saveAgent({ status, quota });
         const current = this.ledger.task(job.taskId);
         current.quota = quota;
+        current.configOptions = status.configOptions;
         this.ledger.saveTask(current);
       });
-      reason = await agent.prompt(text);
+      reason = await agent.prompt(plan.text, plan.attachments);
       state = reason === "end_turn" ? "completed" : reason === "cancelled" ? "stopped" : "failed";
     } catch (e) {
       reason = reasonOf(e);
@@ -203,7 +309,15 @@ export class Scheduler {
     } finally {
       job.settling = true;
       try {
-        await job.agent?.close();
+        if (
+          connection &&
+          state === "completed" &&
+          !job.abort &&
+          !this.closing &&
+          this.runtime.idleTimeoutMs > 0
+        )
+          this.park(job.taskId, connection);
+        else await job.agent?.close();
       } catch {
         state = "failed";
         cleanupFailed = true;
@@ -213,6 +327,7 @@ export class Scheduler {
         try {
           await this.capture(job, store, "after");
         } catch {
+          await this.discard(job.taskId);
           if (state !== "quota_exhausted" && state !== "login_required") {
             state = "failed";
             reason = "snapshot_failed";
@@ -243,10 +358,11 @@ export function continuation(
 ): { text: string; sessionId?: string; cursor?: Cursor } {
   const turns = ledger.db.all("turns", task.taskId);
   const last = turns.at(-1);
-  if (task.sessionId || !turns.some((row) => row.turn.undone)) {
+  const partial = turns.some((r) => !r.turn.undone && r.turn.undonePaths.length > 0);
+  if (task.sessionId || (!partial && !turns.some((row) => row.turn.undone || row.plan.rebuilt))) {
     return { text, sessionId: task.sessionId };
   }
-  const retained = turns.filter((row) => !row.turn.undone);
+  const retained = turns.filter((row) => !row.turn.undone && !row.turn.undonePaths.length);
   const previous = retained.at(-1)?.turn;
   const entries = ledger.db.all("entries", task.taskId);
   const end = entries.findLast(
@@ -257,6 +373,7 @@ export function continuation(
       e.cursor.anchor?.position === "after",
   );
   if (
+    !partial &&
     last?.turn.undone &&
     end &&
     previous?.sessionId &&
@@ -270,6 +387,15 @@ export function continuation(
       : [],
   );
   return {
-    text: lines.length ? ["以下是保留的对话记录。", ...lines, "本次请求", text].join("\n") : text,
+    text: partial
+      ? [
+          "有一轮改动已部分撤回，请先检查当前文件，以磁盘内容为准。",
+          ...lines,
+          "本次请求",
+          text,
+        ].join("\n")
+      : lines.length
+        ? ["以下是保留的对话记录。", ...lines, "本次请求", text].join("\n")
+        : text,
   };
 }

@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { testingAgent } from "@olivercode/testing-agent";
 import { openEngine } from "../src/index.ts";
@@ -14,7 +15,10 @@ const engine = await openEngine({
 });
 await engine.request({ type: "trust", projectDir, commandId: "trust" });
 engine.subscribe((event) => {
-  if (event.type === "task" && event.task.state === "awaiting_approval") process.exit(73);
+  if (event.type === "task" && event.task.state === "awaiting_approval") {
+    writeFileSync(join(projectDir, "agent"), "generated");
+    process.exit(73);
+  }
 });
 await engine.request({
   type: "create",
