@@ -6,7 +6,9 @@ import { z } from "zod";
 import { ObjectStore } from "./git.ts";
 import {
   atomicJson,
+  canCreateLinks,
   canonical,
+  host,
   keyForRoot,
   native,
   prepareDataDir,
@@ -116,15 +118,7 @@ export class Snapshots {
     const key = createHash("sha256").update(keyForRoot(root)).digest("hex");
     const snapshots = new Snapshots(root, join(data, key), options);
     await snapshots.store.init();
-    if (process.platform === "win32") {
-      const probe = join(snapshots.directory, randomUUID());
-      try {
-        await symlink("missing", probe);
-        await unlink(probe);
-      } catch {
-        snapshots.links = false;
-      }
-    }
+    snapshots.links = await canCreateLinks(snapshots.directory);
     return snapshots;
   }
   private async exclusive<T>(fn: () => Promise<T>) {
@@ -309,7 +303,7 @@ export class Snapshots {
         const f = await open(native(temp), "wx", 0o600);
         try {
           await f.writeFile(data);
-          if (process.platform !== "win32")
+          if (host.posixMode)
             await f.chmod(item.permissions ?? (item.mode === "100755" ? 0o755 : 0o644));
           await f.sync();
         } finally {

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Skip } from "@olivercode/contracts";
 import ignore, { type Ignore } from "ignore";
 import { z } from "zod";
-import { fileMode, isGit, native, retry, stat, validPath } from "./platform.ts";
+import { fileMode, host, isGit, native, retry, stat, validPath } from "./platform.ts";
 
 export const Item = z.object({
   path: z.string().refine(validPath),
@@ -98,9 +98,7 @@ export async function* scan(root: string, max: number, snapshot: Snapshot, links
             ...parents,
             {
               prefix,
-              matcher: ignore({ ignorecase: process.platform === "win32" }).add(
-                patterns.toString(),
-              ),
+              matcher: ignore({ ignorecase: host.ignoreCase }).add(patterns.toString()),
             },
           ];
         }

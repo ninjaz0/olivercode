@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { stat } from "./platform.ts";
+import { host, stat } from "./platform.ts";
 
 export class ObjectStore {
   private readonly git: string;
@@ -14,7 +14,6 @@ export class ObjectStore {
     this.git = git;
     this.cwd = data;
     this.empty = join(data, "empty");
-    const nullFile = process.platform === "win32" ? "NUL" : "/dev/null";
     this.env = {
       SystemRoot: process.env.SystemRoot,
       PATH: process.env.PATH,
@@ -27,7 +26,7 @@ export class ObjectStore {
       GIT_DIR: join(data, "objects.git"),
       GIT_WORK_TREE: root,
       GIT_CONFIG_NOSYSTEM: "1",
-      GIT_CONFIG_GLOBAL: nullFile,
+      GIT_CONFIG_GLOBAL: host.nullFile,
       GIT_ATTR_NOSYSTEM: "1",
       GIT_TERMINAL_PROMPT: "0",
       GIT_NO_REPLACE_OBJECTS: "1",

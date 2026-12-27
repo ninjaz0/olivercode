@@ -19,7 +19,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Snapshots } from "../src/index.ts";
-import { fileMode, native, retry, validPath } from "../src/platform.ts";
+import { fileMode, native, platformSettings, retry, validPath } from "../src/platform.ts";
 
 const win = process.platform === "win32";
 const gitPath =
@@ -78,13 +78,14 @@ test("Git isolation, raw bytes, modes, exact renames, binary and empty files, di
   write("中文 文件", "三\r\n");
   renameSync(path("旧名"), path("新名"));
   rmSync(path("empty"));
-  write("added", "");
+  write("added", "新增内容");
   write("bin", Buffer.from([0, 2]));
   if (!win) chmodSync(path("run"), 0o644);
   const after = await snapshots.take();
   const changes = await snapshots.changes(before.id, after.id);
   assert.equal(changes.changes.find((c) => c.path === "新名")?.oldPath, "旧名");
-  assert.equal(changes.changes.find((c) => c.path === "added")?.kind, "renamed");
+  assert.equal(changes.changes.find((c) => c.path === "added")?.kind, "added");
+  assert.equal(changes.changes.find((c) => c.path === "empty")?.kind, "deleted");
   assert.equal((await snapshots.diff(before.id, after.id, "中文 文件")).before, "一\r\n二\r\n");
   assert.equal(
     (await snapshots.diff(before.id, after.id, "bin")).before,
@@ -249,6 +250,14 @@ test("seeded randomized changes round trip byte for byte", async (t) => {
 test("Windows namespacing, invalid paths, file locks and mode handling", async () => {
   assert.ok(native("C:\\工作\\file", "win32").startsWith("\\\\?\\"));
   assert.equal(fileMode(0o755, "win32"), "100644");
+  assert.deepEqual(platformSettings("win32"), {
+    windows: true,
+    posixMode: false,
+    nullFile: "NUL",
+    ignoreCase: true,
+  });
+  for (const invalid of ["a/AUX.txt", "a/trailing.", "x:stream", "a/LPT1", "forbidden?"])
+    assert.equal(validPath(invalid, "win32"), false);
   for (const path of ["../file", "C:\\invalid", "a/.Git/config", "a/GIT~1/config", "./x"])
     assert.equal(validPath(path), false);
   let tries = 0;

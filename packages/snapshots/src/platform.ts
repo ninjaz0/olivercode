@@ -1,9 +1,33 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
-import { dirname, isAbsolute, relative, resolve, sep, win32 } from "node:path";
+import { lstat, mkdir, open, realpath, rename, rm, symlink, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 
+export function platformSettings(platform: NodeJS.Platform = process.platform) {
+  const windows = platform === "win32";
+  return {
+    windows,
+    ignoreCase: windows,
+    nullFile: windows ? "NUL" : "/dev/null",
+    posixMode: !windows,
+  };
+}
+export const host = platformSettings();
+export async function canCreateLinks(
+  directory: string,
+  platform: NodeJS.Platform = process.platform,
+) {
+  if (platform !== "win32") return true;
+  const path = join(directory, randomUUID());
+  try {
+    await symlink("missing", native(path), "file");
+  } catch {
+    return false;
+  }
+  await unlink(native(path));
+  return true;
+}
 export function native(path: string, platform: NodeJS.Platform = process.platform) {
   return platform === "win32" ? win32.toNamespacedPath(path) : path;
 }
@@ -15,7 +39,7 @@ export function isGit(name: string) {
     name.normalize("NFC").replace(/[\u200c-\u200f\ufeff]/g, ""),
   );
 }
-export function validPath(path: string) {
+export function validPath(path: string, platform: NodeJS.Platform = process.platform) {
   return path
     .split("/")
     .every(
@@ -25,7 +49,10 @@ export function validPath(path: string) {
         p !== ".." &&
         !isGit(p) &&
         !/[\\\0]/.test(p) &&
-        (process.platform !== "win32" || (!p.includes(":") && !/[ .]$/.test(p))),
+        (platform !== "win32" ||
+          (!/[<>:"|?*]/.test(p) &&
+            !/[ .]$/.test(p) &&
+            !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p))),
     );
 }
 export function inside(parent: string, child: string) {
@@ -54,7 +81,7 @@ export async function prepareDataDir(path: string, project?: string) {
     throw new Error("overlapping_data");
   await mkdir(native(destination), { recursive: true, mode: 0o700 });
   const actual = await canonical(destination);
-  if (actual !== destination) throw new Error("data_path_changed");
+  if (keyForRoot(actual) !== keyForRoot(destination)) throw new Error("data_path_changed");
   return actual;
 }
 export function keyForRoot(root: string, platform: NodeJS.Platform = process.platform) {
@@ -82,7 +109,7 @@ export async function retry<T>(fn: () => Promise<T>) {
   }
 }
 export async function syncDir(path: string) {
-  if (process.platform === "win32") return;
+  if (host.windows) return;
   const dir = await open(path, constants.O_RDONLY);
   try {
     await dir.sync();
