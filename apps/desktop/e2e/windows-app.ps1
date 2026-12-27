@@ -23,7 +23,7 @@ function Test-ShellOpen([string] $directory, [string] $label) {
   $startedAt = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
   $timer = [Diagnostics.Stopwatch]::StartNew()
   $proc = [Diagnostics.Process]::Start($start)
-  if ($label -ne 'moved') { [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP "oc-scan-$label"),'') }
+  if ($label -in @('first','second')) { [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP "oc-scan-$label"),'') }
   try {
     do {
       $proc.Refresh()
@@ -40,20 +40,34 @@ function Test-ShellOpen([string] $directory, [string] $label) {
     $uia = @'
 Add-Type -AssemblyName UIAutomationClient
 $w = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][Int64]$env:OC_HWND)
-$cond = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'开始')
+$key = [System.Windows.Automation.AutomationElement]::NameProperty
+$desc = [System.Windows.Automation.TreeScope]::Descendants
+$welcome = [System.Windows.Automation.PropertyCondition]::new($key,'开始')
+$newTask = [System.Windows.Automation.PropertyCondition]::new($key,'选择文件夹')
 $deadline = [DateTime]::UtcNow.AddSeconds(5)
 do {
-  $button = $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$cond)
-  if ($button -and $button.Current.IsEnabled) { break }
+  $button = $w.FindFirst($desc,$welcome)
+  $choose = $w.FindFirst($desc,$newTask)
+  if (($button -and $button.Current.IsEnabled) -or ($choose -and $choose.Current.IsEnabled)) { break }
   Start-Sleep -Milliseconds 50
 } while ([DateTime]::UtcNow -lt $deadline)
-'OC-UI startEnabled={0} observed={1}' -f ($button -and $button.Current.IsEnabled), [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
+'OC-UI startEnabled={0} chooseEnabled={1} observed={2}' -f ($button -and $button.Current.IsEnabled), ($choose -and $choose.Current.IsEnabled), [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
+$all = $w.FindAll($desc,[System.Windows.Automation.Condition]::TrueCondition)
+$known = @($all | ForEach-Object { $_.Current.Name } | Where-Object { $_ -in @('开始','选择文件夹','先连上一个 AI','已登录','重新检查','新任务','模拟','模拟 AI','退出','取消','退出 OliverCode？','没能连上 AI。请检查程序位置和版本，再重新检查。') })
+'OC-UI elements={0} labels={1}' -f $all.Count, ($known -join ',')
 '@
-    & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command $uia
+    if ($label -ne 'instant') {
+      & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command $uia
+    }
     $sent = $proc.CloseMainWindow()
     $exited = $proc.WaitForExit(10000)
     Write-Host "OC-close $label idle=$idle accepted=$sent exited=$exited code=$($proc.ExitCode)"
     if (!$sent -or !$exited -or $proc.ExitCode -ne 0) {
+      if (!$exited) {
+        $proc.Refresh()
+        Write-Host "OC-pending-close label=$label visible=$($proc.MainWindowHandle -ne 0) responsive=$($proc.Responding)"
+        & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -Command $uia
+      }
       throw 'Normal close failed'
     }
     $lines = Get-Content -Path "$profilePath\logs\*.log"
@@ -132,6 +146,23 @@ try {
     if (Test-Path -LiteralPath $workspace) { throw 'Original checkout still reachable' }
     Write-Host 'OC-standalone original checkout unreachable'
     Test-ShellOpen $destination moved
+    $longParent = Join-Path $parent ('深目录 0123456789\' * 8)
+    [IO.Directory]::CreateDirectory($longParent) | Out-Null
+    $longApp = Join-Path $longParent 'OliverCode'
+    [IO.Directory]::Move($destination,$longApp)
+    try {
+      $chars = (Join-Path $longApp 'OliverCode.exe').Length
+      Write-Host "OC-deep attempting shell open exeChars=$chars"
+      Test-ShellOpen $longApp deep
+    } catch {
+      Write-Host "OC-deep launch failed $($_.Exception.GetType().Name) $($_.Exception.Message)"
+      $errorsSeen.Add('Deep ShellExecute failed')
+    } finally { [IO.Directory]::Move($longApp,$destination) }
+    # Simulate the user closing the native window immediately after first display.
+    Remove-Item -LiteralPath $profilePath -Recurse -Force
+    New-Item -ItemType Directory -Path $profilePath | Out-Null
+    Set-Content -LiteralPath "$profilePath\settings.json" -Value '{"keepInTray":false}' -Encoding utf8NoBOM
+    Test-ShellOpen $destination instant
   } finally { [IO.Directory]::Move($aside,$workspace) }
 } finally {
   $env:PATH = $oldPath

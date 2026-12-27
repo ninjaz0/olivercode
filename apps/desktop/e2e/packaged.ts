@@ -303,12 +303,66 @@ test("从打包目录载入工具箱、保存子进程、原生终端和转接�
   const pid = Number((await rows.textContent())?.match(/PID=(\d+)/)?.[1]);
   expect(pid).toBeGreaterThan(1);
   await shot("07-终端");
-  await button("关闭终端").click();
-  await page.getByRole("dialog").getByRole("button", { name: "关闭终端", exact: true }).click();
-  await expect.poll(() => processState(pid)).not.toBe("running");
-  console.log("OC-terminal closed", pid, processState(pid));
-  await quit(app);
-  await expect.poll(() => processState(pid)).not.toBe("running");
+  const script = join(root, "foreground.cjs");
+  await writeFile(script, branchScript);
+  const command = [process.execPath, script, root, "foreground"]
+    .map((x) => `'${x.replaceAll("'", "''")}'`)
+    .join(" ");
+  const roles = ["foreground", "normal", "detached", "branch", "leaf"];
+  const states = async () => {
+    const result: Record<string, string> = { shell: `${pid} ${processState(pid)}` };
+    for (const role of roles) {
+      const file = join(root, `${role}.pid`);
+      if (!existsSync(file)) continue;
+      const id = Number(await readFile(file, "utf8"));
+      if (id > 1) result[role] = `${id} ${processState(id)}`;
+    }
+    return result;
+  };
+  const report = async (label: string) => {
+    const since = Date.now();
+    await new Promise((r) => setTimeout(r, 1000));
+    const live = [];
+    for (const kind of ["foreground", "normal", "detached", "leaf"]) {
+      const beat = Number(await readFile(join(root, `${kind}.live`), "utf8").catch(() => ""));
+      if (beat > since + 500) live.push(kind);
+    }
+    console.log(
+      "OC-terminal",
+      label,
+      JSON.stringify(await states()),
+      "new heartbeats",
+      JSON.stringify(live),
+    );
+  };
+  try {
+    await page.keyboard.type(`& ${command}`);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(async () => {
+        const s = await states();
+        return roles.every((role) => s[role]?.endsWith(role === "branch" ? " gone" : " running"));
+      })
+      .toBe(true);
+    await report("before");
+    await button("关闭终端").click();
+    await page.getByRole("dialog").getByRole("button", { name: "关闭终端", exact: true }).click();
+    await expect.poll(() => processState(pid)).not.toBe("running");
+    await report("after-close");
+    await quit(app);
+    await expect.poll(() => processState(pid)).not.toBe("running");
+    await report("after-quit");
+  } finally {
+    await writeFile(join(root, "end"), "");
+    await expect
+      .poll(async () =>
+        Object.entries(await states())
+          .filter(([role]) => role !== "shell")
+          .every(([, state]) => state.endsWith(" gone")),
+      )
+      .toBe(true);
+    console.log("OC-terminal after-cleanup", JSON.stringify(await states()));
+  }
 });
 
 test("长文件被打包版记录、撤回和恢复", async () => {
@@ -355,6 +409,11 @@ const {spawn}=require("node:child_process");
 const [dir,kind]=process.argv.slice(2);
 const mark=(file)=>path.join(dir,file);
 fs.writeFileSync(mark(kind+".pid"),String(process.pid));
+if(kind==="foreground"){
+  for(const kind of ["normal","detached","branch"]){
+    spawn(process.execPath,[__filename,dir,kind],{stdio:"ignore",detached:kind==="detached",windowsHide:true}).unref();
+  }
+}
 if(kind==="branch"){
   spawn(process.execPath,[__filename,dir,"leaf"],{stdio:"ignore",detached:true,windowsHide:true}).unref();
 } else {
