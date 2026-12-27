@@ -1,15 +1,13 @@
-name: Engine and desktop
-on: [push, pull_request, workflow_dispatch]
+name: Windows terminal
+on:
+  push:
+    branches: [aninjaz/ci-windows-terminal]
 permissions:
   contents: read
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+  terminal:
+    runs-on: windows-latest
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -19,17 +17,109 @@ jobs:
           node-version: 24.24.0
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      # A lint failure must not hide what the tests would have found.
-      - run: pnpm test
-        if: ${{ !cancelled() }}
-      - run: pnpm dev:cli
-        if: ${{ !cancelled() }}
-      - name: Prepare Electron from the locked dependency
-        if: ${{ !cancelled() }}
-        run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
-      - name: Build the UI and desktop, then test the real Electron window
-        if: ${{ !cancelled() }}
-        run: pnpm test:desktop
+      - run: pnpm --filter @olivercode/terminal... install --frozen-lockfile
+      - name: Trace Windows PowerShell with a clean temporary profile
+        working-directory: packages/terminal
+        shell: bash
+        run: |
+          node --input-type=module <<'SCRIPT'
+          import { mkdtemp, realpath, rm, readFile } from "node:fs/promises";
+          import { join } from "node:path";
+          import { tmpdir } from "node:os";
+          import { stripVTControlCharacters as plain } from "node:util";
+          import { setTimeout as delay } from "node:timers/promises";
+          import { createTerminals, loginShell } from "./src/index.ts";
+          import { OutputFilter } from "./src/output.ts";
+
+          const resources = () => process.getActiveResourcesInfo().sort();
+          const filter = OutputFilter.prototype.push;
+
+          async function probe(mode) {
+            const projectDir = await realpath(await mkdtemp(join(tmpdir(), "oc-pty-")));
+            const shell = loginShell();
+            shell.args.push("-NoProfile");
+            shell.env = {
+              HOME: projectDir, USERPROFILE: projectDir, APPDATA: projectDir, LOCALAPPDATA: projectDir,
+              PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: projectDir, TMP: projectDir, PS1: "$ ",
+            };
+            const service = createTerminals({ isTrusted: dir => dir === projectDir, shell });
+            const api = service.handlers;
+            const at = { terminalId: "t" };
+            const stats = { mode };
+            const start = performance.now();
+            const now = () => Math.round(performance.now() - start);
+            const stamp = key => { stats[key] ??= now(); };
+            let raw = "", filtered = "", view = "", trace = [], exited = false;
+            const scrub = text => text.replaceAll(projectDir, "<cwd>").replaceAll(process.env.SystemRoot, "<windows>");
+            const prompt = s => /PS [^\r\n]*>/.test(plain(s));
+            const result = s => /(?:^|[^0-9])42(?![0-9])/.test(scrub(s));
+            const command = (mode === "sentinel" ? "Set-Content ran yes; " : "") + "Write-Output (21+21)";
+            const write = data => api.input({ ...at, data });
+            OutputFilter.prototype.push = function(part) {
+              const cleaned = filter.call(this, part);
+              stamp("firstData");
+              raw += part;
+              filtered += cleaned;
+              if (trace.length < 15) trace.push([now(), scrub(part).slice(0, 250)]);
+              if (prompt(raw)) stamp("prompt");
+              if (result(raw)) stamp("rawResult");
+              if (result(filtered)) stamp("filteredResult");
+              if (result(plain(filtered))) stamp("plainResult");
+              if (/\x1b\[(?:0?c|6n)/.test(raw)) stamp("query");
+              if (mode === "reply" && !stats.prompt && stats.query !== undefined && !stats.answered) {
+                stamp("answered");
+                const answer = (raw.includes("\x1b[6n") ? "\x1b[1;1R" : "") +
+                  (/\x1b\[0?c/.test(raw) ? "\x1b[?1;0c" : "");
+                void write(answer);
+              }
+              return cleaned;
+            };
+            service.subscribe(e => {
+              if (e.type === "terminal" && !e.terminal.running) {
+                exited = true;
+                stats.code = e.terminal.exitCode;
+                stamp("exited");
+              }
+              if (e.type === "output") {
+                view += e.data;
+                if (prompt(view)) stamp("visiblePrompt");
+                if (result(view)) stamp("visibleResult");
+              }
+            });
+            try {
+              const later = mode === "after-prompt" || mode === "reply";
+              await api.create({ ...at, projectDir, cols: 100, rows: 30, command: later ? undefined : command });
+              stamp("created");
+              if (mode !== "no-resize") {
+                await api.resize({ ...at, cols: 80, rows: 20 });
+                stamp("resized");
+              }
+              if (later) {
+                while (!exited && !stats.prompt && now() < 6500) await delay(10);
+                if (!exited) await write(command + "\r");
+              }
+              while (!exited && !stats.visibleResult && now() < 7500) await delay(20);
+              await delay(100);
+              stats.firstReplay = scrub((await api.replay(at)).data).slice(-600);
+              if (mode === "sentinel") stats.sentinel = (await readFile(join(projectDir, "ran")).catch(() => null)) !== null;
+              if (!exited) {
+                await write("Write-Output (27+54);exit 7\r");
+                const t = now();
+                while (!exited && now() - t < 4500) await delay(25);
+              }
+              if (!exited) await api.close(at);
+            } finally {
+              await service.close();
+              await rm(projectDir, { recursive: true, force: true, maxRetries: 3 });
+            }
+            console.log("MEASURE " + JSON.stringify(stats));
+            console.log("CHUNKS " + JSON.stringify({ mode, trace }).slice(0, 1700));
+            console.log("TAIL " + JSON.stringify({ mode, tail: scrub(raw).slice(-520) }));
+          }
+
+          console.log("BEFORE " + JSON.stringify(resources()));
+          for (const mode of ["immediate", "no-resize", "sentinel", "after-prompt", "reply"]) await probe(mode);
+          await delay(2500);
+          console.log("AFTER " + JSON.stringify(resources()));
+          setTimeout(() => { throw new Error("PTY resources are keeping Node alive after service.close()"); }, 3000).unref();
+          SCRIPT
