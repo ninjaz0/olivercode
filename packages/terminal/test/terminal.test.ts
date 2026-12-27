@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -6,7 +7,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { TerminalApi } from "@olivercode/contracts";
+import { conptyStartup } from "../src/conpty.ts";
 import { createTerminals, loginShell } from "../src/index.ts";
 import { OutputFilter, Replay } from "../src/output.ts";
 import { addresses, LocalPages } from "../src/urls.ts";
@@ -23,6 +26,39 @@ test("每个分块边界都丢弃标题、剪贴板、超链接、设备查询�
   assert.equal([...display].map((c) => f.push(c)).join(""), display);
   assert.equal(f.push(`\x1b]52;c;${"x".repeat(1000000)}`), "");
   assert.equal(f.push("\x07结束"), "结束");
+});
+
+test("ConPTY 在首条输入前只回答启动查询，分块不影响顺序且查询不进入回放", async () => {
+  for (const show of ["", "\x1b[1t"]) {
+    for (const position of ["", "\x1b[6n"]) {
+      const startup = `${show}${position}\x1b[c\x1b[?1004h\x1b[?9001h`;
+      for (let split = 0; split <= startup.length; split++) {
+        const sent: string[] = [];
+        const gate = conptyStartup((data) => sent.push(data));
+        const command = gate.ready.then(() => sent.push("first\r"));
+        const filter = new OutputFilter();
+        for (const raw of [startup.slice(0, split), startup.slice(split)]) {
+          gate.receive(raw);
+          assert.equal(filter.push(raw), "");
+        }
+        await command;
+        gate.receive("\x1b[6n\x1b[c");
+        assert.deepEqual(sent, [...(position ? ["\x1b[1;1R"] : []), "\x1b[?1;0c", "first\r"]);
+      }
+    }
+  }
+});
+
+test("ConPTY 的普通输出、标题内容、迟到的查询或关闭都不能触发输入", async () => {
+  for (const initial of ["\x1b[?9001h\x1b[?1004h", "PS > ", "\x1b]0;\x1b[c\x07", "\x1b[1t"]) {
+    const sent: string[] = [];
+    const gate = conptyStartup((data) => sent.push(data));
+    gate.receive(initial);
+    if (initial === "\x1b[1t") gate.finish();
+    await gate.ready;
+    gate.receive("\x1b[6n\x1b[c");
+    assert.deepEqual(sent, []);
+  }
 });
 
 test("回放按行数和 UTF-8 字节数裁剪，长行也不能超限", () => {
@@ -114,7 +150,7 @@ async function setup(t: TestContext) {
 }
 
 test("真实伪终端的信任、输入、调整大小、事件序号、回放、自然退出和关闭", async (t) => {
-  const { api, permission, events, args, at } = await setup(t);
+  const { api, service, permission, events, args, at } = await setup(t);
   assert.match(loginShell("win32").file, /WindowsPowerShell\\v1.0\\powershell.exe$/);
   permission.trusted = false;
   await assert.rejects(api.create(args), { code: "not_trusted" });
@@ -122,15 +158,38 @@ test("真实伪终端的信任、输入、调整大小、事件序号、回放�
   await assert.rejects(api.create({ ...args, command: "echo a\necho b" }), {
     code: "invalid_command",
   });
+  let promptMs: number | undefined;
+  let resultMs: number | undefined;
+  let observed = "";
+  const stop = service.subscribe((event) => {
+    if (event.type !== "output" || !windows) return;
+    observed += event.data;
+    const text = stripVTControlCharacters(observed);
+    const elapsed = Math.round(performance.now() - start);
+    if (/PS [^\r\n]*>/.test(text)) promptMs ??= elapsed;
+    if (text.includes("OC-result-42")) resultMs ??= elapsed;
+  });
+  const start = performance.now();
   const info = await api.create({
     ...args,
     title: "测试",
-    command: windows ? "Write-Output (21+21)" : "echo $((21+21))",
+    // Qualify the cmdlet to avoid scanning every installed PowerShell module
+    // on a cold runner. The marker is computed, so echoing input cannot pass.
+    command: windows
+      ? "Microsoft.PowerShell.Utility\\Write-Output ('OC-result-'+(21+21))"
+      : "echo OC-result-$((21+21))",
   });
   assert.equal(info.running, true);
   await assert.rejects(api.create(args), { code: "terminal_exists" });
   await api.resize({ ...at, cols: 80, rows: 20 });
-  await until(async () => (await api.replay(at)).data.includes("42"));
+  await until(async () =>
+    stripVTControlCharacters((await api.replay(at)).data).includes("OC-result-42"),
+  );
+  stop();
+  if (windows) {
+    t.diagnostic(`ConPTY: prompt=${promptMs}ms result=${resultMs}ms from create`);
+    assert.ok(promptMs !== undefined && resultMs !== undefined);
+  }
   assert.equal((await api.list({ projectDir: args.projectDir })).terminals[0]?.title, "测试");
   permission.trusted = false;
   await assert.rejects(api.input({ ...at, data: "x" }), { code: "not_trusted" });
@@ -208,6 +267,24 @@ setInterval(()=>{},500);
     await until(() => pids.every(gone));
     assert.ok(pids.every(gone));
   }
+});
+
+test("自然退出、关闭终端和关闭服务后，持有伪终端的 Node 进程能自行退出", async (t) => {
+  const cwd = await mkdtemp(join(tmpdir(), "oc-pty-exit-"));
+  t.after(() => rm(cwd, { recursive: true, force: true, maxRetries: 3 }));
+  // execFile rejects on timeout, signal or non-zero exit. A completed close()
+  // alone would miss a worker or pipe that keeps the event loop alive.
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [join(import.meta.dirname, "exit.ts")],
+    {
+      cwd,
+      timeout: 30000,
+      killSignal: "SIGKILL",
+      windowsHide: true,
+    },
+  );
+  assert.equal(stdout.trim(), "closed");
 });
 
 test("信任检查期间关闭终端或服务，不会延迟创建进程", async (t) => {

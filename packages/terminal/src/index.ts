@@ -8,6 +8,7 @@ import {
   type TerminalInfo,
 } from "@olivercode/contracts";
 import { type IPty, spawn } from "node-pty";
+import { conptyStartup } from "./conpty.ts";
 import { OutputFilter, Replay } from "./output.ts";
 import { endTree, systemTool } from "./tree.ts";
 import { LocalPages } from "./urls.ts";
@@ -66,6 +67,7 @@ interface Session {
   info: TerminalInfo;
   root: Root;
   child: IPty;
+  startup?: ReturnType<typeof conptyStartup>;
   history: Replay;
   flush: () => void;
   pages: LocalPages;
@@ -121,6 +123,8 @@ export function createTerminals(options: TerminalOptions): Terminals {
     const exit = Promise.withResolvers<void>();
     const session: Session = {
       child,
+      startup:
+        process.platform === "win32" ? conptyStartup((reply) => child.write(reply)) : undefined,
       info,
       root,
       history,
@@ -131,11 +135,13 @@ export function createTerminals(options: TerminalOptions): Terminals {
     };
     sessions.set(terminalId, session);
     const data = child.onData((raw) => {
+      session.startup?.receive(raw);
       pending += filter.push(raw);
       if (pending.length >= 32768) flush();
       else if (pending) timer ??= setTimeout(flush, 16);
     });
     const end = child.onExit(({ exitCode }) => {
+      session.startup?.finish();
       data.dispose();
       end.dispose();
       flush();
@@ -147,6 +153,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
     return session;
   }
   function close(session: Session) {
+    session.startup?.finish();
     session.closing ??= (async () => {
       if (session.info.running)
         await endTree(session.child.pid, () => !session.info.running, session.exit);
@@ -213,6 +220,10 @@ export function createTerminals(options: TerminalOptions): Terminals {
         }
         const session = attach(child, root, info);
         if (command) {
+          if (session.startup) {
+            await session.startup.ready;
+            running(session);
+          }
           try {
             child.write(`${command}\r`);
           } catch {
@@ -228,6 +239,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
           .catch(() => {})
           .then(async () => {
             running(session);
+            if (session.startup) await session.startup.ready;
             await trusted(session.root);
             running(session);
             try {
@@ -242,6 +254,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
       },
       async resize({ terminalId, cols, rows }) {
         const session = get(terminalId);
+        if (session.startup) await session.startup.ready;
         running(session);
         try {
           session.child.resize(cols, rows);
