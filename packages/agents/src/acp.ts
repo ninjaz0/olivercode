@@ -7,6 +7,8 @@ import {
   type CreateElicitationResponse,
   type LoadSessionRequest,
   type LoadSessionResponse,
+  type NewSessionRequest,
+  type NewSessionResponse,
   ndJsonStream,
   type PromptRequest,
   type PromptResponse,
@@ -83,6 +85,7 @@ class AcpAgent implements Agent {
   private stopping = false;
   private load = false;
   private modelKey?: string;
+  private preflight = false;
   private tools = new Map<string, ReturnType<typeof mergeTool>>();
   private cursors = new Map<string, Cursor>();
 
@@ -357,6 +360,7 @@ class AcpAgent implements Agent {
       const options = await this.call(this.rpc.request("session/options", { cwd: this.cwd })).catch(
         () => undefined,
       );
+      this.preflight = !!options?.configOptions?.length;
       this.models(options?.configOptions);
     }
   }
@@ -390,9 +394,24 @@ class AcpAgent implements Agent {
     this.models(options);
     return this.sessionId;
   }
-  async newSession() {
+  async newSession(settings: Settings = {}) {
+    // Only supply options on session/new if session/options advertised them.
+    // Some agents report their choices for the first time in the new session.
+    const initial = this.preflight && Object.keys(settings).length > 0;
+    if (initial) checkSettings(this.info.configOptions, settings);
+    const configOptions = initial
+      ? Object.entries(settings).map(([configId, value]) =>
+          typeof value === "boolean"
+            ? { configId, type: "boolean" as const, value }
+            : { configId, value },
+        )
+      : undefined;
     const result = await this.call(
-      this.rpc.request("session/new", { cwd: this.cwd, mcpServers: [] }),
+      this.rpc.request<NewSessionResponse, NewSessionRequest>("session/new", {
+        cwd: this.cwd,
+        mcpServers: [],
+        configOptions,
+      }),
     );
     return this.attach(result.sessionId, result.configOptions);
   }
@@ -441,6 +460,8 @@ class AcpAgent implements Agent {
         }),
       );
       this.models(result.configOptions);
+      if (!this.info.configOptions.some((o) => o.id === configId && o.currentValue === value))
+        throw new AgentError("unsupported_config");
     }
   }
   async steer(text: string, attachments?: Attachment[]) {

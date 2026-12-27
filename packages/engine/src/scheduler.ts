@@ -22,7 +22,7 @@ interface Connection {
   workDir: string;
   agentId: string;
   sessionId?: string;
-  emit?: (event: AgentEvent) => void;
+  route: { emit?: (event: AgentEvent) => void };
   timer?: NodeJS.Timeout;
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
@@ -75,21 +75,22 @@ export class Scheduler {
     ) {
       this.idle.delete(task.taskId);
       clearTimeout(saved.timer);
-      saved.emit = emit;
+      saved.route.emit = emit;
       return saved;
     }
     await this.discardProject(root);
     if (job.abort) return;
+    const route = { emit };
     const connection: Connection = {
       agentId: task.agentId,
       workDir: root,
-      emit,
-      agent: this.factory(task.agentId)(root, (e) => connection.emit?.(e)),
+      route,
+      agent: this.factory(task.agentId)(root, (e) => route.emit?.(e)),
     };
     return connection;
   }
   private park(taskId: string, connection: Connection) {
-    connection.emit = undefined;
+    connection.route.emit = undefined;
     connection.timer = setTimeout(() => this.discard(taskId), this.runtime.idleTimeoutMs);
     connection.timer.unref();
     this.idle.set(taskId, connection);
@@ -222,7 +223,7 @@ export class Scheduler {
     if (connection.sessionId) id = connection.sessionId;
     else if (sessionId && cursor) id = await agent.fork(sessionId, cursor);
     else if (sessionId) id = await agent.resume(sessionId);
-    else id = await agent.newSession();
+    else id = await agent.newSession(task.settings);
     connection.sessionId = id;
     this.db.transaction(() => {
       const current = this.ledger.task(task.taskId);

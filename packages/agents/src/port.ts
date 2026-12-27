@@ -38,7 +38,7 @@ export interface Agent {
   status(): Promise<AgentStatus>;
   login(methodId: string): Promise<void>;
   logout(): Promise<void>;
-  newSession(): Promise<string>;
+  newSession(settings?: Settings): Promise<string>;
   resume(sessionId: string): Promise<string>;
   fork(sessionId: string, cursor: Cursor): Promise<string>;
   setModel(modelId: string): Promise<void>;

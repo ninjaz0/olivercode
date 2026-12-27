@@ -112,7 +112,14 @@ const app = new AgentApp()
     return quota;
   })
   .onRequest("session/options", () => ({ configOptions }))
-  .onRequest("session/new", () => {
+  .onRequest("session/new", ({ params }) => {
+    for (const { configId, value } of params.configOptions ?? []) {
+      const item = configOptions.find((o) => o.id === configId);
+      if (!item || typeof item.currentValue !== typeof value)
+        throw new RequestError(-32602, "unknown initial setting");
+      item.currentValue = value;
+      log(`initial ${configId} ${value}`);
+    }
     const sessionId = randomUUID();
     log(`new ${sessionId}`);
     return { sessionId, configOptions };

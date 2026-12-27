@@ -749,8 +749,8 @@ test("session config before and during prompt, attachments on all three messages
   assert.equal(done.task.settings.permissions, "ask");
   const log = trace(agentDir);
   assert.ok(
-    log.indexOf("config effort high") >= 0 &&
-      log.indexOf("config effort high") < log.indexOf("prompt"),
+    log.indexOf("initial effort high") >= 0 &&
+      log.indexOf("initial effort high") < log.indexOf("prompt"),
   );
   assert.ok(log.includes("config permissions ask"));
   await send({
