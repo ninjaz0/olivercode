@@ -157,21 +157,27 @@ async function start() {
       if (dirty && (!win.isVisible() || win.isMinimized())) show();
       return win.isVisible() && !win.isMinimized();
     },
-    probe: (id) => win.webContents.send(channel.quit, id),
+    probe(id) {
+      if (quitSheet && (!win.isVisible() || win.isMinimized())) show();
+      win.webContents.send(channel.quit, id);
+    },
     askUI: () => shell({ type: "quit_requested" }),
     async askSystem() {
-      if (dirty) return false;
+      const draft = dirty;
       const count = system.count();
-      if (!count) return true;
+      if (!draft && !count) return true;
       const { response } = await prompt({
         type: "warning",
-        message: text.quitQuestion,
-        detail: text.unfinished(count),
-        buttons: [text.cancel, text.quit],
+        message: draft ? text.draftQuestion : text.quitQuestion,
+        detail: [draft && text.draftLoss, count && text.unfinished(count)]
+          .filter(Boolean)
+          .join("\n\n"),
+        buttons: draft ? [text.continueEditing, text.discardAndQuit] : [text.cancel, text.quit],
         cancelId: 0,
         defaultId: 0,
         noLink: true,
       });
+      if (draft && response !== 1 && !closing) show();
       return response === 1;
     },
     finish() {
@@ -317,8 +323,9 @@ async function start() {
   win.on("close", (event) => {
     if (finished) return;
     event.preventDefault();
-    if (closing || quitSheet) return;
+    if (closing) return;
     if (!opened || !settings.keepInTray) return requestExit();
+    if (quitSheet) return;
     void save();
     void log.write("window_hidden");
     win.hide();
@@ -331,10 +338,11 @@ async function start() {
   win.on("show", windowEvent);
   win.on("hide", () => {
     windowEvent();
-    void quitFlow.fallback();
+    // Restoring a draft from the tray can race an earlier hide notification.
+    if (!win.isVisible()) void quitFlow.fallback();
   });
   win.on("minimize", () => {
-    if (!quitSheet) void quitFlow.fallback();
+    if (win.isMinimized()) void quitFlow.fallback();
   });
   win.on("unresponsive", () => {
     unresponsive = true;
@@ -366,11 +374,11 @@ async function start() {
     Menu.buildFromTemplate(items).popup({ window: win });
   });
   win.webContents.on("render-process-gone", () => {
-    dirty = false;
-    quitSheet = false;
     void log.write("renderer_failed");
     preview.close();
     void quitFlow.lost();
+    dirty = false;
+    quitSheet = false;
     if (!closing && !replacing) rendererRecovery.crashed();
   });
   win.webContents.on("did-finish-load", () => {

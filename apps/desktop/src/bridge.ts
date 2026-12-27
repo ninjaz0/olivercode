@@ -31,7 +31,7 @@ import type { createSystem } from "./system.ts";
 import { text } from "./text.ts";
 import type { Grants } from "./transport.ts";
 import { titleBar } from "./window-state.ts";
-import { type Call, channel, errorCode, FilePath, invoke, respond } from "./wire.ts";
+import { type Call, channel, errorCode, FilePath, invoke, Layer, respond } from "./wire.ts";
 
 interface Options {
   win: BrowserWindow;
@@ -43,7 +43,7 @@ interface Options {
   settings(): AppSettings;
   setRealAI(enabled: boolean): Promise<void>;
   quit(): void;
-  quitReady(id: number): void;
+  quitReady(id: number, showing: boolean): void;
   quitSheet(shown: boolean, dirty: boolean): void;
   accepting(): boolean;
 }
@@ -421,19 +421,28 @@ export function attachBridge(options: Options) {
     }
     return reply;
   });
-  ipcMain.on(channel.quit, (event, id: unknown) => {
-    if (ours(event) && typeof id === "number" && Number.isSafeInteger(id)) options.quitReady(id);
+  // A readiness reply can reach us before the ordinary layer report. Never
+  // let the delayed dismissal of one sheet dismiss its replacement.
+  let latest: Layer | undefined;
+  function observe(event: IpcMainEvent, raw: unknown) {
+    if (!ours(event)) return;
+    const layer = Layer.safeParse(raw).data;
+    if (!layer || (layer.quit && !layer.modal)) return;
+    if (!latest || layer.revision > latest.revision) {
+      latest = layer;
+      preview.layer(layer.modal);
+      options.quitSheet(layer.quit, layer.dirty);
+    }
+    return layer;
+  }
+  ipcMain.on(channel.layer, observe);
+  ipcMain.on(channel.quit, (event, id: unknown, raw: unknown) => {
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) return;
+    const layer = observe(event, raw);
+    if (layer) options.quitReady(id, layer.quit || !!latest?.quit);
   });
-  ipcMain.on(channel.layer, (event, blocked: unknown, quit: unknown, dirty: unknown) => {
-    if (
-      !ours(event) ||
-      typeof blocked !== "boolean" ||
-      typeof quit !== "boolean" ||
-      typeof dirty !== "boolean"
-    )
-      return;
-    preview.layer(blocked);
-    options.quitSheet(blocked && quit, dirty);
+  win.webContents.on("did-navigate", () => {
+    latest = undefined;
   });
   win.webContents.on("did-start-navigation", (event) => {
     if (!event.isMainFrame || event.isSameDocument) return;

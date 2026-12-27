@@ -16,6 +16,13 @@ export const channel = {
   file: "oc:file",
   quit: "oc:quit",
 };
+export const Layer = z.strictObject({
+  revision: z.int().nonnegative(),
+  modal: z.boolean(),
+  quit: z.boolean(),
+  dirty: z.boolean(),
+});
+export type Layer = z.infer<typeof Layer>;
 export const FilePath = z.string().min(1).max(32767);
 export const endpoints = {
   ...services,

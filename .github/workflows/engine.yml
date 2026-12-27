@@ -22,7 +22,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Compile the Windows process launcher with MSVC
         if: runner.os == 'Windows'
-        run: node packages/launcher/build.ts --arm64
+        run: node packages/launcher/build.ts --arm64 --test
       - run: pnpm typecheck
       - run: pnpm lint
       # A lint failure must not hide what the tests would have found.

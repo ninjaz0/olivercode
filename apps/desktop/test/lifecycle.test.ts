@@ -105,13 +105,80 @@ test("a slow visible page wins before 4s and keeps its sheet through hiding or l
   await quit.fallback();
   quit.request();
   t.mock.timers.tick(30000);
-  assert.deepEqual(events, ["probe1", "ask"]);
+  quit.ready(2, true);
+  assert.deepEqual(events, ["probe1", "ask", "probe2"]);
   quit.sheet(false);
   quit.request();
-  quit.ready(2);
+  quit.ready(3);
   quit.fromUI();
   quit.shutdown();
-  assert.deepEqual(events, ["probe1", "ask", "probe2", "ask", "stop"]);
+  assert.deepEqual(events, ["probe1", "ask", "probe2", "probe3", "ask", "stop"]);
+});
+
+test("a new quit survives dismissal in flight, with only one owner even if hidden", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const order of ["reply first", "dismissal first", "hidden after dismissal", "no reply"]) {
+    const events: string[] = [];
+    const quit = createQuitFlow({
+      needsConfirmation: () => true,
+      canAskUI: () => true,
+      probe: (id) => events.push(`probe${id}`),
+      askUI: () => events.push("ask"),
+      askSystem: async () => {
+        events.push("native");
+        return false;
+      },
+      finish: () => events.push("stop"),
+    });
+    quit.request();
+    quit.ready(1);
+    quit.sheet(true);
+    quit.request();
+    await quit.fallback(); // The previous sheet may still be visible.
+    if (order !== "reply first") quit.sheet(false);
+    if (order === "hidden after dismissal") await quit.fallback();
+    if (order === "no reply") t.mock.timers.tick(4000);
+    quit.ready(2, false);
+    if (order === "reply first") quit.sheet(false);
+    quit.ready(1);
+    quit.ready(2);
+    t.mock.timers.tick(30000);
+    const native = order === "hidden after dismissal" || order === "no reply";
+    assert.deepEqual(events, ["probe1", "ask", "probe2", native ? "native" : "ask"], order);
+  }
+});
+
+test("a repeat while the sheet is still open cannot reopen it after cancellation", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let asks = 0;
+  const quit = createQuitFlow({
+    needsConfirmation: () => true,
+    canAskUI: () => true,
+    probe: () => {},
+    askUI: () => asks++,
+    askSystem: () => assert.fail(),
+    finish: () => assert.fail(),
+  });
+  quit.request();
+  quit.ready(1);
+  quit.sheet(true);
+  quit.request();
+  quit.sheet(false);
+  quit.ready(2, true); // The page answered before the user clicked Cancel.
+  t.mock.timers.tick(30000);
+  assert.equal(asks, 1);
+  assert.equal(quit.pending(), false);
+
+  quit.request();
+  quit.ready(3);
+  quit.sheet(true);
+  quit.request();
+  quit.sheet(false);
+  quit.request(); // An explicit request after Cancel supersedes the old check.
+  quit.ready(4, true);
+  quit.ready(5, false);
+  t.mock.timers.tick(30000);
+  assert.equal(asks, 3);
 });
 
 test("unresponsive or hidden pages yield to the system immediately", async (t) => {

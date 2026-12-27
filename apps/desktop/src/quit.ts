@@ -9,49 +9,64 @@ export function createQuitFlow(hooks: {
   finish(): void;
 }) {
   let state: "idle" | "requested" | "ui" | "sheet" | "native" | "closing" = "idle";
+  let rechecking = false;
   let attempt = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  function clearProbe() {
+    rechecking = false;
+    clearTimeout(timer);
+  }
   function finish() {
     if (state === "closing") return;
-    clearTimeout(timer);
+    clearProbe();
     state = "closing";
     hooks.finish();
   }
   async function fallback() {
     if (state !== "requested") return;
-    clearTimeout(timer);
+    clearProbe();
     state = "native";
     const confirmed = await hooks.askSystem().catch(() => false);
     if (state !== "native") return;
     if (confirmed) finish();
     else state = "idle";
   }
-  function request() {
-    // A subscribed renderer may still be waiting for its first task list.
-    // The host already knows whether there is work or a draft to protect.
-    if (state === "closing" || state === "native" || state === "sheet") return;
-    if (!hooks.needsConfirmation()) return finish();
-    // React can decline a request during another operation. A subsequent
-    // explicit request may retry the same owner until a sheet actually opens.
-    if (state === "ui" && hooks.canAskUI()) return hooks.askUI();
-    if (state !== "idle") return;
-    const id = ++attempt;
+  function waitForPage() {
     state = "requested";
-    if (!hooks.canAskUI()) {
-      void fallback();
+    timer = setTimeout(fallback, 4000);
+  }
+  function request() {
+    if (state === "closing" || state === "native") return;
+    // The user may have dismissed the sheet before its report reaches us.
+    // Recheck the page without giving a second owner permission to ask.
+    if (state === "sheet" || state === "ui" || rechecking) {
+      rechecking = true;
+      hooks.probe(++attempt);
       return;
     }
-    timer = setTimeout(fallback, 4000);
+    // A subscribed renderer may still be waiting for its first task list.
+    // The host already knows whether there is work or a draft to protect.
+    if (!hooks.needsConfirmation()) return finish();
+    if (state !== "idle") return;
+    const id = ++attempt;
+    waitForPage();
+    if (!hooks.canAskUI()) return void fallback();
     hooks.probe(id);
   }
   return {
     request,
     fallback,
-    ready(id: number) {
-      if (state !== "requested" || id !== attempt) return;
+    ready(id: number, showing = false) {
+      if ((state !== "requested" && !rechecking) || id !== attempt) return;
+      clearProbe();
+      if (showing) {
+        // A newer dismissal can arrive before the reply that saw this sheet.
+        state = state === "requested" ? "idle" : "sheet";
+        return;
+      }
       if (!hooks.needsConfirmation()) return finish();
+      state = "requested";
       if (!hooks.canAskUI()) return void fallback();
-      clearTimeout(timer);
       state = "ui";
       hooks.askUI();
     },
@@ -62,7 +77,11 @@ export function createQuitFlow(hooks: {
     },
     sheet(visible: boolean) {
       if (visible && state === "ui") state = "sheet";
-      else if (!visible && state === "sheet") state = "idle";
+      else if (!visible && state === "sheet") {
+        // Only now is it safe to arm native fallback for a newer request.
+        if (rechecking) waitForPage();
+        else state = "idle";
+      }
     },
     fromUI() {
       if (state === "ui" || state === "sheet") finish();

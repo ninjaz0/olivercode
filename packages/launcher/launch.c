@@ -7,6 +7,8 @@
 #include <wchar.h>
 #include <stdlib.h>
 
+BOOL release_browsers(HANDLE job);
+
 static BOOL WINAPI console_event(DWORD type) {
     // A NULL handler would also make the child ignore Ctrl+C.
     return type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT;
@@ -121,9 +123,11 @@ int wmain(int argc, wchar_t **argv) {
     DWORD code = ERROR_CANCELLED;
     if (WaitForMultipleObjects(n, wait, FALSE, INFINITE) == WAIT_OBJECT_0)
         GetExitCodeProcess(pi.hProcess, &code);
-    TerminateJobObject(job, ERROR_CANCELLED);
+    BOOL released = release_browsers(job);
+    if (!released) TerminateJobObject(job, ERROR_CANCELLED);
     CloseHandle(job);
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    // The root may itself be the browser retained on a stop request.
+    if (!released) WaitForSingleObject(pi.hProcess, INFINITE);
     CloseHandle(pi.hProcess);
     return (int)code;
 }

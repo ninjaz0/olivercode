@@ -22,6 +22,10 @@ export const text = {
   interrupted: "任务已停下",
   deleted: "要删除文件，请查看后决定",
   quitQuestion: "退出 OliverCode？",
+  draftQuestion: "工具还没存好，确定退出吗？",
+  draftLoss: "退出后，没保存的工具修改会丢失。",
+  continueEditing: "继续改",
+  discardAndQuit: "放弃修改并退出",
   useRealAI: "使用我电脑上的 AI？",
   realAINote:
     "会启动这台电脑上已安装的 Codex 或 Claude Code，用你自己的账号和额度。模拟任务和真实任务分开保存，文件夹需要重新确认信任。切换后会重启任务引擎并关闭终端。",

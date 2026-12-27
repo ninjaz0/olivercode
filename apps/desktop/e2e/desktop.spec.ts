@@ -22,6 +22,7 @@ import { type AppClient, AppSettings } from "@olivercode/contracts";
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment, devDirectory } from "../src/config.ts";
+import { channel } from "../src/wire.ts";
 import { checkBoundaries, checkDrop } from "./boundaries.ts";
 import { type Fixture, fixture, readLog } from "./fixture.ts";
 
@@ -134,6 +135,14 @@ async function approve() {
 }
 async function requestQuit(desktop: ElectronApplication) {
   await desktop.evaluate(({ app }) => app.quit());
+}
+async function quitFromTray(desktop: ElectronApplication) {
+  await desktop.evaluate(() => {
+    const tray = Reflect.get(globalThis, "testTray") as Electron.Menu;
+    const quit = tray.items.find((item) => item.label === "退出");
+    if (!quit) throw new Error("missing_quit");
+    quit.click();
+  });
 }
 async function finish(desktop: ElectronApplication) {
   await expect
@@ -468,12 +477,7 @@ for (const phase of [
         )
         .toBe(true);
       await closeWindow(desktop);
-      await desktop.evaluate(() => {
-        const tray = Reflect.get(globalThis, "testTray") as Electron.Menu;
-        const quit = tray.items.find((item) => item.label === "退出");
-        if (!quit) throw new Error("missing_quit");
-        quit.click();
-      });
+      await quitFromTray(desktop);
     } else if (phase === "document" || phase === "snapshot") {
       await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
     } else if (phase === "assembly") {
@@ -606,6 +610,110 @@ async function newDraft() {
   await button("做一个工具").click();
   await page.getByRole("textbox", { name: "工具名字" }).fill("我的草稿");
 }
+
+// Delay just the cancellation report. React has already removed its sheet,
+// while the host still owns the previous snapshot. No sleep or timing guesses.
+async function holdCancellation(desktop: ElectronApplication) {
+  await page.evaluate(() => window.olivercode.settings.get({}));
+  await desktop.evaluate(({ ipcMain }, key) => {
+    const [report] = ipcMain.listeners(key) as ((
+      event: Electron.IpcMainEvent,
+      ...args: unknown[]
+    ) => void)[];
+    if (!report) throw new Error("missing_layer_listener");
+    ipcMain.off(key, report);
+    ipcMain.once(key, (event, ...args) => {
+      ipcMain.on(key, report);
+      Reflect.set(globalThis, "releaseLayer", () => report(event, ...args));
+    });
+  }, channel.layer);
+  await button("继续改").click();
+  await expect(draftDialog()).toHaveCount(0);
+  await expect
+    .poll(() => desktop.evaluate(() => typeof Reflect.get(globalThis, "releaseLayer")))
+    .toBe("function");
+}
+
+for (const order of ["迟到的隐藏", "迟到的取消", "取消和隐藏都迟到"] as const) {
+  test(`草稿退出请求保留到确认框出现，${order}`, async () => {
+    const desktop = await launch("engine");
+    await start();
+    await newDraft();
+    await closeWindow(desktop);
+    const held = order !== "迟到的隐藏";
+    if (held) {
+      await quitFromTray(desktop);
+      await expect(draftDialog()).toHaveCount(1);
+      await holdCancellation(desktop);
+    }
+    if (order !== "迟到的取消") {
+      await desktop.evaluate(({ BrowserWindow, ipcMain }, key) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        if (!win) throw new Error("missing_window");
+        ipcMain.prependOnceListener(key, () => {
+          if (!win.isVisible()) throw new Error("window_not_restored");
+          win.emit("hide");
+          Reflect.set(globalThis, "lateHide", true);
+        });
+      }, channel.quit);
+    }
+    await quitFromTray(desktop);
+    await expect(draftDialog()).toHaveCount(1);
+    if (order !== "迟到的取消")
+      expect(await desktop.evaluate(() => Reflect.get(globalThis, "lateHide"))).toBe(true);
+    if (held) {
+      await page.evaluate(() => window.olivercode.settings.get({}));
+      await desktop.evaluate(() => Reflect.get(globalThis, "releaseLayer")());
+    }
+    expect(await desktop.evaluate(() => Reflect.get(globalThis, "promptMessage"))).toBeUndefined();
+    await expect(page.getByRole("textbox", { name: "工具名字" })).toHaveValue("我的草稿");
+    await button("放弃修改").click();
+    await finish(desktop);
+  });
+}
+
+for (const task of [false, true]) {
+  test(`系统确认保留草稿，${task ? "同时说明未完成的任务" : "只说明草稿"}`, async () => {
+    const desktop = await launch("engine");
+    if (task) await create();
+    else await start();
+    await newDraft();
+    await page.evaluate(() => window.olivercode.settings.get({}));
+    await desktop.evaluate(({ BrowserWindow, dialog, ipcMain }, key) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!win) throw new Error("missing_window");
+      const prompts: Electron.MessageBoxOptions[] = [];
+      Reflect.set(globalThis, "nativePrompts", prompts);
+      dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
+        prompts.push(options ?? (_win as Electron.MessageBoxOptions));
+        return { response: prompts.length === 1 ? 0 : 1, checkboxChecked: false };
+      };
+      // Hand ownership to the OS just before the page's first reply is delivered.
+      ipcMain.prependOnceListener(key, () => win.emit("unresponsive"));
+    }, channel.quit);
+    const prompts = () => desktop.evaluate(() => Reflect.get(globalThis, "nativePrompts"));
+    await closeWindow(desktop);
+    await quitFromTray(desktop);
+    await expect.poll(prompts).toHaveLength(1);
+    const expected = {
+      message: "工具还没存好，确定退出吗？",
+      detail: task
+        ? "退出后，没保存的工具修改会丢失。\n\n有 1 个任务还没做完，退出后会停下，下次打开可以接着做。"
+        : "退出后，没保存的工具修改会丢失。",
+      buttons: ["继续改", "放弃修改并退出"],
+      defaultId: 0,
+      cancelId: 0,
+    };
+    expect(await prompts()).toMatchObject([expected]);
+    await expect(page.getByRole("textbox", { name: "工具名字" })).toHaveValue("我的草稿");
+    await expect(draftDialog().or(quitDialog())).toHaveCount(0);
+    await requestQuit(desktop);
+    await expect.poll(prompts).toMatchObject([expected, expected]);
+    await finish(desktop);
+    if (task) await checkStopped();
+  });
+}
+
 for (const task of [true, false]) {
   test(
     task
