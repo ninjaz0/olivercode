@@ -2,6 +2,17 @@
 // Sequence numbers belong to one engine database, across all tasks.
 import { z } from "zod";
 
+export * from "./app.ts";
+export * from "./files.ts";
+export * from "./service.ts";
+export * from "./settings.ts";
+export * from "./setup.ts";
+export * from "./shell.ts";
+export * from "./terminal.ts";
+export * from "./tools.ts";
+
+import { PermissionMode } from "./settings.ts";
+
 const id = z.string().min(1);
 const text = z.string().refine((s) => s.trim().length > 0);
 const time = z.int().nonnegative();
@@ -80,6 +91,9 @@ export const Capabilities = z.object({
   image: z.boolean().default(false),
   file: z.boolean().default(false),
   embeddedContext: z.boolean().default(false),
+  // The adapter has its own review mode that can back PermissionMode "auto".
+  autoReview: z.boolean().default(false),
+  compact: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof Capabilities>;
 export const LoginState = z.enum(["unknown", "authenticated", "unauthenticated", "not_required"]);
@@ -152,6 +166,8 @@ export const Approval = z.object({
   title: z.string(),
   options: z.array(PermissionOption),
   selected: id.optional(),
+  // Answered by the task's permission mode instead of the user.
+  automatic: z.boolean().optional(),
 });
 export type Approval = z.infer<typeof Approval>;
 export const Answer = z.record(
@@ -172,6 +188,8 @@ export const Cursor = z.object({
   anchor: z.record(z.string(), z.json()).optional(),
 });
 export type Cursor = z.infer<typeof Cursor>;
+export const Divider = z.enum(["agent_changed", "context_cleared", "context_compacted"]);
+export type Divider = z.infer<typeof Divider>;
 const entry = { entryId: id, taskId: id, turnId: id, at: time };
 export const Entry = z.discriminatedUnion("kind", [
   z.object({
@@ -205,6 +223,13 @@ export const Entry = z.discriminatedUnion("kind", [
     removed: z.boolean().optional(),
   }),
   z.object({ ...entry, kind: z.literal("usage"), usage: Usage }),
+  z.object({
+    ...entry,
+    kind: z.literal("divider"),
+    divider: Divider,
+    agentId: id.optional(),
+    modelId: id.optional(),
+  }),
 ]);
 export type Entry = z.infer<typeof Entry>;
 
@@ -270,6 +295,33 @@ export const Turn = z.object({
   skipped: z.array(Skip),
 });
 export type Turn = z.infer<typeof Turn>;
+// "active" is the normal list. The other boxes only change where a task is listed.
+export const TaskBox = z.enum(["active", "snoozed", "settled", "archived"]);
+export type TaskBox = z.infer<typeof TaskBox>;
+export const AgentCommand = z.object({ name: id, description: z.string().default("") });
+export type AgentCommand = z.infer<typeof AgentCommand>;
+// next_step: deliver at the next safe point if the adapter can steer, else after this turn.
+// now: steer at once if possible, else stop the turn and send as the next one.
+export const QueuedMessage = z.object({
+  queueId: id,
+  taskId: id,
+  at: time,
+  text,
+  attachments,
+  when: z.enum(["next_step", "now"]),
+  // Set after a stop, failure or restart. Nothing is sent until the user acts.
+  paused: z.boolean().default(false),
+});
+export type QueuedMessage = z.infer<typeof QueuedMessage>;
+export const Group = z.object({ groupId: id, name: text, createdAt: time });
+export type Group = z.infer<typeof Group>;
+export const ProjectAction = z.strictObject({
+  actionId: id,
+  name: text,
+  command: text,
+  openPreview: z.boolean().default(false),
+});
+export type ProjectAction = z.infer<typeof ProjectAction>;
 export const Task = z.object({
   taskId: id,
   projectDir: id,
@@ -289,9 +341,31 @@ export const Task = z.object({
   resetsAt: resetTime.optional(),
   quota: Quota,
   reason: z.string().optional(),
+  permission: PermissionMode.default("ask"),
+  box: TaskBox.default("active"),
+  wakeAt: time.optional(),
+  wakeOnQuota: z.boolean().default(false),
+  // The user asked for this one task to continue by itself when its quota resets.
+  autoResume: z.boolean().default(false),
+  groupId: id.optional(),
+  folderMissing: z.boolean().default(false),
+  commands: z.array(AgentCommand).default([]),
+  // The task ahead of this one in the same folder, set only while queued.
+  waitingFor: id.optional(),
+  // Short facts for lists, kept by the engine so a list never has to load conversations.
+  progress: z.object({ current: time, total: time, label: z.string() }).optional(),
+  pending: z.string().optional(),
+  summary: z.object({ files: time, additions: time, deletions: time }).optional(),
+  startedAt: time.optional(),
+  endedAt: time.optional(),
 });
 export type Task = z.infer<typeof Task>;
-export const Conversation = z.object({ task: Task, turns: z.array(Turn), entries: z.array(Entry) });
+export const Conversation = z.object({
+  task: Task,
+  turns: z.array(Turn),
+  entries: z.array(Entry),
+  queue: z.array(QueuedMessage).default([]),
+});
 export type Conversation = z.infer<typeof Conversation>;
 
 const command = { commandId: id };
@@ -313,6 +387,11 @@ export const Command = z.discriminatedUnion("type", [
     taskId: id,
     text,
     modelId: id.optional(),
+    permission: PermissionMode.optional(),
+    groupId: id.optional(),
+    // From tools.prepare. The engine copies those files in after the first snapshot,
+    // so undoing the turn removes them again.
+    seedId: id.optional(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("continue"), text: text.optional() }),
   z.strictObject({
@@ -337,6 +416,73 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({ ...taskCommand, type: z.literal("pin"), pinned: z.boolean() }),
   z.strictObject({ ...taskCommand, type: z.literal("mark_read"), unread: z.boolean() }),
   z.strictObject({ ...taskCommand, type: z.literal("delete") }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("enqueue"),
+    queueId: id,
+    text,
+    attachments,
+    when: z.enum(["next_step", "now"]),
+  }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("edit_queued"),
+    queueId: id,
+    text,
+    attachments,
+  }),
+  z.strictObject({ ...taskCommand, type: z.literal("remove_queued"), queueId: id }),
+  z.strictObject({ ...taskCommand, type: z.literal("send_queued"), queueId: id }),
+  // Same task and history, new adapter session with a bounded summary of what came before.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("switch_agent"),
+    agentId: id,
+    modelId: id.optional(),
+    settings: Settings.optional(),
+  }),
+  z.strictObject({ ...taskCommand, type: z.literal("clear_context") }),
+  z.strictObject({ ...taskCommand, type: z.literal("compact") }),
+  // Drops the user message `entryId` and everything after it. With `files`, conflicts work as in undo.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("rewind"),
+    entryId: id,
+    files: z.boolean(),
+    overwrite: z.array(id).optional(),
+    confirmMixedChanges: z.boolean().optional(),
+  }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("set_permission"),
+    permission: PermissionMode,
+  }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("set_box"),
+    box: TaskBox,
+    wakeAt: time.optional(),
+    wakeOnQuota: z.boolean().optional(),
+  }),
+  z.strictObject({ ...taskCommand, type: z.literal("set_auto_resume"), enabled: z.boolean() }),
+  z.strictObject({ ...taskCommand, type: z.literal("set_group"), groupId: id.nullable() }),
+  // scope "folder" moves every task that used the old path.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("relocate"),
+    projectDir: id,
+    scope: z.enum(["task", "folder"]),
+  }),
+  z.strictObject({ ...command, type: z.literal("save_group"), groupId: id, name: text }),
+  z.strictObject({ ...command, type: z.literal("delete_group"), groupId: id }),
+  z.strictObject({
+    ...command,
+    type: z.literal("save_project"),
+    projectDir: id,
+    pinned: z.boolean().optional(),
+    actions: z.array(ProjectAction).max(50).optional(),
+  }),
+  z.strictObject({ ...command, type: z.literal("untrust"), projectDir: id }),
   z.strictObject({ ...command, type: z.literal("cleanup") }),
   // Use the conflicts from the previous receipt and a NEW commandId to confirm.
   z.strictObject({
@@ -361,8 +507,27 @@ export const Command = z.discriminatedUnion("type", [
   }),
 ]);
 export type Command = z.infer<typeof Command>;
+export const SearchHit = z.object({
+  taskId: id,
+  entryId: id.optional(),
+  title: z.string(),
+  snippet: z.string(),
+  at: time,
+});
+export type SearchHit = z.infer<typeof SearchHit>;
 export const Query = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("tasks") }),
+  z.strictObject({
+    type: z.literal("search"),
+    text,
+    limit: z.int().min(1).max(200).optional(),
+  }),
+  // The whole task: before its first kept turn, after its last one.
+  z.strictObject({ type: z.literal("task_changes"), taskId: id }),
+  z.strictObject({ type: z.literal("task_diff"), taskId: id, path: id }),
+  z.strictObject({ type: z.literal("projects") }),
+  z.strictObject({ type: z.literal("groups") }),
+  z.strictObject({ type: z.literal("storage") }),
   z.strictObject({ type: z.literal("conversation"), taskId: id }),
   z.strictObject({ type: z.literal("changes"), ...identity }),
   z.strictObject({ type: z.literal("undo_preview"), ...identity }),
@@ -388,7 +553,17 @@ export const Receipt = z.object({
 });
 export type Receipt = z.infer<typeof Receipt>;
 const agent = { status: AgentStatus, quota: Quota };
-const project = { projectDir: id, trusted: z.boolean(), recoveryPending: z.boolean() };
+const project = {
+  projectDir: id,
+  trusted: z.boolean(),
+  recoveryPending: z.boolean(),
+  pinned: z.boolean().default(false),
+  missing: z.boolean().default(false),
+  actions: z.array(ProjectAction).default([]),
+  lastUsedAt: time.optional(),
+};
+export const Project = z.object(project);
+export type Project = z.infer<typeof Project>;
 const event = { seq: time, at: time };
 export const EngineEvent = z.discriminatedUnion("type", [
   z.object({ ...event, type: z.literal("task"), task: Task }),
@@ -404,6 +579,16 @@ export const EngineEvent = z.discriminatedUnion("type", [
   z.object({ ...event, type: z.literal("agent"), ...agent }),
   z.object({ ...event, type: z.literal("project"), ...project }),
   z.object({ ...event, type: z.literal("receipt"), receipt: Receipt }),
+  // The task's complete queue, in order.
+  z.object({
+    ...event,
+    type: z.literal("queue"),
+    taskId: id,
+    messages: z.array(QueuedMessage),
+  }),
+  z.object({ ...event, type: z.literal("entries_removed"), taskId: id, entryIds: z.array(id) }),
+  z.object({ ...event, type: z.literal("group"), group: Group }),
+  z.object({ ...event, type: z.literal("group_deleted"), groupId: id }),
 ]);
 export type EngineEvent = z.infer<typeof EngineEvent>;
 export const Response = z.discriminatedUnion("type", [
@@ -425,6 +610,17 @@ export const Response = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("project"), ...project }),
   z.object({ type: z.literal("agents"), agents: z.array(z.object(agent)) }),
+  z.object({ type: z.literal("search"), hits: z.array(SearchHit) }),
+  z.object({ type: z.literal("task_changes"), ...Changes.shape }),
+  z.object({ type: z.literal("task_diff"), ...FileDiff.shape }),
+  z.object({ type: z.literal("projects"), projects: z.array(Project) }),
+  z.object({ type: z.literal("groups"), groups: z.array(Group) }),
+  z.object({
+    type: z.literal("storage"),
+    snapshotBytes: time,
+    databaseBytes: time,
+    oldestSnapshotAt: time.optional(),
+  }),
 ]);
 export type Response = z.infer<typeof Response>;
 export interface EnginePort {

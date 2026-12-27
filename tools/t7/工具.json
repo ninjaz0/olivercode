@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "图片批量改名",
+  "description": "看图认内容，按规则起名字",
+  "category": "image",
+  "icon": "img",
+  "author": "",
+  "prompts": [
+    "认出文件夹里每张图的内容，按「{命名规则}」改名。保留扩展名，重名加序号，跳过系统不允许的字符，不覆盖文件。认不准的放到「待确认」里。先列出新旧文件名对照表，再按表改名。最后检查文件数量有没有变。"
+  ],
+  "blanks": [
+    {
+      "name": "命名规则",
+      "type": "text",
+      "value": "颜色_品名",
+      "options": [],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "codex",
+    "permission": "edit",
+    "after": "result"
+  }
+}

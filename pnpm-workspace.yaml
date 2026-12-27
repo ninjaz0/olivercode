@@ -3,3 +3,6 @@ packages:
   - apps/*
 autoInstallPeers: false
 strictPeerDependencies: true
+onlyBuiltDependencies:
+  - electron
+  - node-pty

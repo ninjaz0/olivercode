@@ -1,0 +1,65 @@
+.web-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  container-type: inline-size;
+}
+.web-panel .addr input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  padding: 0;
+}
+.web-panel .addr:focus-within {
+  box-shadow: 0 0 0 2px var(--blue);
+}
+.web-panel > .rd {
+  padding: 4px 12px;
+}
+.web-panel .seg {
+  flex: none;
+}
+.web-page {
+  background: var(--bg3);
+}
+.web-page .web {
+  transition: none;
+}
+.web-page .web-host {
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+}
+.web-page .web-field {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+.web-page .web-field i {
+  font-style: normal;
+  padding: 7px 10px;
+  font-size: 13px;
+  line-height: 18px;
+  height: 34px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+}
+@container (width < 440px) {
+  .web-panel .tl {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+  .web-panel .addr {
+    padding-inline: 6px;
+  }
+  .web-panel .seg.sm button {
+    padding-inline: 5px;
+  }
+  .web-panel .web .in2 {
+    grid-template-columns: 1fr;
+  }
+}

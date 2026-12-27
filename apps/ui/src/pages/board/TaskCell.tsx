@@ -1,0 +1,280 @@
+import type { Task, Turn } from "@olivercode/contracts";
+import { memo, type RefObject, useEffect, useRef, useState } from "react";
+import { useClient } from "../../app/client.tsx";
+import { go } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
+import { isWaiting, statusOf } from "../../app/status.ts";
+import { useApp } from "../../app/store.ts";
+import {
+  Button,
+  Done,
+  Failed,
+  Icon,
+  IconButton,
+  LineCount,
+  Meter,
+  Spinner,
+  Waiting,
+} from "../../kit/basic.tsx";
+import { cx } from "../../kit/cx.ts";
+import { baseName, issue } from "../settings/operations.ts";
+import { agentName, shared } from "../settings/text.ts";
+import { useAction } from "../settings/useAction.ts";
+import { Activity } from "./Activity.tsx";
+import { ApprovalActions } from "./Approval.tsx";
+import { BoardUndo } from "./BoardUndo.tsx";
+import { age, type PendingEntry, pendingEntry, timeOf } from "./model.ts";
+import { QuestionActions } from "./Question.tsx";
+import { t } from "./text.ts";
+import { useConversation } from "./useRequest.ts";
+
+export function Badge({ task }: { task: Task }) {
+  const { tone, text } = statusOf(task);
+  return (
+    <span className="f" title={text} role="img" aria-label={text}>
+      {tone === "wait" ? (
+        <Waiting />
+      ) : tone === "done" ? (
+        <Done />
+      ) : tone === "run" ? (
+        <Spinner />
+      ) : tone === "bad" ? (
+        <Failed />
+      ) : (
+        <Icon name="clock" size="s" />
+      )}
+    </span>
+  );
+}
+
+export const Elapsed = memo(function Elapsed({ task }: { task: Task }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), task.state === "running" ? 1000 : 60000);
+    return () => clearInterval(timer);
+  }, [task.state]);
+  return <span className="k3 n t12">{age(task, now)}</span>;
+});
+
+export function AgentIcon({ id }: { id: string }) {
+  const name =
+    id === "codex"
+      ? "codex"
+      : id === "claude" || id === "claude-code"
+        ? "claude"
+        : id === "anti" || id === "antigravity"
+          ? "anti"
+          : "spark";
+  return <Icon name={name} />;
+}
+
+export function Reading({ failed, retry }: { failed: boolean; retry: () => void }) {
+  return (
+    <div className="board-reading">
+      {failed ? (
+        <>
+          {t.readFailed}
+          <Button size="sm" onClick={retry}>
+            {shared.retry}
+          </Button>
+        </>
+      ) : (
+        <>
+          <Spinner />
+          {shared.loading}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Progress({ task, turn }: { task: Task; turn?: Turn }) {
+  const steps = turn?.steps ?? [];
+  const step = steps.findIndex((s) => s.status === "in_progress");
+  const progress =
+    task.progress ??
+    (step >= 0
+      ? { current: step + 1, total: steps.length, label: steps[step]?.content }
+      : undefined);
+  return progress?.total ? (
+    <>
+      <b className="n">
+        {progress.current}/{progress.total}
+      </b>
+      <Meter percent={(100 * (progress.current - 0.5)) / progress.total} width={96} />
+      <span className="k2 el" title={progress.label}>
+        {progress.label}
+      </span>
+    </>
+  ) : (
+    <span className="k2 el">{progress?.label || statusOf(task).text}</span>
+  );
+}
+
+function useQuotaReset(task: Task) {
+  const reset = task.state === "quota_exhausted" && task.resetsAt ? Date.parse(task.resetsAt) : 0;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!(reset > now)) return;
+    const delay = Math.min(Math.max(1, reset - Date.now() + 1), 2_147_483_647);
+    const timer = setTimeout(() => setNow(Date.now()), delay);
+    return () => clearTimeout(timer);
+  }, [reset, now]);
+  return reset > now ? reset : 0;
+}
+
+const Footer = memo(function Footer({
+  task,
+  entry,
+  turn,
+  box,
+}: {
+  task: Task;
+  entry?: PendingEntry;
+  turn?: Turn;
+  box: RefObject<HTMLElement | null>;
+}) {
+  const { engine } = useClient();
+  const { settings } = useSettings();
+  const { taskId, state, summary } = task;
+  const ahead = useApp((s) => (task.waitingFor ? s.tasks.get(task.waitingFor)?.title : undefined));
+  const [dialog, setDialog] = useState<Turn>();
+  const reset = useQuotaReset(task);
+  const stop = state === "running" || state === "queued";
+  const { busy, run } = useAction(task, stop ? t.stopFailed : t.resumeFailed);
+  const open = () => go({ page: "task", taskId });
+  if (task.folderMissing || (isWaiting(task) && !entry))
+    return (
+      <>
+        <b className="am el">{statusOf(task).text}</b>
+        <span className="sp" />
+        <Button size="sm" onClick={open}>
+          {state === "login_required" ? t.login : t.open}
+        </Button>
+      </>
+    );
+  if (entry?.kind === "approval")
+    return <ApprovalActions key={entry.entryId} task={task} entry={entry} box={box} compact />;
+  if (entry?.kind === "question")
+    return <QuestionActions key={entry.entryId} task={task} entry={entry} compact />;
+  if (state === "completed")
+    return (
+      <>
+        {turn?.undone ? (
+          <span className="k2">{t.undone}</span>
+        ) : summary ? (
+          <>
+            <b className="n el">{t.fileCount(summary.files)}</b>
+            <LineCount added={summary.additions} removed={summary.deletions} />
+          </>
+        ) : (
+          <b className="gr">{t.done}</b>
+        )}
+        <span className="sp" />
+        {turn && (!turn.undone || turn.canRedo) && (
+          <Button size="sm" kind="outline" onClick={() => setDialog(turn)}>
+            {turn.undone ? t.redo : t.undo}
+          </Button>
+        )}
+        <Button
+          size="sm"
+          kind="primary"
+          onClick={() => go({ page: "task", taskId, panel: "changes" })}
+        >
+          {t.diff}
+        </Button>
+        {dialog && dialog === turn && (
+          <BoardUndo
+            task={task}
+            turnId={turn.turnId}
+            mode={turn.undone ? "redo" : "undo"}
+            onClose={() => setDialog(undefined)}
+          />
+        )}
+      </>
+    );
+  return (
+    <>
+      {state === "running" ? (
+        <Progress task={task} turn={turn} />
+      ) : (
+        <span className={cx("el", state === "failed" ? "rd b" : "k2")}>
+          {ahead
+            ? t.queue(ahead)
+            : reset
+              ? t.recoverAt(timeOf(reset, settings.clock))
+              : statusOf(task).text}
+        </span>
+      )}
+      <span className="sp" />
+      <Button
+        size="sm"
+        kind={stop ? undefined : "primary"}
+        disabled={busy || reset > 0}
+        onClick={() => void run(() => issue(engine, { type: stop ? "stop" : "continue", taskId }))}
+      >
+        {busy && <Spinner />}
+        {state === "queued" ? t.cancelQueue : stop ? t.stop : t.resume}
+      </Button>
+    </>
+  );
+});
+
+export const TaskCell = memo(function TaskCell({
+  task,
+  remove,
+  saving,
+}: {
+  task: Task;
+  remove: (id: string) => void;
+  saving: boolean;
+}) {
+  const { taskId } = task;
+  const { detail, failed, retry } = useConversation(taskId);
+  const entry = detail && pendingEntry(task, detail.entries);
+  const box = useRef<HTMLElement>(null);
+  return (
+    <section
+      aria-label={task.title || shared.untitled}
+      className={cx("cell pn", isWaiting(task) && "w8")}
+    >
+      <div className="ch">
+        <span className="av" title={agentName(task.agentId)}>
+          <AgentIcon id={task.agentId} />
+        </span>
+        <button
+          type="button"
+          className="ti"
+          title={task.projectDir}
+          onClick={() => go({ page: "task", taskId })}
+        >
+          <b className="el">{task.title || shared.untitled}</b>
+          <span className="el k3 t12">{baseName(task.projectDir)}</span>
+        </button>
+        <span className="sp" />
+        <Badge task={task} />
+        <Elapsed task={task} />
+        <IconButton
+          size="sm"
+          icon="x"
+          label={t.remove}
+          disabled={saving}
+          onClick={() => remove(taskId)}
+        />
+      </div>
+      {detail ? (
+        <Activity task={task} detail={detail} entry={entry} box={box} />
+      ) : (
+        <Reading failed={failed} retry={retry} />
+      )}
+      <div className="cf">
+        <Footer
+          task={task}
+          entry={entry}
+          turn={detail?.turns.findLast((turn) => turn.turnId === task.turnId)}
+          box={box}
+        />
+      </div>
+    </section>
+  );
+});

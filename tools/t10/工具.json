@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "翻译说明书",
+  "description": "按术语表翻，保留原来的排版",
+  "category": "writing",
+  "icon": "look",
+  "author": "",
+  "prompts": [
+    "把 {说明书} 翻成{语言}，术语按 {术语表} 来，排版不变。译文另存一份，保留章节编号、图注、表格、计量单位和警告。逐页检查遗漏和溢出，冲突或拿不准的术语单独列给我确认。"
+  ],
+  "blanks": [
+    {
+      "name": "说明书",
+      "type": "file",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "语言",
+      "type": "pick",
+      "value": "英文",
+      "options": ["英文", "日文", "韩文", "西班牙文"],
+      "sentence": ""
+    },
+    {
+      "name": "术语表",
+      "type": "file",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "claude",
+    "permission": "edit",
+    "after": "result"
+  }
+}

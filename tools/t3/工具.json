@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "会议纪要",
+  "description": "分成决定的事、谁来做、下次再议",
+  "category": "office",
+  "icon": "msg",
+  "author": "",
+  "prompts": [
+    "把 {录音文字} 整理成会议纪要，按「纪要格式.docx」另存一份，分成「决定的事」「谁来做」「下次再议」。负责人和期限没说清的写「待确认」，不要把提议当成决定。{要不要待办}"
+  ],
+  "blanks": [
+    {
+      "name": "录音文字",
+      "type": "file",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "要不要待办",
+      "type": "switch",
+      "value": "true",
+      "options": [],
+      "sentence": "另外列一张待办清单。"
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "claude",
+    "permission": "edit",
+    "after": "result"
+  }
+}

@@ -1,0 +1,59 @@
+body {
+  margin: 0;
+  color: #193733;
+  background: #f2f6ef;
+  font:
+    1rem / 1.7 "Microsoft YaHei",
+    sans-serif;
+}
+main {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  align-items: center;
+  gap: 3rem;
+  max-width: 64rem;
+  margin: auto;
+  padding: clamp(1rem, 6vw, 6rem);
+  min-height: 80vh;
+}
+h1 {
+  font-size: clamp(2rem, 6vw, 4rem);
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+.label,
+dt {
+  font-weight: 600;
+  color: #206353;
+}
+dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1rem;
+}
+dd,
+h2 {
+  margin: 0;
+}
+form {
+  display: grid;
+  background: white;
+  gap: 1rem;
+  padding: clamp(1rem, 5vw, 3rem);
+  border-radius: 1.5rem;
+}
+input,
+button {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.6rem;
+  font: inherit;
+  color: inherit;
+  border-radius: 0.5rem;
+  border: 1px solid #627874;
+}
+button {
+  background: #206353;
+  color: white;
+}

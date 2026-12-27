@@ -1,0 +1,22 @@
+{
+  "name": "@olivercode/desktop",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@olivercode/agents": "workspace:*",
+    "@olivercode/contracts": "workspace:*",
+    "@olivercode/engine": "workspace:*",
+    "@olivercode/files": "workspace:*",
+    "@olivercode/setup": "workspace:*",
+    "@olivercode/snapshots": "workspace:*",
+    "@olivercode/terminal": "workspace:*",
+    "@olivercode/tools": "workspace:*"
+  },
+  "devDependencies": {
+    "@olivercode/testing-agent": "workspace:*",
+    "@olivercode/ui": "workspace:*",
+    "@playwright/test": "1.66.1",
+    "electron": "45.8.2",
+    "vite": "8.4.6"
+  }
+}

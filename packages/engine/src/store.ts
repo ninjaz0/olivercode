@@ -7,17 +7,13 @@ import {
   type Cursor,
   EngineEvent,
   type Entry,
+  type Project,
   type Quota,
   type Receipt,
   Task,
   Turn,
 } from "@olivercode/contracts";
 import type { Journal } from "@olivercode/snapshots";
-export interface Project {
-  projectDir: string;
-  trusted: boolean;
-  recoveryPending: boolean;
-}
 export interface Status {
   status: AgentStatus;
   quota: Quota;

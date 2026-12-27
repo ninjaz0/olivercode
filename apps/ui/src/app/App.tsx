@@ -1,0 +1,391 @@
+import type { AppClient } from "@olivercode/contracts";
+import {
+  type CSSProperties,
+  lazy,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { Button, Empty } from "../kit/basic.tsx";
+import { cx } from "../kit/cx.ts";
+import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
+import { useClient } from "./client.tsx";
+import { command, failure } from "./commands.ts";
+import { Dialog } from "./Dialog.tsx";
+import { Header } from "./Header.tsx";
+import { currentRoute, go, type Route, useRoute } from "./route.ts";
+import { Search } from "./Search.tsx";
+import { Sidebar } from "./Sidebar.tsx";
+import { StatusBar } from "./StatusBar.tsx";
+import { useSettings } from "./settings.tsx";
+import { composing, useOperation, useSave } from "./shared.tsx";
+import { matchesShortcut, type ShortcutId } from "./shortcuts.ts";
+import { isBusy } from "./status.ts";
+import { useApp, useStore } from "./store.ts";
+import type { SaveTool } from "./TaskMenu.tsx";
+import { text } from "./text.ts";
+
+// One file per page, loaded when opened. Each page fills the grid cells it needs itself.
+const TaskPage = lazy(() => import("../pages/task/TaskPage.tsx"));
+const NewPage = lazy(() => import("../pages/start/NewPage.tsx"));
+const WelcomePage = lazy(() => import("../pages/start/WelcomePage.tsx"));
+const BoardPage = lazy(() => import("../pages/board/BoardPage.tsx"));
+const ToolsPage = lazy(() => import("../pages/tools/ToolsPage.tsx"));
+const SettingsPage = lazy(() => import("../pages/settings/SettingsPage.tsx"));
+
+function Page({ mac }: { mac: boolean }) {
+  const route = useRoute();
+  const store = useStore();
+  const found = useApp((s) => route.page !== "task" || s.tasks.has(route.taskId));
+  if (!found)
+    return (
+      <main className="mid pn">
+        <Empty>
+          {text.lostTask}{" "}
+          <Button size="sm" onClick={() => void store.refresh()}>
+            {text.retry}
+          </Button>
+        </Empty>
+      </main>
+    );
+  switch (route.page) {
+    case "task":
+      return <TaskPage key={route.taskId} taskId={route.taskId} />;
+    case "new":
+      return <NewPage mac={mac} />;
+    case "welcome":
+      return <WelcomePage />;
+    case "board":
+      return <BoardPage />;
+    case "tools":
+      return <ToolsPage />;
+    case "settings":
+      return <SettingsPage />;
+  }
+}
+interface Hooks {
+  onSaveTool?: SaveTool;
+  onImport?: () => void;
+}
+type Info = Awaited<ReturnType<AppClient["shell"]["info"]>>;
+function useMedia(query: string) {
+  const [matches, setMatches] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const media = matchMedia(query);
+    const change = () => setMatches(media.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, [query]);
+  return [matches, setMatches] as const;
+}
+export function App(props: Hooks) {
+  const client = useClient();
+  const [info, setInfo] = useState<Info>();
+  const [infoError, setInfoError] = useState(false);
+  const { page } = useRoute();
+  const { settings } = useSettings();
+  const { sidebar } = settings;
+  const windowRef = useRef<HTMLDivElement>(null);
+  const [systemDark, setSystemDark] = useMedia("(prefers-color-scheme: dark)");
+  const [narrow] = useMedia("(width < 1260px)");
+  const right = page === "tools" || (page === "task" && sidebar.rightOpen);
+  const side =
+    page === "tools" ||
+    page === "settings" ||
+    (page !== "welcome" && sidebar.open && !(right && narrow));
+  const dark = settings.theme === "dark" || (settings.theme === "system" && systemDark);
+  useEffect(() => {
+    let active = true;
+    void client.shell.info({}).then(
+      (i) => {
+        if (active) setInfo(i);
+      },
+      () => {
+        if (active) setInfoError(true);
+      },
+    );
+    const keyboard = () => windowRef.current?.setAttribute("data-keyboard", "");
+    const pointer = () => windowRef.current?.removeAttribute("data-keyboard");
+    window.addEventListener("keydown", keyboard, true);
+    window.addEventListener("pointerdown", pointer, true);
+    return () => {
+      active = false;
+      window.removeEventListener("keydown", keyboard, true);
+      window.removeEventListener("pointerdown", pointer, true);
+    };
+  }, [client]);
+  const mac = info?.platform === "darwin";
+  const style = {
+    "--title-left": `${info?.titleBar.left ?? 0}px`,
+    "--title-right": `${info?.titleBar.right ?? 138}px`,
+    "--title-height": `${Math.max(48, info?.titleBar.height ?? 0)}px`,
+    "--oc-width": `${page === "tools" ? 380 : (sidebar.rightWidth ?? 372)}px`,
+    "--scale": { small: 0.93, normal: 1, large: 1.1 }[settings.textSize],
+  } as CSSProperties;
+  return (
+    <div
+      ref={windowRef}
+      style={style}
+      className={cx("win", page === "board" && "pg-board", !side && "noside", !right && "noright")}
+      data-os={mac ? "mac" : "win"}
+      data-theme={dark ? "dark" : "light"}
+      data-motion={settings.motion}
+      data-page={page}
+    >
+      <ToastHost>
+        <Workspace
+          {...props}
+          mac={mac}
+          dark={dark}
+          right={right}
+          side={side}
+          version={info?.version}
+          infoError={infoError}
+          systemTheme={setSystemDark}
+        />
+      </ToastHost>
+    </div>
+  );
+}
+
+type WindowState = {
+  mac: boolean;
+  dark: boolean;
+  right: boolean;
+  side: boolean;
+  version?: string;
+  infoError: boolean;
+  systemTheme: (dark: boolean) => void;
+};
+function Workspace({
+  onSaveTool,
+  onImport,
+  mac,
+  dark,
+  side,
+  right,
+  version,
+  infoError,
+  systemTheme,
+}: Hooks & WindowState) {
+  const client = useClient();
+  const store = useStore();
+  const ready = useApp((s) => s.ready);
+  const syncError = useApp((s) => s.syncError);
+  const { settings } = useSettings();
+  const { sidebar } = settings;
+  const save = useSave();
+  const route = useRoute();
+  const { page } = route;
+  const taskArea = page === "new" || page === "task";
+  const toast = useToast();
+  const [search, setSearch] = useState(false);
+  const [quit, setQuit] = useState(false);
+  const [undo, setUndo] = useState<{ message: string; run: () => Promise<void> }>();
+  const remembered = useRef<Route>({ page: "new" });
+  const launched = useRef(false);
+  const lastRead = useRef<string>(undefined);
+  const { busy, run } = useOperation();
+  const unfinished = useApp((s) => (quit ? [...s.tasks.values()].filter(isBusy).length : 0));
+
+  useLayoutEffect(() => {
+    if (!ready || launched.current) return;
+    launched.current = true;
+    const { agents, tasks } = store.get();
+    const available = [...agents.values()].some(
+      ({ status: s }) =>
+        s.installed &&
+        (s.login === "authenticated" ||
+          s.login === "not_required" ||
+          (s.login === "unknown" && !s.capabilities.authStatus)),
+    );
+    // The browser seed has tasks but no installed programs or persisted preferences.
+    if (
+      !settings.welcomed &&
+      !available &&
+      (window.olivercode || !tasks.size) &&
+      currentRoute().page === "new"
+    )
+      go({ page: "welcome" });
+  }, [ready, store, settings.welcomed]);
+  useEffect(() => {
+    if (infoError) toast(text.windowInfo);
+  }, [infoError, toast]);
+  const routed = useEffectEvent((next: Route) => {
+    if (next.page === "new" || next.page === "task") remembered.current = next;
+    if (next.page !== "task") {
+      lastRead.current = undefined;
+      return;
+    }
+    if (next.panel && !sidebar.rightOpen) void save({ sidebar: { ...sidebar, rightOpen: true } });
+    if (lastRead.current === next.taskId) return;
+    lastRead.current = next.taskId;
+    if (store.get().tasks.get(next.taskId)?.unread)
+      void command(client.engine, { type: "mark_read", taskId: next.taskId, unread: false }).catch(
+        (e) => toast(failure(e)),
+      );
+  });
+  useEffect(() => {
+    if (ready) routed(route);
+  }, [route, ready]);
+
+  const quitNow = () =>
+    void run(async () => {
+      await client.shell.quit({});
+      setQuit(false);
+    }, text.quitFailed);
+  const shellEvent = useEffectEvent(
+    (event: Parameters<Parameters<AppClient["shell"]["subscribe"]>[0]>[0]) => {
+      if (event.type === "system_theme") systemTheme(event.dark);
+      else if (event.type === "go") {
+        if (event.to === "task") {
+          if (event.taskId) go({ page: "task", taskId: event.taskId });
+        } else go({ page: event.to });
+      } else if (event.type === "quit_requested") {
+        if (!ready || syncError || [...store.get().tasks.values()].some(isBusy)) setQuit(true);
+        else quitNow();
+      } else if (event.type === "window" && event.focused) void store.refresh();
+    },
+  );
+  useEffect(() => {
+    const unsubscribe = client.shell.subscribe((e) => shellEvent(e));
+    const focus = () => void store.refresh();
+    window.addEventListener("focus", focus);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", focus);
+    };
+  }, [client, store]);
+
+  const returnTask = () => {
+    const last = remembered.current;
+    if (last.page === "task" && store.get().tasks.has(last.taskId)) go(last);
+    else if (last.page === "new" && !last.scratch) go(last);
+    else go({ page: "new" });
+  };
+  function toggleSide() {
+    if (!taskArea) return;
+    void save({
+      sidebar: {
+        ...sidebar,
+        open: !side,
+        ...(!side && right && matchMedia("(width < 1260px)").matches && { rightOpen: false }),
+      },
+    });
+  }
+  function undoNow() {
+    if (!undo) return;
+    setUndo(undefined);
+    void undo.run().catch((e) => toast(failure(e)));
+  }
+  useEffect(() => {
+    if (!undo) return;
+    const timeout = setTimeout(() => setUndo(undefined), 6000);
+    return () => clearTimeout(timeout);
+  }, [undo]);
+  const key = useEffectEvent((e: KeyboardEvent) => {
+    if (e.defaultPrevented || composing(e) || hasLayer() || !ready || page === "welcome") return;
+    const match = (id: ShortcutId) => matchesShortcut(e, id, mac);
+    const editable =
+      e.target instanceof HTMLElement &&
+      (e.target.isContentEditable || !!e.target.closest("input,textarea,select,.xterm"));
+    if (match("search")) setSearch(true);
+    else if (match("new")) go({ page: "new" });
+    else if (match("scratch")) go({ page: "new", scratch: true });
+    else if (match("task")) returnTask();
+    else if (match("board")) go({ page: "board" });
+    else if (match("tools")) go({ page: "tools" });
+    else if (match("settings")) go({ page: "settings" });
+    else if (match("sidebar") && taskArea) toggleSide();
+    else if (match("undo") && undo && !editable) undoNow();
+    else if (route.page === "task" && (match("changes") || match("terminal"))) {
+      const panel = match("changes") ? "changes" : "terminal";
+      go({
+        page: "task",
+        taskId: route.taskId,
+        panel: right && panel === route.panel ? undefined : panel,
+      });
+    } else if (route.page === "task" && match("find")) go({ ...route, find: true });
+    else if (route.page === "task" && route.panel && e.key === "Escape" && !editable)
+      go({ page: "task", taskId: route.taskId });
+    else return;
+    e.preventDefault();
+  });
+  useEffect(() => {
+    const listener = (e: KeyboardEvent) => {
+      if (!e.repeat) key(e);
+    };
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  return (
+    <>
+      <Header
+        side={side}
+        right={right}
+        toggleSide={toggleSide}
+        toggleRight={() => void save({ sidebar: { ...sidebar, rightOpen: !right } })}
+        returnTask={returnTask}
+      />
+      {ready && taskArea && (
+        <Sidebar
+          search={() => setSearch(true)}
+          mac={mac}
+          offerUndo={(message, run) => setUndo({ message, run })}
+          onSaveTool={onSaveTool}
+        />
+      )}
+      {ready ? (
+        <Suspense
+          fallback={
+            <main className="pn oc-loading">
+              <Empty>{text.loading}</Empty>
+            </main>
+          }
+        >
+          <Page mac={mac} />
+        </Suspense>
+      ) : (
+        <main className="mid pn">
+          <Empty>
+            {syncError ? (
+              <Button onClick={() => void store.refresh()}>{text.retry}</Button>
+            ) : (
+              text.loading
+            )}
+          </Empty>
+        </main>
+      )}
+      <StatusBar version={version} />
+      {search && (
+        <Search mac={mac} dark={dark} close={() => setSearch(false)} onImport={onImport} />
+      )}
+      {quit && (
+        <Dialog
+          icon="logo"
+          title={text.quitTitle}
+          body={!ready || syncError ? text.offline : text.quitBody(unfinished)}
+          onClose={() => setQuit(false)}
+          confirm={text.quit}
+          danger
+          busy={busy}
+          onConfirm={quitNow}
+        />
+      )}
+      {undo && (
+        <div className="ly">
+          <div className="toast oc-undo" role="status">
+            {undo.message}
+            <button type="button" onClick={undoNow}>
+              {text.undo}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

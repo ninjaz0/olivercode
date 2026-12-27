@@ -1,0 +1,22 @@
+// Everything the interface can talk to. The desktop app and the mock both provide this.
+import { FilesApi } from "./files.ts";
+import type { EnginePort } from "./index.ts";
+import type { Client } from "./service.ts";
+import { SettingsApi } from "./settings.ts";
+import { SetupApi } from "./setup.ts";
+import { ShellApi } from "./shell.ts";
+import { TerminalApi } from "./terminal.ts";
+import { ToolsApi } from "./tools.ts";
+
+export const services = {
+  files: FilesApi,
+  terminal: TerminalApi,
+  tools: ToolsApi,
+  setup: SetupApi,
+  settings: SettingsApi,
+  shell: ShellApi,
+} as const;
+export type ServiceName = keyof typeof services;
+export type AppClient = { engine: EnginePort } & {
+  [K in ServiceName]: Client<(typeof services)[K]>;
+};

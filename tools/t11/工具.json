@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "找毛病再修",
+  "description": "先重现，再改，最后检查一遍",
+  "category": "code",
+  "icon": "tool",
+  "author": "",
+  "prompts": [
+    "现在的问题：{出了什么问题}。先想办法重现，记下操作、预期和实际结果，找到原因。",
+    "改好它，只改必要的地方。保留已有改动，给这个问题补一个回归测试。",
+    "用刚才重现的办法再试一遍，确认好了。告诉我改了哪些文件、跑了哪些检查，还有什么没验证。"
+  ],
+  "blanks": [
+    {
+      "name": "出了什么问题",
+      "type": "long",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "codex",
+    "permission": "edit",
+    "after": "result"
+  }
+}

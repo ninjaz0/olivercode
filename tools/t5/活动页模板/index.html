@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; form-action 'none'" />
+    <title>活动报名</title>
+    <link rel="stylesheet" href="活动.css" />
+  </head>
+  <body>
+    <main>
+      <section>
+        <p class="label">活动邀请</p>
+        <h1>活动名称</h1>
+        <p>在这里介绍活动内容、参加对象和需要准备的物品。</p>
+        <dl>
+          <dt>时间</dt><dd>活动日期与开始时间</dd>
+          <dt>地点</dt><dd>场地与到达方式</dd>
+        </dl>
+      </section>
+      <form>
+        <h2>报名参加</h2>
+        <label>称呼<input required name="name" autocomplete="name" maxlength="60" /></label>
+        <label>联系电话<input required type="tel" name="phone" autocomplete="tel" maxlength="24" /></label>
+        <label>参加人数<input required type="number" name="count" min="1" value="1" /></label>
+        <button disabled type="submit">报名尚未开放</button>
+        <small>当前为预览，不会提交信息。</small>
+      </form>
+    </main>
+  </body>
+</html>

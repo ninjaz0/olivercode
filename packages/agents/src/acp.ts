@@ -351,6 +351,8 @@ class AcpAgent implements Agent {
       quota: supported(caps.quota),
       logout: supported(caps.auth?.logout),
       authStatus: supported(caps.auth?.status),
+      autoReview: false,
+      compact: false,
     };
     this.info.loginMethods = (result.authMethods ?? [])
       .filter((m) => !("type" in m && m.type === "terminal"))

@@ -195,6 +195,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           task: ledger.task(q.taskId),
           turns: db.all("turns", q.taskId).map((r) => r.turn),
           entries: db.all("entries", q.taskId),
+          queue: [],
         };
       case "events": {
         const { firstSeq, latestSeq } = db.eventRange();
@@ -242,6 +243,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           return { type: "changes", ...(await store.changes(turn.before, turn.after)) };
         return { type: "diff", ...(await store.diff(turn.before, turn.after, q.path)) };
       }
+      default:
+        throw new Error("not_implemented");
     }
   }
   function enqueue(c: Enqueue, root?: string) {
@@ -444,6 +447,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         });
       }
       case "create":
+        // Until these work, refuse instead of quietly ignoring what the user asked for.
+        if (c.seedId || c.groupId || (c.permission && c.permission !== "ask"))
+          throw new Error("not_implemented");
         return enqueue(c, await canonical(c.projectDir));
       case "send":
       case "continue":
@@ -588,6 +594,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           return db.transaction(() => ledger.receipt(c, "failed", { error: reasonOf(e) }));
         }
       }
+      default:
+        throw new Error("not_implemented");
     }
   }
   async function send(input: Request) {

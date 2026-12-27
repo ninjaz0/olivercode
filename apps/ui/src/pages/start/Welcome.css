@@ -1,0 +1,22 @@
+.ctr > .welcome-body {
+  max-width: 560px;
+}
+.welcome-logo {
+  display: grid;
+  justify-items: center;
+  margin-bottom: 14px;
+}
+.welcome-row {
+  min-height: 62px;
+  overflow-wrap: anywhere;
+}
+.welcome-row b {
+  font-size: 14px;
+}
+.welcome-row .welcome-error {
+  color: var(--redink);
+}
+.welcome-start {
+  display: grid;
+  margin-top: 18px;
+}

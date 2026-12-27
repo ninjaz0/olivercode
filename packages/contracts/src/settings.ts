@@ -1,0 +1,88 @@
+// App settings, one JSON file. Every field has a default, so an old or partial file still opens.
+import { z } from "zod";
+import { id, none, type ServiceDef } from "./service.ts";
+
+// ask: every edit and command. edit: edits inside the folder run, everything else asks.
+// auto: the adapter's own review decides what to ask. all: never ask.
+export const PermissionMode = z.enum(["ask", "edit", "auto", "all"]);
+export type PermissionMode = z.infer<typeof PermissionMode>;
+export const AppSettings = z.object({
+  language: z.enum(["zh-CN"]).default("zh-CN"),
+  launchAtLogin: z.boolean().default(false),
+  keepInTray: z.boolean().default(true),
+  openAtLastPrompt: z.boolean().default(true),
+  folderOrder: z.enum(["recent", "manual"]).default("recent"),
+  confirmDelete: z.boolean().default(true),
+  confirmCloseTerminal: z.boolean().default(true),
+  quitShortcut: z.enum(["hold", "twice", "once"]).default("hold"),
+  theme: z.enum(["light", "dark", "system"]).default("system"),
+  textSize: z.enum(["small", "normal", "large"]).default("normal"),
+  codeFont: z.string().default(""),
+  wrapCode: z.boolean().default(false),
+  motion: z.enum(["off", "fast", "normal"]).default("fast"),
+  clock: z.enum(["24", "12"]).default("24"),
+  quotaDisplay: z.enum(["left", "used"]).default("left"),
+  notify: z
+    .object({
+      waiting: z.boolean().default(true),
+      finished: z.boolean().default(true),
+      failed: z.boolean().default(true),
+      quota: z.boolean().default(true),
+      system: z.boolean().default(true),
+      inApp: z.boolean().default(true),
+      sound: z.boolean().default(false),
+    })
+    .prefault({}),
+  followUp: z.enum(["next_step", "now"]).default("next_step"),
+  sendKey: z.enum(["enter", "mod_enter"]).default("enter"),
+  shrinkImages: z.boolean().default(true),
+  toolCalls: z.enum(["all", "failed", "folded", "result"]).default("all"),
+  openFilesIn: z.enum(["dialog", "panel"]).default("dialog"),
+  newTask: z
+    .object({
+      agentId: id.optional(),
+      modelId: id.optional(),
+      options: z.record(id, z.union([id, z.boolean()])).default({}),
+      permission: PermissionMode.default("ask"),
+      projectDir: id.optional(),
+    })
+    .prefault({}),
+  autoResumeQuota: z.boolean().default(false),
+  diff: z
+    .object({
+      layout: z.enum(["unified", "split"]).default("unified"),
+      colors: z.enum(["standard", "colorblind"]).default("standard"),
+      ignoreWhitespace: z.boolean().default(false),
+      collapsed: z.boolean().default(false),
+    })
+    .prefault({}),
+  keepBackupsDays: z.union([z.literal(7), z.literal(30), z.literal(0)]).default(30),
+  maxFileMegabytes: z.union([z.literal(16), z.literal(100), z.literal(500)]).default(100),
+  keepAwake: z.boolean().default(true),
+  resumeAfterRestart: z.boolean().default(false),
+  sidebar: z
+    .object({
+      group: z.enum(["progress", "folder", "group"]).default("progress"),
+      open: z.boolean().default(true),
+      hiddenFolders: z.array(id).default([]),
+      rightWidth: z.int().min(280).max(2000).optional(),
+      rightOpen: z.boolean().default(true),
+    })
+    .prefault({}),
+  board: z
+    .object({
+      columns: z.union([z.literal(2), z.literal(3)]).default(2),
+      taskIds: z.array(id).default([]),
+    })
+    .prefault({}),
+  welcomed: z.boolean().default(false),
+});
+export type AppSettings = z.infer<typeof AppSettings>;
+export const SettingsApi = {
+  methods: {
+    get: { input: none, output: AppSettings },
+    // Top-level fields given here replace the stored ones. Validated as a whole before saving.
+    set: { input: z.record(z.string(), z.json()), output: AppSettings },
+  },
+  events: z.object({ type: z.literal("changed"), settings: AppSettings }),
+} satisfies ServiceDef;

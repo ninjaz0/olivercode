@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "整理发票",
+  "description": "按公司分好文件夹，挑出重复的，给一张汇总表",
+  "category": "office",
+  "icon": "file",
+  "author": "",
+  "prompts": [
+    "把 {月份} 的发票按 {按什么分} 分好文件夹。号码和金额都一样的算重复，{重复的怎么办}。按「分类规则.md」核对，先保留原件。",
+    "照着「汇总模板.xlsx」填一张汇总表，放在同一个文件夹里。核对张数和金额，把不确定的单独列出来。"
+  ],
+  "blanks": [
+    {
+      "name": "月份",
+      "type": "date",
+      "value": "11 月",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "按什么分",
+      "type": "pick",
+      "value": "公司",
+      "options": ["公司", "日期", "类别"],
+      "sentence": ""
+    },
+    {
+      "name": "重复的怎么办",
+      "type": "pick",
+      "value": "先问我再删",
+      "options": ["先问我再删", "挪到「重复」里", "不用管"],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "claude",
+    "permission": "ask",
+    "after": "result"
+  }
+}

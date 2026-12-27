@@ -90,6 +90,8 @@ export function initialStatus(agentId: string): AgentStatus {
       quota: false,
       authStatus: false,
       logout: false,
+      autoReview: false,
+      compact: false,
     },
   };
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { type EngineEvent, TaskState } from "@olivercode/contracts";
+import { type EngineEvent, Project, TaskState } from "@olivercode/contracts";
 import { overlaps, pathKey } from "../src/paths.ts";
 import { transition } from "../src/state.ts";
 import { sqlite } from "../src/store.ts";
@@ -56,7 +56,7 @@ test("migration, transaction rollback and committed event order", (t) => {
   const path = join(root, "engine.sqlite");
   const emitted: EngineEvent[] = [];
   const db = sqlite(path, (event) => emitted.push(event));
-  const project = { projectDir: root, trusted: true, recoveryPending: false };
+  const project = Project.parse({ projectDir: root, trusted: true, recoveryPending: false });
   assert.throws(() =>
     db.transaction(() => {
       db.put("projects", root, project);

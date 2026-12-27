@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "去掉图片背景",
+  "description": "整批处理，存成透明底",
+  "category": "image",
+  "icon": "img",
+  "author": "",
+  "prompts": [
+    "把文件夹里的图片去掉背景，存成 {格式}，保留原尺寸和透明通道，原图留着。先试一张给我看，确认边缘后再批量处理，结果另存到「透明底」文件夹。没有可用的本地工具时先问我，不要上传图片或安装软件。"
+  ],
+  "blanks": [
+    {
+      "name": "格式",
+      "type": "pick",
+      "value": "PNG",
+      "options": ["PNG", "WebP"],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "codex",
+    "permission": "ask",
+    "after": "result"
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "商品文案",
+  "description": "标题、卖点、详情页三段",
+  "category": "writing",
+  "icon": "pen",
+  "author": "",
+  "prompts": [
+    "给 {商品} 写文案：10 个标题、5 条卖点、一段详情。语气{语气}，发在{发在哪}。参考「爆款标题参考.md」里的结构，不要编造参数、销量和功效。"
+  ],
+  "blanks": [
+    {
+      "name": "商品",
+      "type": "long",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "语气",
+      "type": "pick",
+      "value": "亲切",
+      "options": ["亲切", "专业", "有趣"],
+      "sentence": ""
+    },
+    {
+      "name": "发在哪",
+      "type": "pick",
+      "value": "淘宝",
+      "options": ["淘宝", "小红书", "抖音", "朋友圈"],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "claude",
+    "permission": "edit",
+    "after": "result"
+  }
+}

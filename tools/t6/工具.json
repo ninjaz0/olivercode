@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "网页加表单",
+  "description": "预约、报名、留言，填错会提醒",
+  "category": "web",
+  "icon": "list",
+  "author": "",
+  "prompts": [
+    "给 {哪个页面} 加一个{表单用途}表单，要填：{要填什么}。填错要提醒，手机上也要好看。沿用页面现有风格和提交方式。没有接口先问我，别把数据发到别处。用测试数据检查必填、格式错误和重复提交，保留填错时的输入。"
+  ],
+  "blanks": [
+    {
+      "name": "哪个页面",
+      "type": "text",
+      "value": "首页",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "表单用途",
+      "type": "pick",
+      "value": "预约",
+      "options": ["预约", "报名", "留言"],
+      "sentence": ""
+    },
+    {
+      "name": "要填什么",
+      "type": "text",
+      "value": "日期、人数、电话",
+      "options": [],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "codex",
+    "permission": "edit",
+    "after": "result"
+  }
+}

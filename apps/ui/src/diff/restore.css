@@ -1,0 +1,67 @@
+.oc-options {
+  margin: 12px -8px 10px;
+  max-height: min(220px, 34vh);
+  overflow: auto;
+}
+.oc-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  flex: 0 1 auto;
+}
+.oc-restore .pk > :last-child,
+.oc-skips .pk > :last-child {
+  flex: none;
+}
+.oc-check {
+  position: relative;
+}
+.oc-check input {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  opacity: 0;
+}
+.oc-check:hover {
+  background: var(--bg3);
+}
+.oc-check:has(input:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.oc-check input:checked + .cb {
+  background: var(--blue);
+  box-shadow: none;
+}
+.oc-check input:checked + .cb .i {
+  opacity: 1;
+}
+.oc-risk {
+  color: var(--redink);
+  background: var(--redbg);
+  border-radius: 12px;
+  padding: 8px;
+  margin: 8px 0;
+}
+.oc-risk .pk {
+  padding-inline: 4px;
+}
+.oc-skips {
+  color: var(--ink2);
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.oc-skips .pk {
+  min-height: 24px;
+  padding-inline: 0;
+}
+.oc-recovery {
+  flex-wrap: wrap;
+}
+.oc-recovery bdi {
+  display: block;
+}
+.oc-recovery .oc-path {
+  flex: 1 1 170px;
+}

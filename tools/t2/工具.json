@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "周报做成演示文稿",
+  "description": "8 页左右，表格自动画成图",
+  "category": "office",
+  "icon": "chart",
+  "author": "",
+  "prompts": [
+    "把 {周报文件} 做成演示文稿，{页数} 页，风格{风格}。按「公司模板.pptx」的版式另存一份，把占位文字换成周报里的事实。表格能画成图的都画成图，保留单位和时间范围。检查有没有文字溢出和数据不一致的地方。"
+  ],
+  "blanks": [
+    {
+      "name": "周报文件",
+      "type": "file",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "页数",
+      "type": "text",
+      "value": "8",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "风格",
+      "type": "pick",
+      "value": "简洁",
+      "options": ["简洁", "正式", "活泼"],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "claude",
+    "permission": "edit",
+    "after": "result"
+  }
+}

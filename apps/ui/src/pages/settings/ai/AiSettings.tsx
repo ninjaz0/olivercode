@@ -1,0 +1,491 @@
+import type { AgentStatus, Quota, SetupAgent } from "@olivercode/contracts";
+import { type ReactNode, useId, useRef, useState } from "react";
+import { useClient } from "../../../app/client.tsx";
+import { useSettings } from "../../../app/settings.tsx";
+import { Button, Empty, Icon, IconButton, Meter, Segmented, Toggle } from "../../../kit/basic.tsx";
+import { Sheet } from "../../../kit/overlay.tsx";
+import { AddDialog } from "./AddAiDialog.tsx";
+import {
+  AccountButtons,
+  Avatar,
+  account,
+  ErrorLine,
+  InstallButton,
+  iconOf,
+  Loading,
+  Progress,
+  summary,
+} from "./controls.tsx";
+import { ProgramForm } from "./ProgramForm.tsx";
+import { copy } from "./text.ts";
+import { useSetup, type View } from "./useSetup.ts";
+
+function Row({ label, hint, children }: { label: string; hint?: string; children?: ReactNode }) {
+  return (
+    <div className="sr">
+      <span>
+        {label}
+        {hint && <small className="m">{hint}</small>}
+      </span>
+      <span className="v">{children}</span>
+    </div>
+  );
+}
+
+function meters(quota?: Quota) {
+  if (quota?.kind !== "known") return [];
+  return quota.pools.flatMap((pool) =>
+    pool.meters.map((m) => {
+      const used =
+        m.usedPercent ??
+        (m.limit && m.limit > 0
+          ? m.remaining != null
+            ? (1 - m.remaining / m.limit) * 100
+            : m.used != null
+              ? (m.used / m.limit) * 100
+              : undefined
+          : undefined);
+      const left = used != null ? Math.round(100 - Math.min(100, Math.max(0, used))) : undefined;
+      const reset = m.resetsAt
+        ? new Date(m.resetsAt).toLocaleString("zh-CN", {
+            month: "numeric",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit",
+          })
+        : "";
+      return {
+        id: `${pool.poolId}/${m.meterId}`,
+        label: m.label ?? m.window ?? pool.label,
+        left,
+        reset,
+      };
+    }),
+  );
+}
+function QuotaRows({ quota, compact = false }: { quota?: Quota; compact?: boolean }) {
+  const { settings } = useSettings();
+  const items = meters(quota);
+  if (!items.length) return <span className={compact ? "k3" : "sr k3"}>{copy.unknown}</span>;
+  return (compact ? items.slice(0, 1) : items).map((m, i) => {
+    const value =
+      m.left === undefined ? undefined : settings.quotaDisplay === "left" ? m.left : 100 - m.left;
+    return (
+      <span className={compact ? "f n ai-gap" : "sr n ai-quota"} key={m.id}>
+        {!compact && <span className="el">{m.label || copy.visibleQuota(i + 1)}</span>}
+        {value === undefined ? (
+          <span className="k3">{copy.unknown}</span>
+        ) : (
+          <>
+            <Meter percent={value} width={compact ? 84 : undefined} low={(m.left ?? 100) < 30} />
+            <span>{value}%</span>
+          </>
+        )}
+        {!compact && m.reset && <span className="k3 t12">{copy.reset(m.reset)}</span>}
+      </span>
+    );
+  });
+}
+
+function Defaults({ status, view }: { status: AgentStatus; view: View }) {
+  const { settings, update } = useSettings();
+  const id = status.agentId;
+  const current = settings.newTask;
+  const { modelId: _model, ...common } = current;
+  const selected = current.agentId === id;
+  const options = selected ? current.options : {};
+  const model = selected ? current.modelId : undefined;
+  const configurable = status.configOptions.filter(
+    (o) => o.category !== "model" || !status.models.length,
+  );
+  if (!status.models.length && !configurable.length) return null;
+  const save = (key: string, value: string | boolean, isModel = false) => {
+    void view.act(id, copy.saving, copy.failedSave, () =>
+      update({
+        newTask: {
+          ...common,
+          agentId: id,
+          ...(isModel ? { modelId: String(value) } : model ? { modelId: model } : {}),
+          options: isModel ? options : { ...options, [key]: value },
+        },
+      }),
+    );
+  };
+  return (
+    <>
+      <h5>{copy.newTask}</h5>
+      <div className="gp">
+        {!!status.models.length && (
+          <Row label={copy.model}>
+            <Segmented
+              size="sm"
+              label={copy.model}
+              options={status.models.map((m) => ({ value: m.id, label: m.name }))}
+              value={model ?? status.models[0]?.id ?? ""}
+              onChange={(v) => save("model", v, true)}
+            />
+          </Row>
+        )}
+        {configurable.map((o) => (
+          <Row label={o.name} key={o.id}>
+            {o.type === "boolean" ? (
+              <Toggle
+                label={o.name}
+                checked={Boolean(options[o.id] ?? o.currentValue)}
+                onChange={(v) => save(o.id, v)}
+              />
+            ) : (
+              <Segmented
+                size="sm"
+                label={o.name}
+                options={o.options.flatMap((item) => {
+                  if (typeof item.value === "string")
+                    return [{ value: item.value, label: item.name }];
+                  if (!Array.isArray(item.options)) return [];
+                  return item.options.flatMap((choice) =>
+                    choice &&
+                    typeof choice === "object" &&
+                    "value" in choice &&
+                    typeof choice.value === "string" &&
+                    "name" in choice &&
+                    typeof choice.name === "string"
+                      ? [{ value: choice.value, label: choice.name }]
+                      : [],
+                  );
+                })}
+                value={String(options[o.id] ?? o.currentValue)}
+                onChange={(v) => save(o.id, v)}
+              />
+            )}
+          </Row>
+        ))}
+      </div>
+    </>
+  );
+}
+
+function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBack: () => void }) {
+  const { setup, shell } = useClient();
+  const { settings } = useSettings();
+  const formId = useId();
+  const [pending, setPending] = useState("");
+  const [edit, setEdit] = useState(false);
+  const [remove, setRemove] = useState(false);
+  const id = agent.agentId;
+  const engine = view.engineAgents.get(id);
+  const status = engine?.status;
+  const busy = view.busy.has(id) || view.installs.has(id);
+  const usable = agent.enabled && agent.state === "ready";
+  const choose = async () => {
+    const { paths } = await shell.pickFiles({ multiple: false });
+    if (paths[0]) await view.configure({ agentId: id, path: paths[0] });
+  };
+  const confirmRemove = async () => {
+    const success = await view.act(id, copy.deleting, copy.failedRemove, async () => {
+      await setup.removeCustom({ agentId: id });
+      await view.load(false);
+    });
+    if (success) onBack();
+  };
+  return (
+    <>
+      <div className="f ai-detail">
+        <IconButton label={copy.back} icon="cl" onClick={onBack} />
+        <Avatar icon={iconOf(id)} large />
+        <div>
+          <h2>{agent.name}</h2>
+          <span className="k3 n">{summary(agent, status)}</span>
+        </div>
+        <span className="sp" />
+        <Toggle
+          checked={agent.enabled}
+          label={copy.use(agent.name)}
+          onChange={(enabled) => {
+            if (!busy)
+              void view.act(id, copy.saving, copy.failedSave, () =>
+                view.configure({ agentId: id, enabled }),
+              );
+          }}
+        />
+      </div>
+      <ErrorLine message={view.errors.get(id)} />
+      {usable && (
+        <>
+          <div className="gp">
+            <Row label={account(status)}>
+              <AccountButtons detail view={view} agent={agent} />
+            </Row>
+          </div>
+          <h5 className="f ai-gap">
+            {settings.quotaDisplay === "left" ? copy.quota : copy.usedQuota}
+            {status?.capabilities.quota && (
+              <IconButton
+                icon="reload"
+                size="sm"
+                label={copy.refresh}
+                disabled={busy}
+                onClick={() =>
+                  void view.act(id, copy.checking, copy.failedQuota, () =>
+                    view.request(id, { type: "refresh_quota" }),
+                  )
+                }
+              />
+            )}
+          </h5>
+          <div className="gp">
+            <QuotaRows quota={engine?.quota} />
+          </div>
+          {status && <Defaults status={status} view={view} />}
+        </>
+      )}
+      <h5>{copy.program}</h5>
+      <div className="gp">
+        <Row label={copy.version} hint={summary(agent, status)}>
+          {view.installs.has(id) ? (
+            <Progress view={view} id={id} />
+          ) : (
+            <>
+              <Button
+                size="sm"
+                disabled={busy || !agent.enabled || view.loading}
+                onClick={() => void view.load(true)}
+              >
+                {view.loading ? copy.checking : copy.check}
+              </Button>
+              {agent.source === "builtin" && agent.enabled && !agent.pathChosen && (
+                <InstallButton view={view} items={[agent]} />
+              )}
+            </>
+          )}
+        </Row>
+        <Row label={copy.location} hint={agent.path ?? copy.unknown}>
+          {agent.source === "builtin" && agent.pathChosen && (
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void view.act(id, copy.checking, copy.failedSave, () =>
+                  view.configure({ agentId: id, path: null }),
+                )
+              }
+            >
+              {copy.auto}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => void view.act(id, copy.checking, copy.failedPick, choose)}
+          >
+            {copy.select}
+          </Button>
+        </Row>
+        <Row label={copy.args}>
+          <span className="k3 m el" title={agent.args.join(" ")}>
+            {agent.args.join(" ") || copy.none}
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => setEdit(true)}>
+            {copy.edit}
+          </Button>
+        </Row>
+        <Row label={copy.environment}>
+          <span className="k3 m el" title={agent.envNames.join("、")}>
+            {agent.envNames.join("、") || copy.none}
+          </span>
+          <Button size="sm" disabled={busy} onClick={() => setEdit(true)}>
+            {copy.edit}
+          </Button>
+        </Row>
+        {agent.source === "custom" && (
+          <Row label={agent.name}>
+            <Button size="sm" disabled={busy} onClick={() => setRemove(true)}>
+              {copy.remove}
+            </Button>
+          </Row>
+        )}
+      </div>
+      {edit && (
+        <Sheet
+          label={copy.program}
+          width={460}
+          className="ai-sheet"
+          onClose={() => {
+            if (!pending) setEdit(false);
+          }}
+        >
+          <h3>{copy.program}</h3>
+          <ProgramForm
+            view={view}
+            agent={agent}
+            formId={formId}
+            pending={pending}
+            setPending={setPending}
+            onSaved={() => setEdit(false)}
+          />
+          <div className="bs">
+            <Button size="lg" disabled={!!pending} onClick={() => setEdit(false)}>
+              {copy.cancel}
+            </Button>
+            <Button size="lg" kind="primary" type="submit" form={formId} disabled={!!pending}>
+              {pending || copy.save}
+            </Button>
+          </div>
+        </Sheet>
+      )}
+      {remove && (
+        <Sheet label={copy.remove} className="ai-sheet" onClose={() => setRemove(false)}>
+          <h3>{copy.removePrompt(agent.name)}</h3>
+          <ErrorLine message={view.errors.get(id)} />
+          <div className="bs">
+            <Button size="lg" disabled={busy} onClick={() => setRemove(false)}>
+              {copy.cancel}
+            </Button>
+            <Button size="lg" kind="danger" disabled={busy} onClick={() => void confirmRemove()}>
+              {busy ? copy.deleting : copy.remove}
+            </Button>
+          </div>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+export function AiSettings({
+  initialAgentId,
+  initialAdd = false,
+}: {
+  initialAgentId?: string;
+  initialAdd?: boolean;
+} = {}) {
+  const view = useSetup();
+  const { settings } = useSettings();
+  const [selected, setSelected] = useState(initialAgentId);
+  const [adding, setAdding] = useState(initialAdd);
+  const table = useRef<HTMLTableElement>(null);
+  const current = view.agents?.find((a) => a.agentId === selected);
+  const items =
+    view.agents?.filter(
+      (a) =>
+        !["buddy", "trae"].includes(a.agentId) ||
+        a.state !== "missing" ||
+        a.pathChosen ||
+        view.installs.has(a.agentId),
+    ) ?? [];
+  const updates = items.filter(
+    (a) => a.source === "builtin" && a.enabled && !a.pathChosen && a.state !== "missing",
+  );
+  const back = () => {
+    setSelected(undefined);
+    requestAnimationFrame(() =>
+      table.current
+        ?.querySelector<HTMLButtonElement>(`button[data-agent="${CSS.escape(selected ?? "")}"]`)
+        ?.focus(),
+    );
+  };
+  return (
+    <div className="ai-setup">
+      <ErrorLine message={view.loadError} retry={() => void view.load(true)} />
+      {!view.agents && view.loading ? (
+        <Loading>{copy.loading}</Loading>
+      ) : current ? (
+        <Details key={current.agentId} agent={current} view={view} onBack={back} />
+      ) : (
+        <>
+          <div className="f ai-heading">
+            <h2>{copy.title}</h2>
+            <span className="sp" />
+            <IconButton
+              icon="reload"
+              size="sm"
+              label={copy.check}
+              disabled={view.loading}
+              onClick={() => void view.load(true)}
+            />
+            <InstallButton all view={view} items={updates} />
+            <Button size="sm" onClick={() => setAdding(true)}>
+              <Icon name="plus" size="s" />
+              {copy.add}
+            </Button>
+          </div>
+          {!items.length ? (
+            <Empty>{copy.empty}</Empty>
+          ) : (
+            <div className="gp">
+              <table className="tb" ref={table}>
+                <thead>
+                  <tr>
+                    <th>{copy.name}</th>
+                    <th>{copy.account}</th>
+                    <th>{settings.quotaDisplay === "left" ? copy.quota : copy.usedQuota}</th>
+                    <th>{copy.version}</th>
+                    <th aria-label={copy.settings} />
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((a) => {
+                    const id = a.agentId;
+                    const engine = view.engineAgents.get(id);
+                    return (
+                      <tr key={id}>
+                        <td>
+                          <span className="f ai-name">
+                            <Avatar icon={iconOf(id)} />
+                            <b>{a.name}</b>
+                          </span>
+                          <ErrorLine message={view.errors.get(id)} />
+                        </td>
+                        <td className="k2">
+                          {view.busy.has(id) ? (
+                            <Loading>{view.busy.get(id)}</Loading>
+                          ) : a.state === "ready" && a.enabled ? (
+                            account(engine?.status)
+                          ) : a.enabled ? (
+                            copy.unknown
+                          ) : (
+                            copy.disabled
+                          )}
+                        </td>
+                        <td>
+                          <QuotaRows
+                            compact
+                            quota={a.enabled && a.state === "ready" ? engine?.quota : undefined}
+                          />
+                        </td>
+                        <td className="n k2">
+                          {view.installs.has(id) ? (
+                            <Progress view={view} id={id} />
+                          ) : (
+                            summary(a, engine?.status)
+                          )}
+                        </td>
+                        <td>
+                          <Button
+                            size="sm"
+                            data-agent={id}
+                            aria-label={copy.manage(a.name)}
+                            onClick={() => {
+                              setSelected(id);
+                              requestAnimationFrame(() =>
+                                document
+                                  .querySelector<HTMLButtonElement>(".ai-detail button")
+                                  ?.focus(),
+                              );
+                            }}
+                          >
+                            {copy.settings}
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </>
+      )}
+      {adding && <AddDialog view={view} onClose={() => setAdding(false)} />}
+    </div>
+  );
+}
+export default AiSettings;

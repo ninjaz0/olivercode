@@ -1,0 +1,38 @@
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { TestContext } from "node:test";
+import { createSetup, type SetupOptions } from "../src/index.ts";
+
+export async function put(path: string, content: string | Uint8Array) {
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, content, { mode: 0o700 });
+  return path;
+}
+
+export async function fixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "oc-setup-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const bin = join(root, "测试 程序");
+  const dataDir = join(root, "data");
+  const homeDir = join(root, "home");
+  const task = join(root, "task");
+  await mkdir(homeDir);
+  const options: SetupOptions = {
+    system: { platform: "darwin", path: bin, homeDir, projectDirs: () => [task], systemBins: [] },
+    dataDir,
+    run: async () => {
+      throw new Error("unexpected_runner");
+    },
+    download: async () => {
+      throw new Error("unexpected_download");
+    },
+  };
+  function start() {
+    const service = createSetup(options);
+    t.after(() => service.close());
+    return service;
+  }
+  const adapters = { codex: join(bin, "codex-acp"), claude: join(bin, "claude-agent-acp") };
+  return { root, bin, dataDir, homeDir, task, options, start, adapters };
+}

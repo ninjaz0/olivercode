@@ -1,0 +1,146 @@
+.ai-sheet h3 {
+  margin-top: 0;
+}
+.ai-gap {
+  gap: 8px;
+}
+.ai-error {
+  gap: 8px;
+  padding: 6px 14px;
+  overflow-wrap: anywhere;
+}
+.ai-sheet .ai-error {
+  padding-inline: 0;
+}
+.ai-sheet .pk {
+  min-height: 46px;
+}
+.ai-sheet .ai-rows {
+  margin: 12px -8px 0;
+  max-height: calc(100vh - 250px);
+  overflow: auto;
+}
+.ai-sheet .ai-import .pk {
+  min-height: 44px;
+}
+.ai-rows .pk:focus-visible {
+  outline-offset: -2px;
+}
+.ai-plan,
+.ai-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+.ai-plan {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ai-form {
+  margin-inline: 8px;
+}
+.ai-form .fld {
+  min-width: 0;
+  flex: 1;
+}
+.ai-form textarea.fld {
+  min-height: 60px;
+}
+.ai-form fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.ai-form legend {
+  padding: 0;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--ink2);
+}
+.ai-form .fg {
+  margin-bottom: 10px;
+}
+.ai-sheet .btn:focus-visible,
+.ai-setup .btn:focus-visible,
+.ai-setup .sw:focus-visible {
+  outline-offset: -2px;
+}
+.ai-sheet:has(:focus-visible),
+.ai-sheet:focus-visible {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-sheet,
+  .ai-setup .spin,
+  .ai-sheet .spin {
+    animation: none;
+  }
+}
+.ai-setup .ai-heading {
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.ai-detail {
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.ai-setup .ai-heading h2,
+.ai-setup .ai-detail h2 {
+  margin: 0;
+}
+.ai-setup .ai-detail,
+.ai-setup .tb td,
+.ai-setup .sr {
+  overflow-wrap: anywhere;
+}
+.ai-setup .sr small.m {
+  user-select: text;
+}
+.ai-name {
+  gap: 10px;
+}
+.ai-setup .tb td:last-child {
+  text-align: right;
+}
+.ai-setup .tb .ai-error {
+  padding: 4px 0;
+}
+.ai-quota .bar {
+  flex: 1;
+}
+.ai-quota > span:first-child {
+  width: 100px;
+}
+.ai-quota .n,
+.ai-quota .t12 {
+  text-align: right;
+}
+.ai-setup .sr .v .seg {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.ai-setup .sr .v .seg button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.ai-sheet .ai-import .pk {
+  position: relative;
+  cursor: pointer;
+}
+.ai-import .pk:hover {
+  background: var(--bg3);
+}
+.ai-import input {
+  position: absolute;
+  opacity: 0;
+}
+.ai-import .pk:has(input:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.ai-sheet .btn.p:focus-visible,
+.ai-setup .btn.p:focus-visible,
+.ai-setup .sw:focus-visible {
+  outline-offset: 2px;
+}

@@ -7,10 +7,11 @@
     "node": ">=24.14 <25"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && pnpm --filter @olivercode/ui typecheck",
     "lint": "biome check .",
-    "test": "node --test \"packages/*/test/*.test.ts\"",
-    "dev:cli": "pnpm --filter @olivercode/dev-cli start"
+    "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\" \"apps/ui/src/**/*.test.ts\"",
+    "dev:cli": "pnpm --filter @olivercode/dev-cli start",
+    "dev:ui": "pnpm --filter @olivercode/ui dev"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

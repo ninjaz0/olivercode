@@ -1,0 +1,125 @@
+.settings-side .st1 .btn {
+  justify-content: flex-start;
+}
+.settings-side .lst {
+  padding: 0 8px 8px;
+}
+.settings-search {
+  padding: 0 8px 6px;
+}
+.settings-main .set {
+  position: relative;
+}
+.settings-busy {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  top: 25px;
+  right: 0;
+}
+.settings-content {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow-wrap: anywhere;
+}
+.settings-content[aria-busy="true"] button {
+  cursor: wait;
+}
+.settings-content h2,
+.settings-action h3 {
+  font-weight: 600;
+}
+.settings-content h2 + h5 {
+  margin-top: 0;
+}
+.settings-content .gp + .gp {
+  margin-top: 12px;
+}
+.settings-content .sr > span:not(.v) {
+  min-width: 0;
+}
+.settings-content .sr .v {
+  flex: none;
+  max-width: 70%;
+}
+.settings-content .sr[aria-pressed="true"] .v {
+  color: var(--blueink);
+}
+.settings-content .m,
+.settings-action .path {
+  user-select: text;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.settings-action .sr {
+  padding: 6px 0;
+}
+.settings-content .sr:focus-visible {
+  outline-offset: -3px;
+}
+.settings-content .settings-select {
+  max-width: 100%;
+}
+.settings-option {
+  overflow-wrap: anywhere;
+}
+.settings-option small {
+  display: block;
+  font-size: 12px;
+}
+.settings-project-actions {
+  gap: 8px;
+}
+.settings-content .gp:has(> .settings-project-actions:only-child) {
+  box-shadow: none;
+  overflow: visible;
+}
+.settings-project {
+  padding: 4px 14px 14px 52px;
+  background: var(--bg2);
+}
+.settings-project .gh {
+  padding: 12px 0 6px;
+}
+.settings-action .fg {
+  margin: 12px 0;
+}
+.settings-main .md .pv {
+  --day: var(--canvas);
+  --day-panel: var(--raise);
+  --night: var(--tm);
+  --night-panel: color-mix(in srgb, var(--tm) 87%, var(--raise));
+  --p: var(--day-panel);
+  background: var(--day);
+}
+.win[data-theme="dark"] .settings-main .md .pv {
+  --day: color-mix(in srgb, var(--ink) 95%, var(--bg));
+  --day-panel: var(--ink);
+  --night: var(--canvas);
+  --night-panel: var(--bg3);
+}
+.settings-main .md .pv[data-sample="dark"] {
+  background: var(--night);
+  --p: var(--night-panel);
+}
+.settings-main .md .pv[data-sample="system"] {
+  background: linear-gradient(110deg, var(--day) 50%, var(--night) 50%);
+  --p: color-mix(in srgb, var(--day) 68%, var(--night));
+}
+.settings-main :is(.sw, .btn, .ib, .seg button),
+.settings-side :is(.btn, .ib) {
+  transition-property: transform, opacity;
+}
+.settings-main[data-motion="fast"] .sw::after {
+  transition-duration: 120ms;
+}
+.settings-main[data-motion="off"] .sw::after,
+.settings-main .sr:focus-visible .sw::after {
+  transition: none;
+}
+.settings-main :focus-visible:active {
+  transform: none;
+}

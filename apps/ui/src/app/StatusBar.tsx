@@ -1,0 +1,162 @@
+import { useState } from "react";
+import { Icon, Meter, Spinner } from "../kit/basic.tsx";
+import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
+import { counts } from "./Header.tsx";
+import { meters } from "./quota.ts";
+import { useRoute } from "./route.ts";
+import { useSettings } from "./settings.tsx";
+import { agentIcon, agentName, clock } from "./shared.tsx";
+import { useApp, useStore } from "./store.ts";
+import { text } from "./text.ts";
+
+function Backup({ id }: { id: string }) {
+  const { settings } = useSettings();
+  const turnId = useApp((s) => s.tasks.get(id)?.turnId);
+  const turn = useApp((s) => s.details.get(id)?.turns.findLast((t) => t.turnId === turnId));
+  const phase = useApp((s) => s.details.get(id)?.progress?.phase);
+  const backup = useApp((s) => s.details.get(id)?.backup);
+  if (phase === "before")
+    return (
+      <span className="g">
+        <Spinner />
+        {text.backing}
+      </span>
+    );
+  const value = turn?.undone
+    ? text.undone
+    : backup && backup.turnId === turnId
+      ? text.backup(clock(backup.at, settings.clock))
+      : turn?.before
+        ? text.backed
+        : null;
+  return (
+    value && (
+      <span className="g">
+        <Icon name="undo" size="s" />
+        {value}
+      </span>
+    )
+  );
+}
+export function resetTime(time: string, mode: "12" | "24") {
+  const date = new Date(time);
+  return text.reset(
+    date.toDateString() === new Date().toDateString() ? clock(+date, mode) : text.monthDay(date),
+  );
+}
+export function QuotaList() {
+  const { settings } = useSettings();
+  const agents = useApp((s) => s.agents);
+  return (
+    <>
+      {[...agents].map(([id, { quota }]) => {
+        const list = meters(quota, settings.quotaDisplay);
+        return (
+          <div className="oc-agent" key={id}>
+            <div className="f">
+              <Icon name={agentIcon(id)} />
+              <b className="el">{agentName(id)}</b>
+              {!list.length && (
+                <>
+                  <span className="sp" />
+                  <span className="k3 t12">{text.unknownQuota}</span>
+                </>
+              )}
+            </div>
+            {list.map((m) => (
+              <div key={m.key} className="oc-meter n t12">
+                <span className="el k2" title={m.title}>
+                  {m.title}
+                </span>
+                {m.percent === undefined ? <span /> : <Meter percent={m.percent} low={m.low} />}
+                <b className="el" title={m.value}>
+                  {m.value}
+                </b>
+                <span className="k3 el">{m.reset && resetTime(m.reset, settings.clock)}</span>
+              </div>
+            ))}
+          </div>
+        );
+      })}
+      {!agents.size && <div className="none">{text.unknownQuota}</div>}
+    </>
+  );
+}
+export function StatusBar({ version }: { version?: string }) {
+  const route = useRoute();
+  const { settings } = useSettings();
+  const store = useStore();
+  const error = useApp((s) => s.syncError);
+  const details = useApp((s) => route.page === "task" && s.detailErrors?.has(route.taskId));
+  const partial = useApp((s) => s.missingLists);
+  const agents = useApp((s) => s.agents);
+  const { running, queued } = counts(useApp((s) => s.tasks));
+  const [anchor, setAnchor] = useState<Anchor>();
+  const label = settings.quotaDisplay === "left" ? text.quota : text.usedQuota;
+  const known = [...agents]
+    .flatMap(([id, { quota }]) => {
+      const first = meters(quota, settings.quotaDisplay)[0];
+      return first && first.value !== text.unknown ? [{ id, ...first }] : [];
+    })
+    .slice(0, 2);
+  return (
+    <footer className="sb">
+      {error || details ? (
+        <button
+          className="g rd"
+          type="button"
+          onClick={() =>
+            void (details && !error && route.page === "task"
+              ? store.open(route.taskId)
+              : store.refresh())
+          }
+        >
+          <Icon name="reload" size="s" />
+          {error ? text.offline : text.detailFailed}
+        </button>
+      ) : partial ? (
+        <span className="rd el">{text.missingLists}</span>
+      ) : (
+        route.page === "task" && <Backup id={route.taskId} />
+      )}
+      <span className="sp" />
+      {route.page === "welcome" ? (
+        <span className="k2 n">{version}</span>
+      ) : (
+        <>
+          {route.page !== "board" && <span className="n">{text.working(running, queued)}</span>}
+          <button
+            type="button"
+            className="g"
+            aria-label={label}
+            aria-expanded={!!anchor}
+            onClick={(e) => setAnchor(anchorOf(e.currentTarget))}
+          >
+            {known.length
+              ? known.map((m) => (
+                  <span className="g n oc-mini" key={m.id}>
+                    <span className="el">{agentName(m.id).split(" ")[0]}</span>
+                    {m.percent !== undefined && (
+                      <Meter percent={m.percent} low={m.low} width={52} />
+                    )}
+                    {m.value}
+                  </span>
+                ))
+              : text.unknownQuota}
+          </button>
+          {anchor && (
+            <Popover
+              width={330}
+              label={label}
+              anchor={anchor}
+              align="end"
+              onClose={() => setAnchor(undefined)}
+            >
+              <QuotaList />
+            </Popover>
+          )}
+        </>
+      )}
+    </footer>
+  );
+}

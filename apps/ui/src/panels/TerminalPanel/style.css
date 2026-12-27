@@ -1,0 +1,103 @@
+.term-panel,
+.term-panes,
+.term-screen {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.term-panel,
+.term-screen {
+  flex-direction: column;
+}
+.term-panel {
+  container-type: inline-size;
+}
+.term-peek.pn {
+  flex: 1;
+  min-height: 150px;
+}
+.term-peek .none {
+  color: var(--ink);
+  background: var(--bg2);
+}
+.term-peek .ph button.el {
+  color: color-mix(in srgb, currentColor 70%, var(--tm));
+}
+.term-screen {
+  background: var(--tm);
+}
+.term-screen + .term-screen {
+  border-left: 1px solid color-mix(in srgb, var(--tm) 82%, var(--ink3));
+}
+.term-screen .tm {
+  overflow: hidden;
+  white-space: normal;
+  word-break: normal;
+  min-width: 0;
+}
+.term-screen:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.term-screen .tm .xterm {
+  height: 100%;
+}
+.term-screen .xterm textarea {
+  resize: none;
+}
+.term-tabs {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  min-width: 0;
+  scrollbar-width: none;
+}
+.term-tabs .seg {
+  flex: none;
+  max-width: 180px;
+}
+.term-tabs .seg button {
+  min-width: 0;
+  gap: 6px;
+}
+.term-tools .btn {
+  white-space: nowrap;
+}
+.term-paste {
+  max-height: 42vh;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.term-action .v {
+  max-width: 65%;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.term-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  background: var(--bg2);
+  color: var(--ink2);
+}
+@container (width < 440px) {
+  .term-tools {
+    gap: 2px;
+    padding-inline: 4px;
+  }
+  .term-tabs {
+    gap: 2px;
+  }
+  .term-tabs .seg {
+    max-width: 100%;
+  }
+  .term-tools .btn {
+    padding: 0 4px;
+  }
+  .term-screen .tm {
+    padding: 7px;
+  }
+}

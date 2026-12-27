@@ -1,0 +1,13 @@
+{
+  "name": "@olivercode/terminal",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "scripts": {
+    "postinstall": "node scripts/helper.ts"
+  },
+  "dependencies": {
+    "@olivercode/contracts": "workspace:*",
+    "node-pty": "1.1.0"
+  }
+}

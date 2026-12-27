@@ -1,0 +1,79 @@
+// What only the desktop main process can do: windows, dialogs, system, web preview.
+import { z } from "zod";
+import { done, id, none, type ServiceDef, time } from "./service.ts";
+
+export const PreviewState = z.object({
+  previewId: id,
+  url: z.string(),
+  title: z.string(),
+  loading: z.boolean(),
+  canGoBack: z.boolean(),
+  canGoForward: z.boolean(),
+  error: z.string().optional(),
+});
+export type PreviewState = z.infer<typeof PreviewState>;
+const bounds = z.strictObject({ x: z.number(), y: z.number(), width: time, height: time });
+const preview = { previewId: id };
+export const ShellApi = {
+  methods: {
+    info: {
+      input: none,
+      output: z.object({
+        version: z.string(),
+        platform: z.enum(["win32", "darwin", "linux"]),
+        // Space the system window buttons take in the title bar.
+        titleBar: z.object({ left: z.number(), right: z.number(), height: z.number() }),
+        homeDir: id,
+      }),
+    },
+    pickFolder: { input: none, output: z.object({ path: id.nullable() }) },
+    pickFiles: {
+      input: z.strictObject({ multiple: z.boolean(), imagesOnly: z.boolean().optional() }),
+      output: z.object({ paths: z.array(id) }),
+    },
+    pickSave: {
+      input: z.strictObject({ name: id, extension: id }),
+      output: z.object({ path: id.nullable() }),
+    },
+    // Only paths inside a trusted folder, http(s) addresses, or OliverCode's own folders.
+    openFile: {
+      input: z.strictObject({
+        projectDir: id,
+        path: z.string(),
+        with: z.enum(["default", "folder", "editor"]),
+      }),
+      output: done,
+    },
+    openUrl: { input: z.strictObject({ url: z.url() }), output: done },
+    exportLogs: { input: none, output: z.object({ path: id.nullable() }) },
+    setBadge: { input: z.strictObject({ waiting: time }), output: done },
+    notify: {
+      input: z.strictObject({ taskId: id, title: z.string(), body: z.string() }),
+      output: done,
+    },
+    quit: { input: none, output: done },
+    previewOpen: { input: z.strictObject({ ...preview, url: z.url() }), output: PreviewState },
+    previewBounds: {
+      input: z.strictObject({ ...preview, bounds, visible: z.boolean(), zoom: z.number() }),
+      output: done,
+    },
+    previewAct: {
+      input: z.strictObject({ ...preview, action: z.enum(["back", "forward", "reload", "stop"]) }),
+      output: done,
+    },
+    previewShot: { input: z.strictObject(preview), output: z.object({ data: z.base64() }) },
+    previewClose: { input: z.strictObject(preview), output: done },
+  },
+  events: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("preview"), state: PreviewState }),
+    // From notifications, the tray and the menu bar.
+    z.object({
+      type: z.literal("go"),
+      to: z.enum(["task", "new", "board", "tools", "settings"]),
+      taskId: id.optional(),
+    }),
+    z.object({ type: z.literal("quit_requested") }),
+    z.object({ type: z.literal("system_theme"), dark: z.boolean() }),
+    z.object({ type: z.literal("window"), focused: z.boolean(), visible: z.boolean() }),
+  ]),
+} satisfies ServiceDef;

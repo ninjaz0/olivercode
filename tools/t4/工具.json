@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "name": "合同挑问题",
+  "description": "标出对你不利、写得含糊的条款",
+  "category": "office",
+  "icon": "search",
+  "author": "",
+  "prompts": [
+    "看一遍 {合同}，我是{我是哪一方}。按「检查清单.md」逐项核对，标出对我不利、写得含糊、缺了的条款。每条注明原文位置、可能的影响和建议改法。把需要专业人士确认的事项单列，另存一份审阅记录，不改原件。"
+  ],
+  "blanks": [
+    {
+      "name": "合同",
+      "type": "file",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "我是哪一方",
+      "type": "pick",
+      "value": "甲方",
+      "options": ["甲方", "乙方"],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "claude",
+    "permission": "ask",
+    "after": "result"
+  }
+}

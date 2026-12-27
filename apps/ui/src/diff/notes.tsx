@@ -1,0 +1,183 @@
+import type { EnginePort } from "@olivercode/contracts";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Button, Icon, IconButton } from "../kit/basic.tsx";
+import { type CommentLine, cellId, visiblePath, visibleText } from "./display.ts";
+import { text } from "./text.ts";
+
+export interface LineNote {
+  taskId: string;
+  turnId: string;
+  scope: "turn" | "task";
+  path: string;
+  side: CommentLine["side"];
+  number: number;
+  lineText: string;
+  text: string;
+}
+// Return false or reject to keep the notes in the panel for a retry.
+export type SendNotes = (
+  notes: LineNote[],
+) => void | boolean | Promise<void> | Promise<boolean | undefined>;
+type Location = Omit<LineNote, "text">;
+type Draft = Location & { value: string; start: number; end: number };
+interface Review {
+  open: Map<string, boolean>;
+  seen: Set<string>;
+  active?: Draft;
+  notes: LineNote[];
+  sending?: boolean;
+  failed?: boolean;
+}
+
+function createReview() {
+  let state: Review = { open: new Map(), seen: new Set(), notes: [] };
+  const listeners = new Set<() => void>();
+  const drafts = new Map<string, Draft>();
+  function update(value: Partial<Review>) {
+    state = { ...state, ...value };
+    for (const l of listeners) l();
+  }
+  const key = (where: Location) => JSON.stringify([where.path, cellId(where)]);
+  function start(where: Location) {
+    const active = drafts.get(key(where)) ?? { ...where, value: "", start: 0, end: 0 };
+    drafts.set(key(where), active);
+    update({ active });
+  }
+  function close(draft: Draft, add: boolean) {
+    if (add && !draft.value.trim()) return;
+    drafts.delete(key(draft));
+    const { value, start: _start, end: _end, ...where } = draft;
+    update({
+      active: undefined,
+      notes: add ? [...state.notes, { ...where, text: value.trim() }] : state.notes,
+    });
+  }
+  async function send(onNotes: SendNotes) {
+    if (state.sending || !state.notes.length) return;
+    const batch = state.notes;
+    update({ sending: true, failed: false });
+    try {
+      const accepted = await onNotes(batch.map((n) => ({ ...n })));
+      if (accepted === false) update({ failed: true });
+      else update({ notes: state.notes.filter((n) => !batch.includes(n)) });
+    } catch {
+      update({ failed: true });
+    } finally {
+      update({ sending: false });
+    }
+  }
+  return {
+    get: () => state,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    start,
+    close,
+    send,
+    update,
+  };
+}
+const reviews = new WeakMap<EnginePort, Map<string, ReturnType<typeof createReview>>>();
+export function useReview(engine: EnginePort, id: string) {
+  const map = reviews.get(engine) ?? new Map<string, ReturnType<typeof createReview>>();
+  reviews.set(engine, map);
+  const review = map.get(id) ?? createReview();
+  map.set(id, review);
+  const state = useSyncExternalStore(review.subscribe, review.get);
+  return { ...state, ...review };
+}
+
+export function Editor({
+  draft,
+  close,
+}: {
+  draft: Draft;
+  close: (draft: Draft, add: boolean) => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [value, setValue] = useState(draft.value);
+  useLayoutEffect(() => {
+    const input = ref.current;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(draft.start, draft.end);
+    input.parentElement?.scrollIntoView({ block: "nearest" });
+  }, [draft]);
+  return (
+    <div className="note">
+      <input
+        ref={ref}
+        placeholder={text.note}
+        aria-label={text.note}
+        value={value}
+        onSelect={(e) => {
+          draft.start = e.currentTarget.selectionStart ?? 0;
+          draft.end = e.currentTarget.selectionEnd ?? 0;
+        }}
+        onChange={(e) => {
+          draft.value = e.currentTarget.value;
+          setValue(draft.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+          if (e.key === "Enter" || e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            close(draft, e.key === "Enter");
+          }
+        }}
+      />
+      <Button size="sm" onClick={() => close(draft, false)}>
+        {text.cancel}
+      </Button>
+      <Button size="sm" kind="primary" disabled={!value.trim()} onClick={() => close(draft, true)}>
+        {text.add}
+      </Button>
+    </div>
+  );
+}
+
+export function Notes({
+  review,
+  onNotes,
+}: {
+  review: ReturnType<typeof useReview>;
+  onNotes?: SendNotes;
+}) {
+  const { notes, sending, failed, update, send } = review;
+  if (!notes.length) return null;
+  return (
+    <div className="oc-notes">
+      {notes.map((n, index) => (
+        <div className="f" key={JSON.stringify([n.path, n.side, n.number, n.text, index])}>
+          <Icon name="msg" size="s" />
+          <span className="el" title={visiblePath(n.path)}>
+            {visiblePath(n.path)} · {text.line(n.side, n.number)}
+          </span>
+          <span className="el k2" title={visibleText(n.text)}>
+            {visibleText(n.text)}
+          </span>
+          <span className="sp" />
+          <IconButton
+            size="sm"
+            disabled={sending}
+            icon="x"
+            label={text.removeNote}
+            onClick={() => update({ notes: notes.filter((x) => x !== n) })}
+          />
+        </div>
+      ))}
+      {failed && (
+        <span role="alert" className="rd">
+          {text.noteError}
+        </span>
+      )}
+      {onNotes && (
+        <Button size="sm" disabled={sending} onClick={() => void send(onNotes)}>
+          {sending ? text.waiting : text.giveNotes(notes.length)}
+        </Button>
+      )}
+    </div>
+  );
+}

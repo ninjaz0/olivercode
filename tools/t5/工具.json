@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "name": "做一个活动页",
+  "description": "一页网页，手机也好看，带报名表",
+  "category": "web",
+  "icon": "web",
+  "author": "",
+  "prompts": [
+    "照着「活动页模板」做一个活动页：{活动名}，时间 {时间}，地点 {地点}。介绍：{介绍}。保留报名表和必填提示，没有报名接口时明确标成预览，不向外发送资料。",
+    "手机和电脑都打开检查一遍。核对时间和地点，检查报名表能否用键盘填写，告诉我怎么打开页面。"
+  ],
+  "blanks": [
+    {
+      "name": "活动名",
+      "type": "text",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "时间",
+      "type": "date",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "地点",
+      "type": "text",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    },
+    {
+      "name": "介绍",
+      "type": "long",
+      "value": "",
+      "options": [],
+      "sentence": ""
+    }
+  ],
+  "commands": [],
+  "defaults": {
+    "agentId": "codex",
+    "permission": "edit",
+    "after": "preview"
+  }
+}

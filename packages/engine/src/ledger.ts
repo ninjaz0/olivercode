@@ -3,6 +3,7 @@ import type { AgentEvent } from "@olivercode/agents";
 import {
   type Command,
   Entry,
+  Project,
   type Receipt,
   type SnapshotProgress,
   Task,
@@ -11,7 +12,7 @@ import {
 } from "@olivercode/contracts";
 import { pathKey } from "./paths.ts";
 import { active, transition } from "./state.ts";
-import type { Project, Status, Store, TurnRecord } from "./store.ts";
+import type { Status, Store, TurnRecord } from "./store.ts";
 
 export function requireValue<T>(value: T | null | undefined, code = "not_found"): T {
   if (value === undefined || value === null) throw new Error(code);
@@ -90,12 +91,13 @@ export class Ledger {
     return row;
   }
   project(projectDir: string): Project {
-    return (
+    // Parsing fills in fields that records from older versions do not have.
+    return Project.parse(
       this.db.get("projects", pathKey(projectDir)) ?? {
         projectDir,
         trusted: false,
         recoveryPending: false,
-      }
+      },
     );
   }
   saveProject(project: Project) {

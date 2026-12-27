@@ -1,0 +1,80 @@
+.oc-changes {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  container-type: inline-size;
+}
+.oc-changes .tl {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 40px;
+  padding-block: 5px;
+}
+.oc-changes :is(.t12, .seen, .tl > .n) {
+  white-space: nowrap;
+}
+.oc-changes .tl .g {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.oc-changes .oc-recovery {
+  margin: 8px;
+}
+.oc-changes .seen .cb {
+  width: 16px;
+  height: 16px;
+}
+.oc-changes .ib:disabled {
+  opacity: 0.4;
+}
+.oc-changes .fh button:focus-visible {
+  outline-offset: -2px;
+}
+.oc-changes .note {
+  scroll-margin-block: 44px 10px;
+}
+.oc-changes .note:focus-within {
+  box-shadow: 0 0 0 1.5px var(--blue);
+}
+.oc-find {
+  margin: 8px;
+  padding-block: 3px;
+}
+.oc-notes {
+  border-top: 1px solid var(--line);
+  padding: 8px 12px;
+  max-height: 30%;
+  overflow: auto;
+}
+.oc-notes .f {
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.oc-notes .el {
+  flex: 0 1 auto;
+}
+.oc-notes .btn {
+  margin-left: 6px;
+}
+@container (width < 510px) {
+  .oc-changes .fh .sq {
+    display: none;
+  }
+  .oc-changes .tl {
+    gap: 5px;
+  }
+  .oc-changes .note {
+    margin-left: 8px;
+  }
+}
+@container (width < 400px) {
+  .oc-changes .fh {
+    gap: 3px;
+  }
+  .oc-changes .fh .pm {
+    display: none;
+  }
+}
