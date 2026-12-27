@@ -12,7 +12,7 @@ const { system, mode, control, probe, browser, action } = conf;
 if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(control)) throw Error("invalid loopback");
 const write = (name, body) => writeFileSync(join(root, name), JSON.stringify(body));
 const run = (exe, args) => {
-  const proc = spawn(exe, args, { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  const proc = spawn(exe, args, { windowsHide: true, detached: true, stdio: ["ignore", "ignore", "pipe"] });
   let err = "";
   proc.stderr.on("data", (d) => (err = (err + d).slice(0, 400)));
   proc.on("exit", (code) => write("opened", { code, err }));
@@ -50,7 +50,7 @@ function open(url) {
     "-NoProfile",
     "-NonInteractive",
     "-Command",
-    (mode === "start" ? "start" : "Start-Process") + " '" + url + "'",
+    "Microsoft.PowerShell.Management\\Start-Process '" + url + "'",
   ]);
 }
 async function main() {
