@@ -9,6 +9,7 @@ import {
   type TerminalInfo,
 } from "@olivercode/contracts";
 import { type IPty, spawn } from "node-pty";
+import { type StopJob, windowsJob } from "../../launcher/job.ts";
 import { conptyStartup } from "./conpty.ts";
 import { type LoginCommand, loginPlan } from "./login.ts";
 import { OutputFilter, Replay } from "./output.ts";
@@ -70,6 +71,7 @@ interface Session {
   info: TerminalInfo;
   root: Root;
   child: IPty;
+  stopJob?: StopJob;
   startup?: ReturnType<typeof conptyStartup>;
   history: Replay;
   flush: () => void;
@@ -130,7 +132,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
     });
     return session.cleanup;
   }
-  function attach(child: IPty, root: Root, info: TerminalInfo) {
+  function attach(child: IPty, root: Root, info: TerminalInfo, stopJob?: StopJob) {
     const { terminalId } = info;
     const login = !!info.loginAgentId;
     const filter = new OutputFilter(login);
@@ -161,6 +163,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
     const exit = Promise.withResolvers<void>();
     const session: Session = {
       child,
+      stopJob,
       startup:
         process.platform === "win32"
           ? conptyStartup((reply) => {
@@ -209,7 +212,12 @@ export function createTerminals(options: TerminalOptions): Terminals {
     if (session.info.loginAgentId) session.history.forget();
     session.closing ??= (async () => {
       if (session.info.running)
-        await endTree(session.child.pid, () => !session.info.running, session.exit);
+        await endTree(
+          session.child.pid,
+          () => !session.info.running,
+          session.exit,
+          session.stopJob,
+        );
       session.pages?.close();
       session.flush();
       await cleanup(session);
@@ -259,9 +267,12 @@ export function createTerminals(options: TerminalOptions): Terminals {
           urls: [],
         };
         let child: IPty;
+        let stopJob: StopJob | undefined;
         try {
           if (!same(root, directory(projectDir))) throw new Error();
-          child = spawn(shell.file, shell.args, {
+          const job = windowsJob(shell.file, shell.args);
+          stopJob = job?.stop;
+          child = spawn(job?.file ?? shell.file, job?.args ?? shell.args, {
             name: "xterm-256color",
             cols,
             rows,
@@ -272,7 +283,7 @@ export function createTerminals(options: TerminalOptions): Terminals {
         } catch {
           throw new ServiceError("terminal_start_failed");
         }
-        const session = attach(child, root, info);
+        const session = attach(child, root, info, stopJob);
         if (command) {
           if (session.startup) {
             await session.startup.ready;
@@ -325,13 +336,16 @@ export function createTerminals(options: TerminalOptions): Terminals {
           if (!command) throw new ServiceError("unsupported");
           let cwd: string | undefined;
           let child: IPty;
+          let stopJob: StopJob | undefined;
           let root: Root;
           try {
             const plan = loginPlan(command, process.platform);
             const parent = directory(command.cwdParent ?? tmpdir());
             cwd = mkdtempSync(join(parent.cwd, "login-"));
             root = directory(cwd);
-            child = spawn(plan.file, plan.args, {
+            const job = windowsJob(plan.file, plan.args);
+            stopJob = job?.stop;
+            child = spawn(job?.file ?? plan.file, job?.args ?? plan.args, {
               name: "xterm-256color",
               cols,
               rows,
@@ -343,15 +357,20 @@ export function createTerminals(options: TerminalOptions): Terminals {
             if (cwd) await rm(cwd, { recursive: true, force: true, maxRetries: 5 }).catch(() => {});
             throw new ServiceError("terminal_start_failed");
           }
-          return attach(child, root, {
-            terminalId,
-            loginAgentId: agentId,
-            projectDir: root.cwd,
-            title: "登录",
-            running: true,
-            startedAt: Date.now(),
-            urls: [],
-          }).info;
+          return attach(
+            child,
+            root,
+            {
+              terminalId,
+              loginAgentId: agentId,
+              projectDir: root.cwd,
+              title: "登录",
+              running: true,
+              startedAt: Date.now(),
+              urls: [],
+            },
+            stopJob,
+          ).info;
         };
         const previous = signingIn.get(agentId) ?? Promise.resolve();
         const result = previous.then(start, start);

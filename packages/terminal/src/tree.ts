@@ -3,6 +3,7 @@ import { win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { ServiceError } from "@olivercode/contracts";
+import type { StopJob } from "../../launcher/job.ts";
 
 export const systemTool = (name: string) =>
   win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", name);
@@ -66,15 +67,22 @@ async function unixTree(pid: number, exited: () => boolean) {
   throw failed();
 }
 
-export async function endTree(pid: number, exited: () => boolean, exit: Promise<void>) {
+export async function endTree(
+  pid: number,
+  exited: () => boolean,
+  exit: Promise<void>,
+  stopJob?: StopJob,
+) {
   if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) throw failed();
   if (exited()) return;
   if (process.platform === "win32") {
     try {
-      await exec(systemTool("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
-        windowsHide: true,
-        timeout: 5000,
-      });
+      if (stopJob) await stopJob(pid);
+      else
+        await exec(systemTool("taskkill.exe"), ["/PID", String(pid), "/T", "/F"], {
+          windowsHide: true,
+          timeout: 5000,
+        });
     } catch {
       if (!exited()) throw failed();
     }

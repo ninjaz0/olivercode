@@ -1,7 +1,6 @@
-import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { ServiceError } from "@olivercode/contracts";
-import { endTree, launchPlan } from "../../agents/src/process.ts";
+import { endTree, spawnProgram } from "../../agents/src/process.ts";
 
 export interface RunRequest {
   command: string;
@@ -40,7 +39,6 @@ export async function abortable<T>(signal: AbortSignal, work: () => Promise<T>):
 // Keep only a bounded version response. Never forward stdout/stderr to events or errors.
 export const runProgram: Runner = async ({ command, args, cwd, homeDir, path, signal }) => {
   if (!isAbsolute(command) || !isAbsolute(cwd)) throw new ServiceError("invalid_path");
-  const plan = launchPlan(command, args, process.platform);
   const env: NodeJS.ProcessEnv = { HOME: homeDir, PATH: path };
   if (process.platform === "win32") env.USERPROFILE = homeDir;
   // A version probe or vendor installer does not need agent credentials.
@@ -54,15 +52,7 @@ export const runProgram: Runner = async ({ command, args, cwd, homeDir, path, si
   }
   env.NoDefaultCurrentDirectoryInExePath = "1";
   signal.throwIfAborted();
-  const child = spawn(plan.file, plan.args, {
-    cwd,
-    env,
-    shell: false,
-    stdio: "pipe",
-    windowsHide: true,
-    windowsVerbatimArguments: plan.windowsVerbatimArguments,
-    detached: plan.detached,
-  });
+  const child = spawnProgram(command, args, cwd, env);
   child.stdin.on("error", () => {});
   child.stdin.end();
   child.stderr.resume();
