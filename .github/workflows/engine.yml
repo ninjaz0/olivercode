@@ -20,3 +20,9 @@ jobs:
         if: runner.os == 'Windows'
         run: node packages/launcher/build.ts --arm64
       - run: node --test "packages/launcher/test/*.test.ts" "packages/agents/test/config.test.ts" "packages/terminal/test/*.test.ts" "packages/setup/test/programs.test.ts" "packages/setup/test/install.test.ts"
+      - name: Prepare Electron from the locked dependency
+        if: ${{ !cancelled() }}
+        run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
+      - name: Test the Windows package and independent process trees
+        if: ${{ !cancelled() }}
+        run: pnpm test:app
