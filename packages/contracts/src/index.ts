@@ -19,6 +19,57 @@ export const TaskState = z.enum([
   "login_required",
 ]);
 export type TaskState = z.infer<typeof TaskState>;
+export const Attachment = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("image"),
+    mimeType: z.string().regex(/^image\/[a-z0-9.+-]+$/i),
+    data: z.base64().min(1),
+  }),
+  z.strictObject({ type: z.literal("file"), path: id }),
+]);
+export type Attachment = z.infer<typeof Attachment>;
+const attachments = z.array(Attachment).optional();
+export const Settings = z.record(id, z.union([id, z.boolean()]));
+export type Settings = z.infer<typeof Settings>;
+const optionBase = {
+  id,
+  name: z.string(),
+  description: z.string().nullish(),
+  category: z.string().nullish(),
+};
+const choice = z
+  .object({ value: id, name: z.string(), description: z.string().nullish() })
+  .catchall(z.json());
+const group = z
+  .object({ group: id, name: z.string(), options: z.array(choice) })
+  .catchall(z.json());
+export const ConfigOption = z.discriminatedUnion("type", [
+  z
+    .object({
+      ...optionBase,
+      type: z.literal("select"),
+      currentValue: z.string(),
+      options: z.array(z.union([group, choice])),
+    })
+    .catchall(z.json()),
+  z
+    .object({ ...optionBase, type: z.literal("boolean"), currentValue: z.boolean() })
+    .catchall(z.json()),
+]);
+export type ConfigOption = z.infer<typeof ConfigOption>;
+export const Step = z.object({
+  content: z.string(),
+  status: z.enum(["pending", "in_progress", "completed"]),
+  priority: z.enum(["low", "medium", "high"]),
+});
+export type Step = z.infer<typeof Step>;
+export const Usage = z.object({
+  used: time,
+  size: time,
+  cost: z.object({ amount: z.number(), currency: id }).nullish(),
+  cumulativeUsage: z.record(z.string(), z.json()).nullish(),
+});
+export type Usage = z.infer<typeof Usage>;
 export const Capabilities = z.object({
   resume: z.boolean(),
   steer: z.boolean(),
@@ -26,6 +77,9 @@ export const Capabilities = z.object({
   quota: z.boolean(),
   logout: z.boolean(),
   authStatus: z.boolean(),
+  image: z.boolean().default(false),
+  file: z.boolean().default(false),
+  embeddedContext: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof Capabilities>;
 export const LoginState = z.enum(["unknown", "authenticated", "unauthenticated", "not_required"]);
@@ -38,6 +92,7 @@ export const AgentStatus = z.object({
   login: LoginState,
   loginMethods: z.array(named),
   models: z.array(named),
+  configOptions: z.array(ConfigOption).default([]),
   capabilities: Capabilities,
 });
 export type AgentStatus = z.infer<typeof AgentStatus>;
@@ -78,8 +133,22 @@ const request = {
   toolCallId: id.optional(),
   status: z.enum(["pending", "answered", "cancelled"]),
 };
+export const RAW_INPUT_LIMIT = 16384;
+export const ToolDetails = z.object({
+  toolKind: id.optional(),
+  command: z.string().optional(),
+  paths: z.array(id).default([]),
+  diffs: z
+    .array(z.object({ path: id, oldText: z.string().nullish(), newText: z.string() }))
+    .default([]),
+  rawInput: z.string().max(RAW_INPUT_LIMIT).optional(),
+  rawInputTruncated: z.boolean().default(false),
+  detailsMissing: z.boolean().default(true),
+});
+export type ToolDetails = z.infer<typeof ToolDetails>;
 export const Approval = z.object({
   ...request,
+  ...ToolDetails.shape,
   title: z.string(),
   options: z.array(PermissionOption),
   selected: id.optional(),
@@ -111,19 +180,31 @@ export const Entry = z.discriminatedUnion("kind", [
     role: z.enum(["user", "assistant", "thought", "steering"]),
     text: z.string(),
     messageId: id.optional(),
+    attachments,
   }),
   z.object({
     ...entry,
     kind: z.literal("tool"),
+    ...ToolDetails.shape,
+    startedAt: time.optional(),
+    endedAt: time.optional(),
     toolCallId: id,
     title: z.string(),
     status: z.enum(["pending", "in_progress", "completed", "failed", "cancelled"]),
-    paths: z.array(id),
   }),
   z.object({ ...entry, kind: z.literal("approval"), approval: Approval }),
   z.object({ ...entry, kind: z.literal("question"), question: Question }),
   z.object({ ...entry, kind: z.literal("cursor"), cursor: Cursor }),
   z.object({ ...entry, kind: z.literal("file"), path: id }),
+  z.object({
+    ...entry,
+    kind: z.literal("plan"),
+    steps: z.array(Step),
+    planId: id.optional(),
+    markdown: z.string().optional(),
+    removed: z.boolean().optional(),
+  }),
+  z.object({ ...entry, kind: z.literal("usage"), usage: Usage }),
 ]);
 export type Entry = z.infer<typeof Entry>;
 
@@ -137,6 +218,8 @@ export const Change = z.object({
   oldPath: id.optional(),
   kind: z.enum(["added", "modified", "deleted", "renamed"]),
   binary: z.boolean(),
+  additions: time.optional(),
+  deletions: time.optional(),
   beforeMode: z.string().optional(),
   afterMode: z.string().optional(),
 });
@@ -150,6 +233,23 @@ export const FileDiff = z.object({
   after: z.string().optional(),
 });
 export type FileDiff = z.infer<typeof FileDiff>;
+export const UndoCandidate = z.object({
+  path: id,
+  oldPath: id.optional(),
+  canUndo: z.boolean(),
+  modified: z.boolean(),
+  undone: z.boolean(),
+  reason: z.enum(["unavailable", "already_undone", "unsafe_path"]).optional(),
+});
+export type UndoCandidate = z.infer<typeof UndoCandidate>;
+export const SnapshotProgress = z.object({
+  phase: z.enum(["before", "after", "recovery", "backup"]),
+  files: time,
+  bytes: time,
+  cached: time,
+  done: z.boolean(),
+});
+export type SnapshotProgress = z.infer<typeof SnapshotProgress>;
 const identity = { taskId: id, turnId: id };
 export const Turn = z.object({
   ...identity,
@@ -162,12 +262,22 @@ export const Turn = z.object({
   reason: z.string().optional(),
   resetsAt: resetTime.optional(),
   undone: z.boolean(),
+  undonePaths: z.array(id).default([]),
+  canRedo: z.boolean().default(false),
+  mayIncludeUserChanges: z.boolean().default(false),
+  usage: Usage.optional(),
+  steps: z.array(Step).optional(),
   skipped: z.array(Skip),
 });
 export type Turn = z.infer<typeof Turn>;
 export const Task = z.object({
   taskId: id,
   projectDir: id,
+  title: z.string().default(""),
+  pinned: z.boolean().default(false),
+  unread: z.boolean().default(false),
+  configOptions: z.array(ConfigOption).default([]),
+  settings: Settings.default({}),
   workDir: id,
   agentId: id,
   modelId: id.optional(),
@@ -186,7 +296,7 @@ export type Conversation = z.infer<typeof Conversation>;
 
 const command = { commandId: id };
 const taskCommand = { ...command, taskId: id };
-const agentCommand = { ...command, projectDir: id, agentId: id };
+const agentCommand = { ...command, projectDir: id.optional(), agentId: id };
 export const Command = z.discriminatedUnion("type", [
   z.strictObject({ ...command, type: z.literal("trust"), projectDir: id }),
   z.strictObject({ ...agentCommand, type: z.literal("inspect") }),
@@ -196,13 +306,23 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...agentCommand,
     type: z.literal("create"),
+    projectDir: id,
+    attachments,
+    settings: Settings.optional(),
+    title: text.optional(),
     taskId: id,
     text,
     modelId: id.optional(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("continue"), text: text.optional() }),
-  z.strictObject({ ...taskCommand, type: z.literal("send"), text }),
-  z.strictObject({ ...taskCommand, type: z.literal("steer"), text }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("send"),
+    attachments,
+    settings: Settings.optional(),
+    text,
+  }),
+  z.strictObject({ ...taskCommand, type: z.literal("steer"), attachments, text }),
   z.strictObject({ ...taskCommand, type: z.literal("stop") }),
   z.strictObject({ ...taskCommand, type: z.literal("approve"), requestId: id, optionId: id }),
   z.strictObject({
@@ -212,10 +332,18 @@ export const Command = z.discriminatedUnion("type", [
     answer: Answer.nullable(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("fork"), cursorId: id, newTaskId: id, text }),
+  z.strictObject({ ...taskCommand, type: z.literal("set_config"), settings: Settings }),
+  z.strictObject({ ...taskCommand, type: z.literal("rename"), title: text }),
+  z.strictObject({ ...taskCommand, type: z.literal("pin"), pinned: z.boolean() }),
+  z.strictObject({ ...taskCommand, type: z.literal("mark_read"), unread: z.boolean() }),
+  z.strictObject({ ...taskCommand, type: z.literal("delete") }),
+  z.strictObject({ ...command, type: z.literal("cleanup") }),
   // Use the conflicts from the previous receipt and a NEW commandId to confirm.
   z.strictObject({
     ...taskCommand,
     type: z.literal("undo"),
+    paths: z.array(id).min(1).optional(),
+    confirmMixedChanges: z.boolean().optional(),
     turnId: id,
     overwrite: z.array(id).optional(),
   }),
@@ -237,6 +365,7 @@ export const Query = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("tasks") }),
   z.strictObject({ type: z.literal("conversation"), taskId: id }),
   z.strictObject({ type: z.literal("changes"), ...identity }),
+  z.strictObject({ type: z.literal("undo_preview"), ...identity }),
   z.strictObject({ type: z.literal("diff"), ...identity, path: id }),
   z.strictObject({
     type: z.literal("events"),
@@ -263,6 +392,13 @@ const project = { projectDir: id, trusted: z.boolean(), recoveryPending: z.boole
 const event = { seq: time, at: time };
 export const EngineEvent = z.discriminatedUnion("type", [
   z.object({ ...event, type: z.literal("task"), task: Task }),
+  z.object({ ...event, type: z.literal("task_deleted"), taskId: id }),
+  z.object({
+    ...event,
+    type: z.literal("snapshot_progress"),
+    ...identity,
+    progress: SnapshotProgress,
+  }),
   z.object({ ...event, type: z.literal("turn"), turn: Turn }),
   z.object({ ...event, type: z.literal("entry"), entry: Entry }),
   z.object({ ...event, type: z.literal("agent"), ...agent }),
@@ -276,7 +412,17 @@ export const Response = z.discriminatedUnion("type", [
   z.object({ type: z.literal("conversation"), ...Conversation.shape }),
   z.object({ type: z.literal("changes"), ...Changes.shape }),
   z.object({ type: z.literal("diff"), ...FileDiff.shape }),
-  z.object({ type: z.literal("events"), events: z.array(EngineEvent) }),
+  z.object({
+    type: z.literal("events"),
+    events: z.array(EngineEvent),
+    resetRequired: z.boolean(),
+    latestSeq: time,
+  }),
+  z.object({
+    type: z.literal("undo_preview"),
+    files: z.array(UndoCandidate),
+    requiresConfirmation: z.boolean(),
+  }),
   z.object({ type: z.literal("project"), ...project }),
   z.object({ type: z.literal("agents"), agents: z.array(z.object(agent)) }),
 ]);
