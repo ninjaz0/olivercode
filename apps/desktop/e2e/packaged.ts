@@ -253,7 +253,7 @@ test("从打包目录载入工具箱、保存子进程、原生终端和转接�
   await page.keyboard.type(
     mac
       ? 'PS1="$ "; printf "\\033[2J\\033[H"; echo "OliverCode $((6 * 7)) PID=$$"'
-      : 'Clear-Host; Write-Output "OliverCode $(6 * 7) PID=$PID"',
+      : '[Console]::Clear(); [Console]::WriteLine("OliverCode $(6 * 7) PID=$PID")',
   );
   await page.keyboard.press("Enter");
   const rows = page.locator(".xterm-rows");
