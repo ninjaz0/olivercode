@@ -27,4 +27,4 @@ jobs:
         if: ${{ !cancelled() }}
         run: pnpm app:local
       - name: Check native application termination and browser window ownership
-        run: pnpm --filter @olivercode/desktop test:app --grep 'kill-app|浏览器隔离'
+        run: pnpm --filter @olivercode/desktop test:app
