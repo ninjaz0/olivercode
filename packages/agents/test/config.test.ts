@@ -73,3 +73,17 @@ test("native launcher round-trips literal arguments without invoking a project s
     assert.deepEqual(JSON.parse(data), args);
   }
 });
+
+test("a missing launcher returns a status error without exposing its path", async (t) => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { acpFactory } = await import("../src/index.ts");
+  const dir = mkdtempSync(join(tmpdir(), "missing-"));
+  const agent = acpFactory({ id: "missing", command: join(dir, "absent.exe") })(dir, () => {});
+  t.after(async () => {
+    await agent.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await assert.rejects(agent.status(), { message: "not_installed" });
+});

@@ -158,6 +158,7 @@ export class Scheduler {
       resetsAt: string | undefined;
     let store: Snapshots | undefined;
     let before = false;
+    let cleanupFailed = false;
     try {
       const root = await this.trusted(job.workDir);
       store = await this.runtime.snapshots(root);
@@ -205,9 +206,10 @@ export class Scheduler {
         await job.agent?.close();
       } catch {
         state = "failed";
+        cleanupFailed = true;
         reason = "tree_termination_failed";
       }
-      if (store && before) {
+      if (store && before && !cleanupFailed) {
         try {
           await this.capture(job, store, "after");
         } catch {
@@ -222,8 +224,8 @@ export class Scheduler {
         if (current.turnId === job.turnId && active(current.state)) {
           this.ledger.finish(
             current,
-            job.abort ?? state,
-            job.abort ?? reason,
+            cleanupFailed ? state : (job.abort ?? state),
+            cleanupFailed ? reason : (job.abort ?? reason),
             job.abort ? undefined : resetsAt,
           );
         }

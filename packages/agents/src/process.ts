@@ -47,22 +47,48 @@ export function killPlan(pid: number, platform: NodeJS.Platform) {
     ? { file: systemTool("taskkill.exe"), args: ["/PID", String(pid), "/T", "/F"] }
     : { group: -pid };
 }
+function exited(child: ChildProcessWithoutNullStreams) {
+  return child.exitCode !== null || child.signalCode !== null;
+}
+async function waitForExit(child: ChildProcessWithoutNullStreams, ms: number) {
+  if (exited(child)) return true;
+  return new Promise<boolean>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      child.off("exit", finish);
+      resolve(exited(child));
+    };
+    const timer = setTimeout(finish, ms);
+    child.once("exit", finish);
+  });
+}
+function signalGroup(group: number) {
+  try {
+    process.kill(group, "SIGKILL");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
 export async function endTree(child: ChildProcessWithoutNullStreams) {
   if (!child.pid) return;
   const plan = killPlan(child.pid, process.platform);
-  const exited = () => child.exitCode !== null || child.signalCode !== null;
   if (plan.group !== undefined) {
     try {
-      process.kill(plan.group, "SIGKILL");
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ESRCH") throw e;
+      signalGroup(plan.group);
+    } catch (error) {
+      // On Darwin stdout can reach EOF while the process group leader is
+      // exiting. killpg then reports EPERM until waitpid reaps it. Only retry
+      // after observing that exit, and still check for surviving descendants.
+      if ((error as NodeJS.ErrnoException).code !== "EPERM" || !(await waitForExit(child, 500)))
+        throw error;
+      signalGroup(plan.group);
     }
-  } else if (!exited()) {
+  } else if (!exited(child)) {
     try {
       await promisify(execFile)(plan.file, plan.args, { windowsHide: true, timeout: 5000 });
     } catch {
-      if (!exited()) throw new Error("tree_termination_failed");
+      if (!(await waitForExit(child, 500))) throw new Error("tree_termination_failed");
     }
   }
-  if (!exited()) await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+  if (!(await waitForExit(child, 5000))) throw new Error("tree_termination_failed");
 }
