@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -12,7 +12,8 @@ import { childEnvironment } from "../src/config.ts";
 
 const release = resolve(import.meta.dirname, "../../../release");
 const mac = process.platform === "darwin";
-const base = join(release, mac ? "OliverCode.app/Contents" : "OliverCode");
+const base =
+  process.env.OC_PACK_ROOT ?? join(release, mac ? "OliverCode.app/Contents" : "OliverCode");
 const executablePath = join(base, mac ? "MacOS/OliverCode" : "OliverCode.exe");
 const code = join(base, mac ? "Resources" : "resources", "app");
 let root: string;
@@ -57,6 +58,8 @@ function launchOptions() {
       CFFIXED_USER_HOME: home,
       APPDATA: join(home, "AppData/Roaming"),
       LOCALAPPDATA: join(home, "AppData/Local"),
+      GIT_CONFIG_GLOBAL: join(root, ".gitconfig"),
+      GIT_CONFIG_SYSTEM: join(root, "system.gitconfig"),
       PATH: mac ? "/bin:/usr/sbin" : join(process.env.SystemRoot ?? "C:\\Windows", "System32"),
       OLIVERCODE_DEV_PROFILE: "../invalid",
       OLIVERCODE_GIT: "unavailable",
@@ -96,6 +99,15 @@ async function launch() {
     };
   }, project);
   expect(identity).toEqual({ packaged: true, name: "OliverCode", data, code });
+  console.log(
+    "OC-identity",
+    identity.packaged,
+    identity.name,
+    "exe length",
+    executablePath.length,
+    "data inside temporary AppData",
+    data.startsWith(root),
+  );
   page = await desktop.firstWindow();
   page.on("pageerror", (e) => errors.push(e.message));
   await expect(page.getByRole("banner").getByText("模拟", { exact: true })).toBeVisible();
@@ -181,6 +193,29 @@ test("首次打开、关窗、第二次启动唤回、开机启动、退出再�
   await expect(button("选择文件夹")).toBeVisible();
 });
 test("自带 Git 保存快照，选文件夹、发任务、同意、核对并撤回", async () => {
+  const { env } = launchOptions();
+  const git = join(code, "git/bin/git.exe");
+  const cli = (args: string[], extra: NodeJS.ProcessEnv = {}) =>
+    spawnSync(git, args, {
+      cwd: project,
+      env: { ...env, ...extra },
+      input: Buffer.from("测试\r\n"),
+      encoding: "utf8",
+    });
+  expect(spawnSync("git.exe", ["--version"], { cwd: root, env }).error).toMatchObject({
+    code: "ENOENT",
+  });
+  await writeFile(env.GIT_CONFIG_SYSTEM, "[core]\n safecrlf = oc-bad-system\n");
+  await writeFile(env.GIT_CONFIG_GLOBAL, "[core]\n autocrlf = oc-bad-user\n");
+  for (const [bad, overrides] of [
+    ["oc-bad-system", { GIT_CONFIG_GLOBAL: "NUL" }],
+    ["oc-bad-user", { GIT_CONFIG_NOSYSTEM: "1" }],
+  ] as const) {
+    const control = cli(["hash-object", "--stdin"], overrides);
+    console.log("OC-git-control", bad, control.status, control.stderr.trim());
+    expect(control.status).not.toBe(0);
+    expect(control.stderr).toContain(bad);
+  }
   const app = await launch();
   await button("开始").click();
   await button("选择文件夹").click();
@@ -204,6 +239,13 @@ test("自带 Git 保存快照，选文件夹、发任务、同意、核对并撤
   await expect.poll(() => existsSync(result)).toBe(false);
   await expect(panel.getByRole("button", { name: "恢复", exact: true })).toBeVisible();
   await shot("05-撤回后");
+  await panel.getByRole("button", { name: "恢复", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "恢复上次撤回的改动？" })
+    .getByRole("button", { name: "恢复" })
+    .click();
+  await expect.poll(() => readFile(result, "utf8").catch(() => "")).toBe("模拟任务已完成。\r\n");
+  console.log("OC-git verified: PATH missing Git, system and user configs isolated, restored CRLF");
   await quit(app);
 });
 test("从打包目录载入工具箱、保存子进程、原生终端和转接器依赖", async () => {
@@ -261,6 +303,174 @@ test("从打包目录载入工具箱、保存子进程、原生终端和转接�
   const pid = Number((await rows.textContent())?.match(/PID=(\d+)/)?.[1]);
   expect(pid).toBeGreaterThan(1);
   await shot("07-终端");
+  await button("关闭终端").click();
+  await page.getByRole("dialog").getByRole("button", { name: "关闭终端", exact: true }).click();
+  await expect.poll(() => processState(pid)).not.toBe("running");
+  console.log("OC-terminal closed", pid, processState(pid));
   await quit(app);
   await expect.poll(() => processState(pid)).not.toBe("running");
 });
+
+test("长文件被打包版记录、撤回和恢复", async () => {
+  const deep = join(project, ...Array(12).fill("二十个汉字和空格 准备目录 0123456789"));
+  await mkdir(deep, { recursive: true });
+  const longFile = join(deep, "活动 明细.txt");
+  const before = "改前\r\n",
+    after = "改后保持换行\r\n";
+  console.log("OC-long file characters", longFile.length);
+  expect(longFile.length).toBeGreaterThan(260);
+  await writeFile(longFile, before);
+  const app = await launch();
+  await button("开始").click();
+  await button("选择文件夹").click();
+  await button("其他文件夹").click();
+  await button("信任").click();
+  await page.getByRole("textbox").fill("请整理活动介绍");
+  await button("发送").click();
+  const approve = page.getByRole("button", { name: /^仅这一次/ });
+  await expect(approve).toBeVisible();
+  await writeFile(longFile, after);
+  await approve.click();
+  await button("看改动").first().click();
+  const panel = page.getByRole("complementary", { name: "改动" });
+  await expect(panel).toContainText("活动 明细.txt");
+  await panel.getByRole("button", { name: "撤回", exact: true }).click();
+  await button("撤回 2 个文件").click();
+  await expect.poll(() => readFile(longFile, "utf8")).toBe(before);
+  await panel.getByRole("button", { name: "恢复", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: "恢复上次撤回的改动？" })
+    .getByRole("button", { name: "恢复" })
+    .click();
+  await expect.poll(() => readFile(longFile, "utf8")).toBe(after);
+  console.log("OC-long original, changed, undo and restore verified", longFile.length);
+  await quit(app);
+});
+// Events are observed only on the runner's disposable copy of the simulated adapter.
+// Leaves can exit via a file in the test folder and have a hard lifetime limit.
+const branchScript = `
+const fs = require("node:fs");
+const path = require("node:path");
+const {spawn}=require("node:child_process");
+const [dir,kind]=process.argv.slice(2);
+const mark=(file)=>path.join(dir,file);
+fs.writeFileSync(mark(kind+".pid"),String(process.pid));
+if(kind==="branch"){
+  spawn(process.execPath,[__filename,dir,"leaf"],{stdio:"ignore",detached:true,windowsHide:true}).unref();
+} else {
+  const end=Date.now()+20000;
+  const pulse=()=>{
+    if(!fs.existsSync(dir)||fs.existsSync(mark("end"))||Date.now()>end) process.exit(0);
+    fs.writeFileSync(mark(kind+".live"),String(Date.now()));
+  };
+  pulse();
+  setInterval(pulse,100);
+}
+`;
+for (const action of ["stop", "quit", "early-root"]) {
+  test(`记录测试进程的退出顺序 ${action}`, async () => {
+    const entry = join(code, "fake.mjs");
+    const source = await readFile(entry, "utf8");
+    const branch = join(root, "helper.cjs");
+    await writeFile(branch, branchScript);
+    const probe = `{
+      const {spawn}=await import("node:child_process");
+      const {writeFileSync, existsSync}=await import("node:fs");
+      const {join}=await import("node:path");
+      const dir=${JSON.stringify(root)};
+      writeFileSync(join(dir,"adapter.pid"),String(process.pid));
+      for(const kind of ["normal","detached","branch"]){
+        spawn(process.execPath,[${JSON.stringify(branch)},dir,kind],{stdio:"ignore",detached:kind==="detached",windowsHide:true}).unref();
+      }
+      setInterval(()=>{if(existsSync(join(dir,"exit-root")))process.exit(29)},50).unref();
+    }\n`;
+    const roles = ["adapter", "normal", "detached", "branch", "leaf"];
+    const states = async () => {
+      const result: Record<string, string> = {};
+      for (const role of roles) {
+        const file = join(root, `${role}.pid`);
+        if (!existsSync(file)) continue;
+        const pid = Number(await readFile(file, "utf8"));
+        if (pid > 1) result[role] = `${pid} ${processState(pid)}`;
+      }
+      return result;
+    };
+    const hook = 'log("prompt");';
+    expect(source.split(hook)).toHaveLength(2);
+    await writeFile(
+      entry,
+      source.replace(hook, () => hook + probe),
+    );
+    try {
+      const app = await launch();
+      await expect(button("开始")).toBeEnabled();
+      await button("开始").click();
+      await button("选择文件夹").click();
+      await button("其他文件夹").click();
+      await button("信任").click();
+      await page.getByRole("textbox").fill("检查停止");
+      await button("发送").click();
+      await expect(page.getByRole("button", { name: /^仅这一次/ })).toBeVisible();
+      const stop = page.locator(".oc-task-head").getByRole("button", { name: "停止" });
+      await expect(stop).toBeVisible();
+      await expect
+        .poll(async () => {
+          const s = await states();
+          return (
+            roles.every((role) => s[role]?.endsWith(role === "branch" ? " gone" : " running")) &&
+            ["normal", "detached", "leaf"].every((k) => existsSync(join(root, `${k}.live`)))
+          );
+        })
+        .toBe(true);
+      console.log("OC-tree", action, "before", JSON.stringify(await states()));
+      if (action === "quit") {
+        await app.evaluate(({ app }) => app.quit());
+        await page
+          .getByRole("dialog", { name: "退出 OliverCode？" })
+          .getByRole("button", { name: "退出" })
+          .click();
+        await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "stopped"))).toBe(true);
+        await app.close();
+        desktop = undefined;
+      } else {
+        if (action === "stop") await stop.click();
+        else await writeFile(join(root, "exit-root"), "");
+        await expect(stop).toHaveCount(0);
+      }
+      const check = async (label: string) => {
+        const since = Date.now();
+        await new Promise((r) => setTimeout(r, 1000));
+        const live = [];
+        for (const kind of ["normal", "detached", "leaf"]) {
+          const beat = Number(await readFile(join(root, `${kind}.live`), "utf8").catch(() => ""));
+          if (beat > since + 500) live.push(kind);
+        }
+        console.log(
+          "OC-tree",
+          action,
+          label,
+          JSON.stringify(await states()),
+          "new heartbeats",
+          JSON.stringify(live),
+        );
+      };
+      await check("after-action");
+      if (action !== "quit") {
+        await quit(app);
+        await check("after-exit");
+      }
+    } finally {
+      console.log("OC-tree", action, "before-cleanup", JSON.stringify(await states()));
+      await writeFile(join(root, "end"), "");
+      await writeFile(entry, source);
+      await expect
+        .poll(async () =>
+          Object.entries(await states())
+            .filter(([role]) => role !== "adapter")
+            .every(([, state]) => state.endsWith(" gone")),
+        )
+        .toBe(true);
+      console.log("OC-tree", action, "after-cleanup", JSON.stringify(await states()));
+    }
+  });
+}

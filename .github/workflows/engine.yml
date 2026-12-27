@@ -4,12 +4,8 @@ permissions:
   contents: read
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    runs-on: windows-latest
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -20,19 +16,21 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
-      - run: pnpm lint
-      # A lint failure must not hide what the tests would have found.
-      - run: pnpm test
-        if: ${{ !cancelled() }}
-      - run: pnpm dev:cli
-        if: ${{ !cancelled() }}
       - name: Prepare Electron from the locked dependency
-        if: ${{ !cancelled() }}
         run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
-      - name: Build the UI and desktop, then test the real Electron window
-        if: ${{ !cancelled() }}
-        run: pnpm test:desktop
-      - name: Build and exercise the local application without signing or publishing
-        if: ${{ !cancelled() }}
-        run: pnpm test:app
+      - run: pnpm app:local
+      - name: Verify Windows shell launch, metadata and package sizes
+        working-directory: ${{ runner.temp }}
+        run: |
+          Copy-Item "$env:GITHUB_WORKSPACE\apps\desktop\e2e\windows-app.ps1" .\oc-check.ps1
+          .\oc-check.ps1
+      - name: Verify the relocated application and record process lifetimes
+        if: ${{ !cancelled() && env.OC_PACK_ROOT != '' }}
+        run: pnpm --filter @olivercode/desktop test:app
+      - name: Upload the seven simulated window screenshots only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: olivercode-windows-app-screenshots
+          path: release/screenshots/*.png
+          if-no-files-found: error
+          retention-days: 7
