@@ -18,6 +18,18 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  apps/dev-cli:
+    dependencies:
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@olivercode/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
+      '@olivercode/testing-agent':
+        specifier: workspace:*
+        version: link:../../packages/testing-agent
+
   packages/agents:
     dependencies:
       '@agentclientprotocol/sdk':

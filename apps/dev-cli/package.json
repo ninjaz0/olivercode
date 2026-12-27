@@ -1,0 +1,13 @@
+{
+  "name": "@olivercode/dev-cli",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/index.ts"
+  },
+  "dependencies": {
+    "@olivercode/engine": "workspace:*",
+    "@olivercode/testing-agent": "workspace:*",
+    "@olivercode/contracts": "workspace:*"
+  }
+}
