@@ -230,9 +230,10 @@ test("终端可输入，关窗留托盘，重开还是原进程，退出后清�
   await approve();
   await button("新开一个终端").first().click();
   await page.locator(".xterm-screen").click();
+  // Exercise early input and repaint without a cold PowerShell module search.
   const command =
     process.platform === "win32"
-      ? 'Clear-Host; Write-Output "OliverCode $(6 * 7) PID=$PID"'
+      ? '[Console]::Clear(); [Console]::WriteLine("OliverCode $(6 * 7) PID=$PID")'
       : 'PS1="$ "; printf "\\033[2J\\033[H"; echo "OliverCode $((6 * 7)) PID=$$"';
   await page.keyboard.type(command);
   await page.keyboard.press("Enter");
@@ -246,7 +247,7 @@ test("终端可输入，关窗留托盘，重开还是原进程，退出后清�
   await expect(rows).toContainText(`OliverCode 42 PID=${pid}`);
   await page.locator(".xterm-screen").click();
   await page.keyboard.type(
-    process.platform === "win32" ? 'Write-Output "reopen $PID"' : 'echo "reopen $$"',
+    process.platform === "win32" ? '[Console]::WriteLine("reopen $PID")' : 'echo "reopen $$"',
   );
   await page.keyboard.press("Enter");
   await expect(rows).toContainText(`reopen ${pid}`);
