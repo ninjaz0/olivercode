@@ -21,11 +21,18 @@ function start(root, name, role) {
   if (role === "root") {
     mark("parent.pid", process.ppid);
     for (const kind of ["normal", "detached", "branch"]) launch(kind);
+    if (name === "T" || name === "U") {
+      const server = require("node:net").createServer((socket) => socket.end());
+      server.listen(0, "127.0.0.1", () => mark("port", server.address().port));
+    }
   }
   const deadline = Date.now() + 25000;
   const pulse = () => {
-    if (Date.now() > deadline || !fs.existsSync(root) || fs.existsSync(path.join(root, "end")))
-      process.exit(0);
+    if (!fs.existsSync(root) || fs.existsSync(path.join(root, "end"))) process.exit(0);
+    if (Date.now() > deadline) {
+      mark("timeout", role);
+      process.exit(1);
+    }
     if (role === "root" && fs.existsSync(file("exit"))) process.exit(29);
     mark(`${role}.live`, Date.now());
   };

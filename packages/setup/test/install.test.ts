@@ -2,9 +2,51 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type InstallProgress, SetupApi } from "@olivercode/contracts";
-import { downloadScript } from "../src/index.ts";
+import { setTimeout as delay } from "node:timers/promises";
+import { type InstallProgress, ServiceError, SetupApi } from "@olivercode/contracts";
+import { processState } from "../../engine/test/process-state.ts";
+import { downloadScript, runProgram } from "../src/index.ts";
 import { fixture, put } from "./fixture.ts";
+
+if (process.platform === "win32") {
+  test("取消本地模拟安装时，PowerShell 和实际运行的子进程一起退出", async (t) => {
+    const { options, start, root, dataDir } = await fixture(t);
+    options.system.platform = "win32";
+    options.system.systemRoot = process.env.SystemRoot;
+    options.run = runProgram;
+    const marker = join(root, "ready");
+    const script = await put(
+      join(root, "本地 安装.cjs"),
+      'require("node:fs").writeFileSync(process.argv[2], JSON.stringify([process.ppid,process.pid]));setTimeout(()=>{},20000)',
+    );
+    const quote = (word: string) => `'${word.replaceAll("'", "''")}'`;
+    options.download = async () =>
+      Buffer.from(`& ${[process.execPath, script, marker].map(quote).join(" ")}`);
+    const api = start().handlers;
+    const spec = { agentId: "codex", runId: "local" };
+    const result = api.install(spec).catch((error: unknown) => error);
+    let text = "";
+    for (let i = 0; i < 200 && !text; i++) {
+      await delay(50);
+      text = await readFile(marker, "utf8").catch(() => "");
+    }
+    assert.ok(text, "本地脚本没有启动");
+    const pids: number[] = JSON.parse(text);
+    assert.deepEqual(
+      pids.map((pid) => processState(pid)),
+      ["running", "running"],
+    );
+    await api.cancelInstall(spec);
+    const error = await result;
+    assert.ok(error instanceof ServiceError);
+    assert.equal(error.code, "cancelled");
+    for (const pid of pids) {
+      for (let i = 0; i < 100 && processState(pid) === "running"; i++) await delay(10);
+      assert.equal(processState(pid), "gone");
+    }
+    assert.deepEqual(await readdir(dataDir), []);
+  });
+}
 
 test("plans show fixed sources and the actual runner, cancel and retry after network and verification failures", async (t) => {
   const { options, bin, start, dataDir } = await fixture(t);

@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ElectronApplication, expect, type Page, test } from "@playwright/test";
@@ -66,14 +68,20 @@ export function windowsJobs(base: string, open: Open) {
           windowsHide: true,
         });
         const marker = (stem: string) => join(root, stem);
+        // Keep checking the original PIDs even if a file disappears on shutdown.
+        const seen = new Map<string, number>();
+        const ports = new Map<string, number>();
         const state = async (name: string) => {
           const roles = name === "other" ? ["outside"] : [...names, "parent"];
           const values: Record<string, string> = {};
           for (const role of roles) {
             const file = marker(`${name}-${role}.pid`);
-            if (!existsSync(file)) continue;
-            const pid = Number(await readFile(file, "utf8"));
-            if (pid > 1) values[role] = `${pid} ${processState(pid)}`;
+            if (!seen.has(file) && existsSync(file)) {
+              const pid = Number(await readFile(file, "utf8"));
+              if (pid > 1) seen.set(file, pid);
+            }
+            const pid = seen.get(file);
+            if (pid) values[role] = `${pid} ${processState(pid)}`;
           }
           return values;
         };
@@ -83,6 +91,11 @@ export function windowsJobs(base: string, open: Open) {
           await expect
             .poll(async () => {
               const s = await state(name);
+              if (name === "T" || name === "U") {
+                const port = Number(await readFile(marker(`${name}-port`), "utf8").catch(() => ""));
+                if (!port) return false;
+                ports.set(name, port);
+              }
               for (const role of roles) {
                 const beat = Number(
                   await readFile(marker(`${name}-${role}.live`), "utf8").catch(() => ""),
@@ -94,6 +107,13 @@ export function windowsJobs(base: string, open: Open) {
               );
             })
             .toBe(true);
+          const port = ports.get(name);
+          if (port) {
+            const socket = connect(port, "127.0.0.1");
+            await once(socket, "connect");
+            socket.destroy();
+            console.log("OC-listen", action, name, port);
+          }
           console.log("OC-live", action, name, JSON.stringify(await state(name)));
         };
         const gone = async (name: string) => {
@@ -103,6 +123,14 @@ export function windowsJobs(base: string, open: Open) {
                 Object.values(await state(name)).filter((x) => !x.endsWith(" gone")),
               )
               .toEqual([]);
+            expect(existsSync(marker(`${name}-timeout`))).toBe(false);
+            const port = ports.get(name);
+            if (port) {
+              const server = createServer().listen(port, "127.0.0.1");
+              await once(server, "listening");
+              server.close();
+              console.log("OC-released", action, name, port);
+            }
           } finally {
             console.log("OC-after", action, name, JSON.stringify(await state(name)));
           }
