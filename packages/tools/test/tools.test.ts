@@ -357,3 +357,28 @@ test("validation bounds repeated defaults and blocks repository control paths", 
   await writeFile(source, archive([".git/config"]));
   await assert.rejects(api.inspect({ source }), { code: "unsafe_tool_path" });
 });
+
+test("seed inventory only lists private UUID directories from this toolbox", async (t) => {
+  const { api, service, options } = await fixture(t);
+  const other = await fixture(t);
+  const prepare = { toolId: "builtin:t1", values: { 主题: "测试" } };
+  const first = await api.prepare(prepare);
+  const second = await other.api.prepare(prepare);
+  assert.ok(first.seedId && second.seedId);
+  const seeds = join(options.userDir, ".oc-tools", "seeds");
+  await mkdir(join(seeds, "unrelated"));
+  await writeFile(join(seeds, "11111111-1111-1111-1111-111111111111"), "");
+  await symlink(
+    other.options.userDir,
+    join(seeds, "22222222-2222-2222-2222-222222222222"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  assert.deepEqual(await service.listSeeds(), [first.seedId]);
+  await service.close();
+  const reopened = createTools(options);
+  assert.deepEqual(await reopened.listSeeds(), [first.seedId]);
+  await reopened.releaseSeed(first.seedId);
+  assert.deepEqual(await reopened.listSeeds(), []);
+  assert.deepEqual(await other.service.listSeeds(), [second.seedId]);
+  await reopened.close();
+});

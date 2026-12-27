@@ -80,9 +80,17 @@ let reviewGate = Promise.withResolvers<void>();
 let login = "authenticated";
 let wake = () => {};
 const forever = () => new Promise<never>(() => {});
+function hangs(method: NonNullable<Script["hangOn"]>[number], signal: AbortSignal) {
+  if (!script.hangOn?.includes(method) && !(method === "initialize" && script.hangOnInit))
+    return false;
+  log(`waiting ${method}`);
+  signal.addEventListener("abort", () => log(`cancelled ${method}`), { once: true });
+  return true;
+}
+const resumeOnly = script.resumeOnly;
 const app = new AgentApp()
-  .onRequest("initialize", () => {
-    if (script.hangOnInit) return forever();
+  .onRequest("initialize", ({ signal }) => {
+    if (hangs("initialize", signal)) return forever();
     return {
       protocolVersion: 1,
       agentInfo: { name: "test", version: "1.0.0" },
@@ -90,10 +98,10 @@ const app = new AgentApp()
       agentCapabilities: script.basic
         ? {}
         : {
-            loadSession: true,
+            loadSession: !resumeOnly,
             promptCapabilities: { image: true },
             quota: {},
-            sessionCapabilities: { fork: {}, options: {} },
+            sessionCapabilities: { fork: {}, options: {}, ...(resumeOnly ? { resume: {} } : {}) },
             auth: { logout: {}, status: {} },
           },
       _meta: script.basic
@@ -117,23 +125,30 @@ const app = new AgentApp()
       };
     },
   )
-  .onRequest("auth/status", () => ({ state: login }))
+  .onRequest("auth/status", ({ signal }) =>
+    hangs("auth/status", signal) ? forever() : { state: login },
+  )
   .onRequest("logout", () => {
     login = "unauthenticated";
     log("logout");
     return {};
   })
-  .onRequest("authenticate", () => {
+  .onRequest("authenticate", ({ signal }) => {
+    if (hangs("authenticate", signal)) return forever();
     login = "authenticated";
     log("login");
     return {};
   })
-  .onRequest("quota/status", () => {
+  .onRequest("quota/status", ({ signal }) => {
+    if (hangs("quota/status", signal)) return forever();
     log("quota");
     return quota;
   })
-  .onRequest("session/options", () => ({ configOptions }))
-  .onRequest("session/new", async ({ params, client }) => {
+  .onRequest("session/options", ({ signal }) =>
+    hangs("session/options", signal) ? forever() : { configOptions },
+  )
+  .onRequest("session/new", async ({ params, client, signal }) => {
+    if (hangs("session/new", signal)) return forever();
     for (const { configId, value } of params.configOptions ?? []) {
       const item = configOptions.find((o) => o.id === configId);
       if (!item || typeof item.currentValue !== typeof value)
@@ -161,7 +176,15 @@ const app = new AgentApp()
     log(`config ${params.configId} ${params.value}`);
     return { configOptions };
   })
-  .onRequest("session/load", async ({ params, client }) => {
+  .onRequest("session/resume", ({ params, signal }) => {
+    if (hangs("session/resume", signal)) return forever();
+    if (!readFileSync(logPath, "utf8").split("\n").includes(`new ${params.sessionId}`))
+      throw new RequestError(-32002, "missing");
+    log(`resume ${params.sessionId}`);
+    return { configOptions };
+  })
+  .onRequest("session/load", async ({ params, client, signal }) => {
+    if (hangs("session/load", signal)) return forever();
     const { sessionId } = params;
     if (!readFileSync(logPath, "utf8").split("\n").includes(`new ${sessionId}`))
       throw new RequestError(-32002, "missing");
@@ -172,7 +195,8 @@ const app = new AgentApp()
     });
     return { configOptions };
   })
-  .onRequest("session/fork", ({ params }) => {
+  .onRequest("session/fork", ({ params, signal }) => {
+    if (hangs("session/fork", signal)) return forever();
     if (params.cursorId !== "cursor-1") throw new RequestError(-32602, "cursor");
     log(`fork ${params.sessionId}`);
     const sessionId = randomUUID();
@@ -360,6 +384,70 @@ const app = new AgentApp()
             anchor: { type: "agent_message", messageId: "m1", position: "after" },
           });
           break;
+        case "burst": {
+          // One pipe write puts the terminal condition behind already received
+          // messages, without depending on how the OS coalesces adjacent writes.
+          const line = (update: SessionUpdate) =>
+            `${JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: { sessionId, update },
+            })}\n`;
+          const text = (text: string) =>
+            line({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text },
+            });
+          const tool = { toolCallId: "burst", title: "文件", status: "in_progress" as const };
+          const request = JSON.stringify({
+            jsonrpc: "2.0",
+            id: "buffered",
+            method: "session/request_permission",
+            params: {
+              sessionId,
+              toolCall: tool,
+              options: [{ optionId: "ok", name: "允许", kind: "allow_once" }],
+            },
+          });
+          // An unknown request requires a reply. If malformed input behind it
+          // has already failed the writer, the rest must still be dispatched.
+          const extra =
+            step.end === "bad"
+              ? `${JSON.stringify({
+                  jsonrpc: "2.0",
+                  id: "unknown",
+                  method: "_testing/unknown",
+                  params: {},
+                })}\n`
+              : "";
+          const frames = Array.from(
+            { length: 10 },
+            (_, n) => (n === 3 ? extra : "") + text(String(n)),
+          ).join("");
+          const cancelled = new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+          const late = text("late");
+          // A message begun before the stop, but only completed after it,
+          // must be ignored along with messages entirely after the stop.
+          const suffix =
+            step.end === "stop"
+              ? `${request}\n${late.slice(0, 12)}`
+              : line({ sessionUpdate: "tool_call", ...tool }) +
+                (step.end === "bad" || step.end === "bad-exit" ? `{bad json\n${late}` : "");
+          await new Promise<void>((resolve) =>
+            process.stdout.write(frames + suffix, () => resolve()),
+          );
+          if (step.end === "bad") return forever();
+          if (step.end === "crash" || step.end === "exit" || step.end === "bad-exit")
+            process.exit(step.end === "crash" ? 29 : 0);
+          if (step.end === "stop") {
+            await cancelled;
+            process.stdout.write(late.slice(12) + late);
+            log("late");
+          }
+          break;
+        }
         case "crash":
           process.exit(29);
           break;

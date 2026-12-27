@@ -53,6 +53,7 @@ export function terminalMock(): Terminal {
     initialized.add(projectDir);
     const scene = new URLSearchParams(location.search).get("scene");
     for (const taskId of ["form", "done"]) {
+      if (scene === "backup" && taskId === "form") continue;
       const terminalId = `${projectDir}/${taskId}`;
       const info = {
         projectDir,

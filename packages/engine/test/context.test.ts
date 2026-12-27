@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { testingAgent, trace } from "@olivercode/testing-agent";
 import { fixture, temporary } from "./fixture.ts";
 
 test("switch stops first, bounds history and never passes a session, permission or hidden reasoning across adapters", async (t) => {
-  const root = temporary(t);
+  const workspace = temporary(t);
+  const { root } = workspace;
   const first = join(root, "a"),
     second = join(root, "b");
   const agents = new Map([
@@ -40,7 +42,7 @@ test("switch stops first, bounds history and never passes a session, permission 
     t,
     { turns: [] },
     3,
-    root,
+    workspace,
     { agents },
   );
   await trust();
@@ -115,4 +117,18 @@ test("an unsupported adapter cannot be asked to compact", async (t) => {
   await wait("completed");
   await assert.rejects(send({ type: "compact", taskId: "t", commandId: "co" }), /unsupported/);
   assert.ok(!trace(agentDir).some((l) => l.startsWith("compact ")));
+});
+
+test("shared fixture closes the latest engine before deleting its directory", async (t) => {
+  const workspace = temporary(t);
+  let check = async () => {};
+  workspace.cleanup.defer(() => check());
+  const f = await fixture(t, { turns: [] }, 3, workspace);
+  await f.reopen();
+  check = async () => {
+    assert.ok(existsSync(workspace.root));
+    await assert.rejects(f.send({ type: "tasks" }), /engine_closed/);
+  };
+  await workspace.cleanup.disposeAsync();
+  assert.equal(existsSync(workspace.root), false);
 });

@@ -1,21 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { Readable, Writable } from "node:stream";
 import { setImmediate as nextTick } from "node:timers/promises";
 import {
+  type AgentRequestMethod,
+  type AgentRequestParamsByMethod,
+  type AgentRequestResponsesByMethod,
   ClientApp,
   type ClientConnection,
   type CreateElicitationResponse,
-  type LoadSessionRequest,
-  type LoadSessionResponse,
-  type NewSessionRequest,
-  type NewSessionResponse,
-  ndJsonStream,
-  type PromptRequest,
-  type PromptResponse,
   RequestError,
   type RequestPermissionResponse,
-  type ResumeSessionRequest,
-  type ResumeSessionResponse,
   type SessionConfigOption,
   type SessionUpdate,
   type ToolCallUpdate,
@@ -41,11 +34,20 @@ import {
   AgentError,
   type AgentEvent,
   type AgentFactory,
+  type AgentSink,
   checkSettings,
   initialStatus,
 } from "./port.ts";
 import { endTree, startChild } from "./process.ts";
+import { transport } from "./transport.ts";
 
+const startupMethods = new Set<string>([
+  "initialize",
+  "session/new",
+  "session/load",
+  "session/resume",
+  "session/fork",
+]);
 const unknown: Quota = { kind: "unknown" };
 function quotaOf(data: unknown): Quota {
   const parsed = Quota.safeParse({
@@ -66,7 +68,9 @@ type Pending = { cancel: () => void } & (
 );
 
 export function acpFactory(config: Launch): AgentFactory {
-  return (cwd, emit) => new AcpAgent(config, cwd, emit);
+  return Object.assign((cwd: string, emit: AgentSink) => new AcpAgent(config, cwd, emit), {
+    label: config.name,
+  });
 }
 
 // One connection per active task. A fresh connection resumes from the stored
@@ -78,6 +82,7 @@ class AcpAgent implements Agent {
   private readonly cwd: string;
   private readonly emit: (event: AgentEvent) => void;
   private readonly info: AgentStatus;
+  private readonly shutdown = new AbortController();
   private readonly pending = new Map<string, Pending>();
   private initialized?: Promise<void>;
   private closing?: Promise<void>;
@@ -85,6 +90,8 @@ class AcpAgent implements Agent {
   private earlyCommands?: { sessionId: string; update: SessionUpdate };
   private running?: Promise<string>;
   private stopping = false;
+  private draining = false;
+  private readonly stream;
   private load = false;
   private modelKey?: string;
   private preflight = false;
@@ -92,36 +99,25 @@ class AcpAgent implements Agent {
   private tools = new Map<string, ReturnType<typeof mergeTool>>();
   private cursors = new Map<string, Cursor>();
 
-  constructor(config: Launch, cwd: string, emit: (event: AgentEvent) => void) {
+  constructor(config: Launch, cwd: string, emit: AgentSink) {
     this.config = config;
     this.cwd = cwd;
-    this.info = initialStatus(config.id);
+    this.info = initialStatus(config.id, config.name);
     this.emit = (event) => {
-      if (event.type === "end" || (!this.stopping && !this.closing)) emit(event);
+      if (event.type === "end" || ((!this.stopping || this.draining) && !this.closing))
+        emit(event, this.draining);
     };
     this.child = startChild(config, cwd);
-    this.child.on("error", (err) => this.connection.close(err));
-    // ndJsonStream replies to unparseable lines with an id:null protocol
-    // error and otherwise waits indefinitely. End this connection on corrupt
-    // framing so an outstanding session/prompt also settles.
-    const writer = (Writable.toWeb(this.child.stdin) as WritableStream<Uint8Array>).getWriter();
-    const output = new WritableStream<Uint8Array>({
-      write: async (frame) => {
-        const message = JSON.parse(new TextDecoder().decode(frame));
-        await writer.write(frame);
-        if (
-          message.id === null &&
-          (message.error?.code === -32700 || message.error?.code === -32600)
-        )
-          this.connection.close(new AgentError("agent_failed"));
-      },
-      abort: (reason) => writer.abort(reason),
-      close: () => writer.close(),
+    let deadline: NodeJS.Timeout | undefined;
+    // A descendant can keep stdout open after the peer exits.
+    this.stream = transport(this.child, () => {
+      if (this.closing) return;
+      deadline ??= setTimeout(
+        () => this.connection.close(new AgentError("agent_failed")),
+        this.stopMs,
+      );
+      deadline.unref();
     });
-    const stream = ndJsonStream(
-      output,
-      Readable.toWeb(this.child.stdout) as ReadableStream<Uint8Array>,
-    );
     const app = new ClientApp({ name: "OliverCode" })
       .onNotification("session/update", ({ params }) => {
         if (!this.sessionId && params.update.sessionUpdate === "available_commands_update")
@@ -129,7 +125,7 @@ class AcpAgent implements Agent {
         if (
           params.sessionId === this.sessionId &&
           (this.running || params.update.sessionUpdate === "available_commands_update") &&
-          !this.stopping
+          (!this.stopping || this.draining)
         )
           this.update(params.update);
       })
@@ -185,10 +181,14 @@ class AcpAgent implements Agent {
           this.emit({ type: "question", question });
         });
       });
-    this.connection = app.connect(stream);
+    this.connection = app.connect(this.stream);
+    void this.connection.closed.then(() => clearTimeout(deadline));
+  }
+  private get stopMs() {
+    return Math.max(1, this.config.stopMs ?? 1500);
   }
   private accepts(sessionId: unknown) {
-    return this.running && !this.stopping && sessionId === this.sessionId;
+    return this.running && (!this.stopping || this.draining) && sessionId === this.sessionId;
   }
   private track(id: string, signal: AbortSignal, pending: Pending) {
     this.pending.set(id, pending);
@@ -302,20 +302,39 @@ class AcpAgent implements Agent {
     this.info.login = LoginState.safeParse(value).data ?? "unknown";
     this.emit({ type: "login", login: this.info.login });
   }
-  private async call<T>(promise: Promise<T>, timeout = this.config.requestMs ?? 15000): Promise<T> {
+  private call<M extends AgentRequestMethod>(
+    method: M,
+    params: AgentRequestParamsByMethod[M],
+  ): Promise<AgentRequestResponsesByMethod[M]>;
+  private call(
+    method: "_session/steering" | "_olivercode/review_permission",
+    params: unknown,
+  ): Promise<unknown>;
+  private async call(method: string, params: unknown) {
+    const opening = startupMethods.has(method);
+    const ms =
+      this.config.requestMs ?? (opening ? 90_000 : method === "authenticate" ? 600_000 : 15_000);
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([this.shutdown.signal, deadline.signal]);
     let timer: NodeJS.Timeout | undefined;
     try {
-      return await (timeout === 0
-        ? promise
-        : Promise.race([
-            promise,
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new AgentError("timeout")), timeout);
-            }),
-          ]));
+      signal.throwIfAborted();
+      // Prompts have their own session/cancel handshake and no deadline.
+      if (method === "session/prompt") return await this.rpc.request(method, params);
+      if (ms > 0)
+        timer = setTimeout(
+          () => deadline.abort(new AgentError(opening ? "startup_timeout" : "timeout")),
+          ms,
+        );
+      return await this.rpc.request(method, params, {
+        cancellationSignal: signal,
+        stopWaitingOnCancel: true,
+      });
     } catch (error) {
+      signal.throwIfAborted();
       if (error instanceof AgentError) throw error;
       if (error instanceof RequestError) {
+        if (error.code === -32800) throw new AgentError("cancelled");
         if (error.code === -32000) {
           this.loginState("unauthenticated");
           throw new AgentError("login_required");
@@ -347,17 +366,15 @@ class AcpAgent implements Agent {
       .map((o) => ({ id: o.value, name: o.name }));
   }
   private async initialize() {
-    const result = await this.call(
-      this.rpc.request("initialize", {
-        protocolVersion: 1,
-        clientInfo: { name: "OliverCode", version: "0.1.0" },
-        clientCapabilities: {
-          session: { cursors: {}, configOptions: { boolean: {} }, tokenUsage: {} },
-          plan: {},
-          elicitation: { form: {} },
-        },
-      }),
-    );
+    const result = await this.call("initialize", {
+      protocolVersion: 1,
+      clientInfo: { name: "OliverCode", version: "0.1.0" },
+      clientCapabilities: {
+        session: { cursors: {}, configOptions: { boolean: {} }, tokenUsage: {} },
+        plan: {},
+        elicitation: { form: {} },
+      },
+    });
     if (result.protocolVersion !== 1) throw new AgentError("version_mismatch");
     const caps = result.agentCapabilities ?? {};
     const session = caps.sessionCapabilities;
@@ -388,15 +405,13 @@ class AcpAgent implements Agent {
       .map(({ id, name }) => ({ id, name }));
     if (this.info.capabilities.authStatus) await this.readAuth();
     if (supported(session?.options)) {
-      const options = await this.call(this.rpc.request("session/options", { cwd: this.cwd })).catch(
-        () => undefined,
-      );
+      const options = await this.call("session/options", { cwd: this.cwd }).catch(() => undefined);
       this.preflight = !!options?.configOptions?.length;
       this.models(options?.configOptions);
     }
   }
   private async readAuth() {
-    const state = await this.call(this.rpc.request("auth/status", {})).catch(() => undefined);
+    const state = await this.call("auth/status", {}).catch(() => undefined);
     this.loginState(state?.state);
   }
   async status() {
@@ -406,18 +421,18 @@ class AcpAgent implements Agent {
   }
   async login(methodId: string) {
     requireFeature(this.info.loginMethods.some((m) => m.id === methodId));
-    await this.call(this.rpc.request("authenticate", { methodId }), 120000);
+    await this.call("authenticate", { methodId });
     if (this.info.capabilities.authStatus) await this.readAuth();
     else this.loginState("unknown");
   }
   async logout() {
     requireFeature(this.info.capabilities.logout);
-    await this.call(this.rpc.request("logout", {}));
+    await this.call("logout", {});
     this.loginState("unauthenticated");
   }
   async quota() {
     if (!this.info.capabilities.quota) return unknown;
-    return this.call(this.rpc.request("quota/status", {})).then(quotaOf, () => unknown);
+    return this.call("quota/status", {}).then(quotaOf, () => unknown);
   }
   private attach(sessionId: string, options?: SessionConfigOption[] | null) {
     this.sessionId = z.string().min(1).parse(sessionId);
@@ -439,37 +454,29 @@ class AcpAgent implements Agent {
             : { configId, value },
         )
       : undefined;
-    const result = await this.call(
-      this.rpc.request<NewSessionResponse, NewSessionRequest>("session/new", {
-        cwd: this.cwd,
-        mcpServers: [],
-        configOptions,
-      }),
-    );
+    const result = await this.call("session/new", {
+      cwd: this.cwd,
+      mcpServers: [],
+      configOptions,
+    });
     return this.attach(result.sessionId, result.configOptions);
   }
   async resume(sessionId: string) {
     requireFeature(this.info.capabilities.resume);
     const params = { sessionId, cwd: this.cwd, mcpServers: [] };
     const result = this.load
-      ? await this.call(
-          this.rpc.request<LoadSessionResponse, LoadSessionRequest>("session/load", params),
-        )
-      : await this.call(
-          this.rpc.request<ResumeSessionResponse, ResumeSessionRequest>("session/resume", params),
-        );
+      ? await this.call("session/load", params)
+      : await this.call("session/resume", params);
     return this.attach(sessionId, result.configOptions);
   }
   async fork(sessionId: string, cursor: Cursor) {
     requireFeature(this.info.capabilities.fork && cursor.canFork && cursor.anchor);
-    const result = await this.call(
-      this.rpc.request("session/fork", {
-        sessionId,
-        cursorId: cursor.cursorId,
-        cwd: this.cwd,
-        mcpServers: [],
-      }),
-    );
+    const result = await this.call("session/fork", {
+      sessionId,
+      cursorId: cursor.cursorId,
+      cwd: this.cwd,
+      mcpServers: [],
+    });
     return this.attach(result.sessionId, result.configOptions);
   }
   async setModel(modelId: string) {
@@ -485,13 +492,11 @@ class AcpAgent implements Agent {
       // Each change may alter the remaining options.
       checkSettings(this.info.configOptions, { [configId]: value });
       if (this.info.configOptions.find((o) => o.id === configId)?.currentValue === value) continue;
-      const result = await this.call(
-        this.rpc.request("session/set_config_option", {
-          sessionId: this.sessionId,
-          configId,
-          ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
-        }),
-      );
+      const result = await this.call("session/set_config_option", {
+        sessionId: this.sessionId,
+        configId,
+        ...(typeof value === "boolean" ? { type: "boolean" as const, value } : { value }),
+      });
       this.models(result.configOptions);
       if (!this.info.configOptions.some((o) => o.id === configId && o.currentValue === value))
         throw new AgentError("unsupported_config");
@@ -501,37 +506,30 @@ class AcpAgent implements Agent {
     requireFeature(
       this.info.capabilities.autoReview && this.running && !this.stopping && approval.toolCallId,
     );
-    const result = await this.call(
-      this.rpc.request("_olivercode/review_permission", {
-        sessionId: this.sessionId,
-        toolCallId: approval.toolCallId,
-        options: approval.options,
-      }),
-    );
+    const result = await this.call("_olivercode/review_permission", {
+      sessionId: this.sessionId,
+      toolCallId: approval.toolCallId,
+      options: approval.options,
+    });
     return z.object({ optionId: z.string().optional() }).parse(result).optionId;
   }
   async steer(text: string, attachments?: Attachment[]) {
     requireFeature(this.info.capabilities.steer && this.running && !this.stopping);
-    const result = await this.call(
-      this.rpc.request("_session/steering", {
-        sessionId: this.sessionId,
-        prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
-        _meta: { steering: { idleBehavior: "promptRequired" } },
-      }),
-    );
+    const result = await this.call("_session/steering", {
+      sessionId: this.sessionId,
+      prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
+      _meta: { steering: { idleBehavior: "promptRequired" } },
+    });
     requireFeature(z.object({ outcome: z.literal("injected") }).safeParse(result).success);
   }
   async prompt(text: string, attachments?: Attachment[]) {
     if (!this.sessionId || this.running || this.stopping) throw new Error("not_ready");
     this.tools.clear();
     this.nonEditTools.clear();
-    const run = this.call(
-      this.rpc.request<PromptResponse, PromptRequest>("session/prompt", {
-        sessionId: this.sessionId,
-        prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
-      }),
-      0,
-    ).then((r) =>
+    const run = this.call("session/prompt", {
+      sessionId: this.sessionId,
+      prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
+    }).then((r) =>
       z
         .enum(["end_turn", "cancelled", "refusal", "max_tokens", "max_turn_requests"])
         .parse(r.stopReason),
@@ -553,15 +551,29 @@ class AcpAgent implements Agent {
   async stop() {
     this.stopping = true;
     const run = this.running;
-    this.cancelAll();
-    // Resolve handlers before cancelling so the peer receives cancelled even
-    // when it abandons its outstanding requests on session/cancel.
-    await nextTick();
-    if (this.sessionId && run) {
-      const cancelled = this.rpc.notify("session/cancel", { sessionId: this.sessionId });
-      await this.call(Promise.allSettled([cancelled, run]), this.config.stopMs ?? 1500).catch(
-        () => {},
-      );
+    const sessionId = this.sessionId;
+    if (sessionId && run) {
+      this.draining = true;
+      const cancel = async () => {
+        await Promise.race([this.stream.drain(), this.connection.closed]);
+        this.draining = false;
+        this.cancelAll();
+        // Send cancelled replies before the peer abandons its requests.
+        await nextTick();
+        if (!this.closing) await this.rpc.notify("session/cancel", { sessionId });
+      };
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          Promise.allSettled([cancel(), run]),
+          new Promise<void>((resolve) => {
+            timer = setTimeout(resolve, this.stopMs);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+        this.draining = false;
+      }
     }
     await this.close();
   }
@@ -570,6 +582,7 @@ class AcpAgent implements Agent {
     return this.closing;
   }
   private async dispose() {
+    this.shutdown.abort(new AgentError("cancelled"));
     this.cancelAll();
     await nextTick();
     try {

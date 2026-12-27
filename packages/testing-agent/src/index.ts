@@ -16,6 +16,7 @@ export type Step =
       diffs?: string[];
       toolId?: string;
     }
+  | { op: "burst"; end: "bad" | "bad-exit" | "crash" | "exit" | "complete" | "stop" }
   | { op: "commands"; names: string[] }
   | { op: "plan"; done?: boolean }
   | { op: "usage" | "config" }
@@ -39,14 +40,26 @@ export interface Script {
   agentId?: string;
   basic?: boolean;
   noSteer?: boolean;
+  resumeOnly?: boolean;
   review?: "allow" | "reject" | "defer";
   reviewAfter?: "permission" | "steer";
   compact?: boolean;
   noQuotaData?: boolean;
   usedPercent?: number;
   hangOnInit?: boolean;
+  hangOn?: Array<
+    | "initialize"
+    | "session/new"
+    | "session/load"
+    | "session/resume"
+    | "session/fork"
+    | "authenticate"
+    | "auth/status"
+    | "session/options"
+    | "quota/status"
+  >;
 }
-export function testingAgent(dir: string, script: Script) {
+export function testingAgent(dir: string, script: Script, requestMs: number | "default" = 3000) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
   return acpFactory({
@@ -55,7 +68,7 @@ export function testingAgent(dir: string, script: Script) {
     args: [fileURLToPath(new URL("./child.ts", import.meta.url)), dir],
     env: { HOME: dir, USERPROFILE: dir, ELECTRON_RUN_AS_NODE: "1" },
     stopMs: 350,
-    requestMs: 3000,
+    requestMs: requestMs === "default" ? undefined : requestMs,
   });
 }
 export function trace(dir: string): string[] {

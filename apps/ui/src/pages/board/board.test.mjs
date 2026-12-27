@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Approval, Task } from "@olivercode/contracts";
+import { Approval, Entry, Task } from "@olivercode/contracts";
 import { once } from "../../composer/model.ts";
+import { compare } from "../../diff/compare.ts";
 import { issue, operationFor } from "../settings/operations.ts";
 import {
+  approvalSummary,
   approvalWarning,
   boardGroups,
-  codeTail,
   pendingEntry,
   replyOnce,
   singleOption,
   visibleText,
 } from "./model.ts";
 import { answerOf, fieldsOf, formValues } from "./questions.ts";
+import { followPosition, logEntries, messageLine, stepOf, tailLines, writing } from "./steps.ts";
 import { t } from "./text.ts";
 
 const cwd = "D:\\资料";
@@ -83,6 +85,31 @@ test("命令、路径和改动必须完整。隐藏字符、截断和不明确�
     assert.equal(singleOption({ ...approval, options }, "allow_once"), undefined);
   }
 });
+test("右栏逐项列出待批文件，只在有清单且内容明确时省去命令", () => {
+  const paths = Array.from({ length: 43 }, (_, i) => `发票/${i}.pdf`);
+  const change = { path: "末尾.txt", newText: "末尾" };
+  const summary = approvalSummary({ ...approval, paths, diffs: [change] }, cwd);
+  assert.deepEqual(summary.paths, [...paths, change.path]);
+  assert.equal(summary.command, undefined);
+  assert.equal(summary.warning, undefined);
+  const commandOnly = { ...approval, toolKind: "execute", command: "npm test", paths: [] };
+  assert.deepEqual(approvalSummary(commandOnly, cwd), {
+    command: "npm test",
+    paths: [],
+    warning: undefined,
+  });
+  const missing = approvalSummary({ ...approval, paths: [] }, cwd);
+  assert.equal(missing.warning, t.vague);
+  assert.equal(missing.command, approval.command);
+  const vague = approvalSummary({ ...approval, detailsMissing: true }, cwd);
+  assert.equal(vague.warning, t.vague);
+  assert.equal(vague.command, approval.command);
+  assert.equal(approvalSummary({ ...approval, command: " " }, cwd).warning, t.vague);
+  const unknown = approvalSummary({ ...commandOnly, command: undefined, paths }, cwd);
+  assert.equal(unknown.warning, t.vague);
+  assert.deepEqual(unknown.paths, paths);
+});
+
 test("格子与右栏共用请求，回执早于事件到达也只发一次，失败可重试", async () => {
   const item = { ...entry };
   const op = operationFor(item);
@@ -157,10 +184,121 @@ test("移走格子不隐藏等你处理。过滤无效、重复、非活动的�
   assert.equal(boardGroups(tasks, [], true).shown.length, 0);
   assert.equal(boardGroups(tasks, [], false).shown.length, 3);
 });
-test("只取最后六行写入内容，兼容 Windows 换行和超长行", () => {
-  assert.equal(codeTail("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n"), "2\n3\n4\n5\n6\n7");
-  assert.equal(codeTail("x".repeat(1000000)).length, 4096);
+const tool = (patch = {}) =>
+  Entry.parse({
+    kind: "tool",
+    entryId: "step",
+    taskId: "t",
+    turnId: "turn",
+    at: 1,
+    startedAt: 0,
+    endedAt: 600,
+    toolKind: "read",
+    toolCallId: "one",
+    title: "标题",
+    status: "completed",
+    ...patch,
+  });
+
+test("每步一行，文件、命令、图标和动词来自同一次操作", () => {
+  const read = stepOf(tool({ paths: ["样式/样式.css"] }));
+  assert.equal(read.label, "读了 样式/样式.css");
+  assert.equal(read.icon, "file");
+  assert.equal(read.elapsed, "0.6 秒");
+  const paths = Array.from({ length: 43 }, (_, i) => `发票/${i}.pdf`);
+  const move = stepOf(tool({ toolKind: "move", paths: [...paths, paths[0]] }));
+  assert.equal(move.icon, "folder");
+  assert.equal(move.label, "移动了 43 个文件");
+  const cmd = stepOf(tool({ toolKind: "execute", command: "npm test", paths }));
+  assert.equal(cmd.label, "运行了 npm test");
+  assert.equal(cmd.icon, "term");
+  assert.equal(
+    stepOf(tool({ toolKind: "read", title: "46 张发票", endedAt: 31000 })).elapsed,
+    "31 秒",
+  );
+  assert.equal(stepOf(tool({ status: "failed", paths: ["首页.html"] })).label, "出错了 首页.html");
 });
+
+test("新建和改动优先显示增减行数，多文件只汇总完整数字", () => {
+  const create = { path: "脚本/价目.js", newText: "one\r\ntwo" };
+  const update = { path: "首页.html", oldText: "old\n", newText: "new\nextra\n" };
+  const edit = (diffs) => stepOf(tool({ toolKind: "edit", diffs }));
+  assert.equal(edit([create]).label, "新建了 脚本/价目.js");
+  assert.equal(edit([update]).label, "改了 首页.html");
+  assert.deepEqual(edit([update]).change, { added: 2, removed: 1 });
+  assert.equal(edit([update]).elapsed, undefined);
+  assert.deepEqual(edit([update, create]).change, { added: 4, removed: 1 });
+  const huge = edit([create, { ...update, newText: "x".repeat(200001) }]);
+  assert.equal(huge.change, undefined);
+  assert.equal(huge.elapsed, "0.6 秒");
+});
+
+test("步骤计划、用量和工具附带的文件事件不占过程行，仍保留独立改动", () => {
+  const diff = { path: "首页.html", newText: "const a=0" };
+  const live = tool({ toolKind: "edit", status: "in_progress", diffs: [diff] });
+  const file = { entryId: "f", kind: "file", turnId: "turn", path: diff.path };
+  const other = { ...file, entryId: "other", path: "说明.md" };
+  const pending = { ...entry, entryId: "pending" };
+  const log = logEntries(
+    [{ kind: "plan" }, other, live, file, { kind: "usage" }, pending],
+    pending,
+  );
+  assert.deepEqual(log, [other, live]);
+  assert.equal(stepOf(live).label, "正在写 首页.html");
+  assert.deepEqual(writing(log.at(-1)), diff);
+  assert.equal(writing({ ...live, status: "completed" }), undefined);
+  assert.deepEqual(logEntries([live, { ...file, turnId: "other" }]), [
+    live,
+    { ...file, turnId: "other" },
+  ]);
+  assert.equal(logEntries(Array(10000).fill(live)).length, 80);
+});
+
+test("待批工具只展示请求，不把未获准的改动写成正在做", () => {
+  const wait = { ...entry, approval: { ...approval, toolCallId: "one" } };
+  const live = tool({ toolKind: "delete", status: "pending", paths: approval.paths });
+  const previous = { ...live, turnId: "previous" };
+  const other = tool({ toolCallId: "two" });
+  assert.deepEqual(logEntries([previous, other, live, wait], wait), [previous, other]);
+  assert.deepEqual(logEntries([live, entry], entry), [live]);
+});
+
+test("AI 的摘要去掉标题、列表和行内 Markdown，保留负数、命令和原文", () => {
+  assert.equal(
+    messageLine("## **进展**\r\n- 写了 `a.js`\n  - 再检查一次"),
+    "进展 写了 a.js 再检查一次",
+  );
+  assert.equal(messageLine("  -5 和 #102 以及 --help"), "-5 和 #102 以及 --help");
+  assert.equal(messageLine(" - <script>"), "<script>");
+});
+
+test("高亮返回前触发的自动滚动不打断跟随，手动上翻后等用户回到底部", () => {
+  const log = { scrollTop: 12, clientHeight: 180, scrollHeight: 192 };
+  const previous = followPosition(null, log);
+  assert.equal(previous, 12);
+  log.scrollHeight += 94;
+  assert.equal(followPosition(previous, log), 12);
+  log.scrollTop = 0;
+  assert.equal(followPosition(previous, log), null);
+  log.scrollTop = 40;
+  assert.equal(followPosition(null, log), null);
+  log.scrollTop = 106;
+  assert.equal(followPosition(null, log), 106);
+});
+
+test("共享代码视图保留最后六行、Windows 换行、行号、语法颜色及长行限制", () => {
+  const source = { path: "代码.js", layout: "unified", tail: tailLines };
+  const added = compare({ ...source, after: "1\r\n2\r\n3\r\n4\r\n5\r\n6\r\nconst a = 7\r\n" });
+  assert.equal(added.rows.length, 6);
+  assert.equal(added.rows[0].after.number, 2);
+  assert.equal(added.rows.at(-1).after.tokens[0].style, "kw");
+  const both = compare({ ...source, before: "a\n", after: "b\n" });
+  assert.ok(both.rows[0].before && both.rows[1].after);
+  const large = compare({ ...source, after: "x".repeat(1000000) }).rows[0].after;
+  assert.ok(large.parts > 1);
+  assert.ok(large.tokens.map((token) => token.text).join("").length <= 4096);
+});
+
 test("带说明的选择题显示标题，提交选项原值，保留布尔和数字默认值", () => {
   const inputs = fieldsOf({
     type: "object",

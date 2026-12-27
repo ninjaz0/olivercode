@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ConfigOption } from "@olivercode/contracts";
 import { createMockClient } from "../mock/client.ts";
+import { droppedPart } from "./attachments.ts";
 import { attachment, DraftStore, draftFor, message } from "./draft.ts";
 import { choices, isComposing, triggerAt, validSettings } from "./model.ts";
 
@@ -85,4 +86,41 @@ test("只提交转接器给的分组值和布尔设置", () => {
     effort: "a",
   });
   assert.deepEqual(validSettings([select, flag], { flag: "no", effort: "high" }), {});
+});
+
+test("拖入的原始文件、图片、文件夹交给桌面桥，优先保留绝对路径", async () => {
+  for (const path of ["D:\\文档\\合同.txt", "\\\\server\\共享\\图库", "/文稿/照片.jpg"]) {
+    const file = new File([], path.split(/[\\/]/).at(-1) ?? "", {
+      type: path.endsWith("jpg") ? "image/jpeg" : "",
+    });
+    const part = await droppedPart(
+      file,
+      {
+        async pathForFile(original) {
+          assert.equal(original, file);
+          return path;
+        },
+      },
+      true,
+    );
+    assert.ok(part && "file" in part);
+    assert.deepEqual(part.file, { type: "file", path });
+  }
+});
+test("浏览器拖入的非图片和文件夹无路径时不把文件名当路径", async () => {
+  const file = new File([], "文件夹");
+  assert.equal(await droppedPart(file, {}, false), undefined);
+  assert.equal(await droppedPart(file, { pathForFile: async () => file.name }, false), undefined);
+  assert.equal(
+    await droppedPart(
+      file,
+      {
+        pathForFile: async () => {
+          throw new Error("no path");
+        },
+      },
+      false,
+    ),
+    undefined,
+  );
 });

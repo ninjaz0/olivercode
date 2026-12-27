@@ -283,7 +283,7 @@ export function launchOf(
   const base: Launch =
     id === "codex" || id === "claude"
       ? (id === "codex" ? codex : claude)(info.path, adapters[id])
-      : { id, command: info.path };
+      : { id, name: program.name, command: info.path };
   if (!isAbsolute(base.command) || !search.safe(base.command))
     throw new ServiceError("invalid_adapter");
   checkBatch(base.command, program.args, system);

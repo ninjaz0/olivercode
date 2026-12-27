@@ -54,7 +54,9 @@ export interface Agent {
   stop(): Promise<void>;
   close(): Promise<void>;
 }
-export type AgentFactory = (cwd: string, emit: (event: AgentEvent) => void) => Agent;
+// Only messages already received before stop() may still arrive while draining.
+export type AgentSink = (event: AgentEvent, receivedBeforeStop?: boolean) => void;
+export type AgentFactory = ((cwd: string, emit: AgentSink) => Agent) & { label?: string };
 export class AgentError extends Error {
   readonly resetsAt?: string;
   constructor(
@@ -68,6 +70,8 @@ export class AgentError extends Error {
       | "agent_failed"
       | "not_installed"
       | "timeout"
+      | "startup_timeout"
+      | "cancelled"
       | "version_mismatch",
     resetsAt?: string,
   ) {
@@ -75,9 +79,10 @@ export class AgentError extends Error {
     this.resetsAt = resetsAt;
   }
 }
-export function initialStatus(agentId: string): AgentStatus {
+export function initialStatus(agentId: string, name?: string): AgentStatus {
   return {
     agentId,
+    ...(name && { name }),
     installed: null,
     login: "unknown",
     loginMethods: [],

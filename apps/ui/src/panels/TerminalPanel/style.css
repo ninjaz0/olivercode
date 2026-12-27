@@ -18,8 +18,29 @@
   min-height: 150px;
 }
 .term-peek .none {
+  color: var(--bg4);
+  background: var(--tm);
+}
+.win[data-theme="dark"] .term-peek .none {
   color: var(--ink);
-  background: var(--bg2);
+}
+.term-prompt {
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.term-prompt b {
+  font-weight: 400;
+}
+.term-prompt::after {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 0.45em;
+  height: 1em;
+  margin-left: 0.6em;
+  background: currentColor;
 }
 .term-peek .ph button.el {
   color: color-mix(in srgb, currentColor 70%, var(--tm));

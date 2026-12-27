@@ -7,6 +7,7 @@ import {
   type QueuedMessage,
   type Receipt,
   type SnapshotProgress,
+  type Step,
   Task,
   type TaskState,
   Turn,
@@ -79,6 +80,30 @@ function cancelEntry(entry: Entry, id?: string): Entry | undefined {
     return { ...entry, question: { ...entry.question, status: "cancelled" } };
 }
 
+// ACP sends a full plan without stable step IDs. Prefer the same position.
+// A move is only unambiguous when both versions have exactly one such step.
+function uniqueSteps(steps: Step[]) {
+  const byContent = new Map<string, Step | undefined>();
+  for (const step of steps)
+    byContent.set(step.content, byContent.has(step.content) ? undefined : step);
+  return byContent;
+}
+function timeSteps(previous: Step[], incoming: Step[], at: number) {
+  const before = uniqueSteps(previous);
+  const after = uniqueSteps(incoming);
+  return incoming.map(({ content, status, priority }, i) => {
+    const old =
+      previous[i]?.content === content ? previous[i] : after.get(content) && before.get(content);
+    const step: Step = { content, status, priority };
+    // A completed item reopened by the agent starts another attempt.
+    if (old?.startedAt !== undefined && (old.status !== "completed" || status === "completed"))
+      step.startedAt = old.startedAt;
+    else if (status === "in_progress") step.startedAt = at;
+    if (status === "completed") step.endedAt = old?.endedAt ?? at;
+    return step;
+  });
+}
+
 export function summarize(row: TurnRecord) {
   if (!row.changes) return row.summary;
   const done = new Set(row.turn.undonePaths);
@@ -148,16 +173,17 @@ export class Ledger {
     this.db.publish({ type: "entry", entry });
   }
   receipt(command: Command, status: Receipt["status"], details: Partial<Receipt> = {}): Receipt {
+    const taskId =
+      command.type === "fork"
+        ? command.newTaskId
+        : "taskId" in command
+          ? command.taskId
+          : undefined;
     const receipt: Receipt = {
       type: "receipt",
       commandId: command.commandId,
       status,
-      taskId:
-        command.type === "fork"
-          ? command.newTaskId
-          : "taskId" in command
-            ? command.taskId
-            : undefined,
+      ...(taskId === undefined ? {} : { taskId }),
       ...details,
     };
     this.db.put("commands", command.commandId, { command, receipt }, receipt.taskId);
@@ -180,6 +206,12 @@ export class Ledger {
         : first?.kind === "question"
           ? first.question.message
           : undefined;
+    task.pendingUnclear =
+      first?.kind === "approval" && first.approval.detailsMissing
+        ? first.approval.toolKind === "execute"
+          ? "command"
+          : "action"
+        : undefined;
     if (first) task.unread = true;
     if (task.state !== state) this.move(task, this.turn(task.taskId, task.turnId), state);
     else this.saveTask(task);
@@ -211,6 +243,8 @@ export class Ledger {
     task.resetsAt = resetsAt;
     task.endedAt = Date.now();
     task.pending = undefined;
+    task.pendingUnclear = undefined;
+    task.backingUp = undefined;
     task.waitingFor = undefined;
     Object.assign(row.turn, { endedAt: task.endedAt, reason, resetsAt });
     if (row.plan.compact && to === "completed")
@@ -323,8 +357,9 @@ export class Ledger {
                   : e.kind === "plan" && event.planId === e.planId),
             );
           if (event.type === "plan") {
-            row.turn.steps = event.removed ? [] : event.steps;
-            const steps = row.turn.steps;
+            const previous = old?.kind === "plan" ? old.steps : [];
+            const steps = event.removed ? [] : timeSteps(previous, event.steps, base.at);
+            row.turn.steps = steps;
             const next =
               steps.find((s) => s.status === "in_progress") ??
               steps.find((s) => s.status === "pending") ??
@@ -333,7 +368,14 @@ export class Ledger {
               ? { current: steps.indexOf(next) + 1, total: steps.length, label: next.content }
               : undefined;
             this.saveTask(task);
-            this.saveEntry({ ...(old ?? base), kind: "plan", ...event });
+            this.saveEntry({
+              ...base,
+              entryId: old?.entryId ?? base.entryId,
+              at: old?.at ?? base.at,
+              kind: "plan",
+              ...event,
+              steps,
+            });
           } else {
             row.turn.usage = event.usage;
             this.saveEntry({ ...(old ?? base), kind: "usage", usage: event.usage });

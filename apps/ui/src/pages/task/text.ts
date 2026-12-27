@@ -1,5 +1,5 @@
 import type { Change, Skip, Step } from "@olivercode/contracts";
-import { agentName } from "../../composer/text.ts";
+import { agentName } from "../../app/agents.ts";
 
 export const t = {
   loading: "正在读",
@@ -105,7 +105,7 @@ export const t = {
   no: "否",
   submit: "提交回答",
   command: "命令",
-  kind: "操作类型",
+  runCommand: "要运行命令",
   paths: "涉及的路径",
   raw: "原始输入",
   truncated: "原始输入过长，只保留了前一部分",
@@ -140,7 +140,8 @@ export const t = {
   paused: "关软件时停在这里",
   signin: "要重新登录",
   login: "登录",
-  loggingIn: "在浏览器里登录",
+  loggingIn: "登录中",
+  signedIn: "已登录",
   queue: "排队中",
   prior: "上一个任务",
   cancelQueue: "不做了",
@@ -148,10 +149,12 @@ export const t = {
   activate: "移回任务列表",
   waitFor: (s: string) => `「${s}」做完就开始`,
   reset: (s: string) => `${s} 恢复`,
-  switch: (id: string) => `换成 ${agentName(id)}，前面的对话带过来了`,
+  switch: (id?: string, reset?: boolean) => {
+    const title = id ? `换成 ${agentName(id)}，前面的对话带过来了` : "已更换 AI";
+    return reset ? `${title}，权限回到每次都问` : title;
+  },
   cleared: "已清空上下文",
   compacted: "已压缩前面的对话",
-  newAgent: "已更换 AI",
   openFailed: "没能打开，请检查地址后再试。",
   focusText: "对话记录",
   open: "打开",
@@ -161,17 +164,6 @@ export const t = {
   autoUnknown: "恢复时间未知",
   summary: "结果",
   chooseLogin: "选择登录方式",
-};
-export const operationNames: Record<string, string> = {
-  execute: "运行命令",
-  edit: "改文件",
-  delete: "删除",
-  move: "移动",
-  read: "读文件",
-  search: "搜索",
-  create: "新建",
-  fetch: "取回内容",
-  other: "其他",
 };
 export const stepNames: Record<Step["status"], string> = {
   pending: "没开始",
@@ -191,6 +183,17 @@ export const skipNames: Record<Skip["reason"], string> = {
   unsupported: "不支持的文件",
   unsafe_path: "路径不安全",
 };
+export function elapsedClock(ms: number) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+export function stepDuration({ startedAt, endedAt, status }: Step) {
+  if (status !== "completed" || startedAt == null || endedAt == null || endedAt < startedAt) return;
+  const seconds = Math.round((endedAt - startedAt) / 1000);
+  return seconds < 60
+    ? t.sec(seconds)
+    : `${t.min(Math.floor(seconds / 60))} ${String(seconds % 60).padStart(2, "0")} 秒`;
+}
 export function duration(ms: number) {
   const seconds = Math.max(0, ms) / 1000;
   if (seconds < 60) return t.sec(Math.round(seconds * 10) / 10);

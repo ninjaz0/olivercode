@@ -14,13 +14,13 @@ import type {
   Turn,
 } from "@olivercode/contracts";
 import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
+import { rememberAgent } from "./agents.ts";
 
 export interface TaskDetail {
   turns: Turn[];
   entries: Entry[];
   queue: QueuedMessage[];
   progress?: SnapshotProgress;
-  backup?: { turnId: string; at: number };
 }
 export interface AppState {
   ready: boolean;
@@ -82,9 +82,9 @@ export function reduce(state: AppState, event: EngineEvent): AppState {
       return detail(event.taskId, (d) => ({
         ...d,
         progress: event.progress.done ? undefined : event.progress,
-        ...(event.progress.phase === "before" &&
-          event.progress.done && { backup: { turnId: event.turnId, at: event.at } }),
       }));
+    case "agent_removed":
+      return { ...state, agents: drop(state.agents, event.agentId) };
     case "agent":
       return {
         ...state,
@@ -151,6 +151,8 @@ export class AppStore {
   };
   private set(next: AppState) {
     if (next === this.state) return;
+    if (next.agents !== this.state.agents)
+      for (const { status } of next.agents.values()) rememberAgent(status);
     this.state = next;
     // Streams send many small events. Draw at most once per frame.
     this.frame ||= requestAnimationFrame(() => {

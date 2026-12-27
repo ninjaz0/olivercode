@@ -1,6 +1,5 @@
 import { ServiceError } from "@olivercode/contracts";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import { text } from "./text.ts";
 import { channel, FilePath, makeClient, Reply } from "./wire.ts";
 
 if (process.isMainFrame) {
@@ -28,7 +27,11 @@ if (process.isMainFrame) {
     const dialogs = new Set<Element>();
     let blocked: boolean | undefined;
     let quit = false;
+    let dirty = false;
+    let draft: Element | null = document.querySelector("[data-oc-dirty]");
     function add(node: Element) {
+      if (node.hasAttribute("data-oc-dirty")) draft = node;
+      else if (node.childElementCount) draft = node.querySelector("[data-oc-dirty]") ?? draft;
       if (node.matches(selector)) dialogs.add(node);
       if (node.childElementCount) {
         for (const child of node.querySelectorAll(selector)) dialogs.add(child);
@@ -38,23 +41,23 @@ if (process.isMainFrame) {
       let sheet = false;
       for (const node of dialogs) {
         if (!node.isConnected || !node.matches(selector)) dialogs.delete(node);
-        else if (
-          node.hasAttribute("data-oc-quit") ||
-          node.getAttribute("aria-label") === text.quitQuestion
-        )
-          sheet = true;
+        else if (node.hasAttribute("data-oc-quit")) sheet = true;
       }
       const modal = dialogs.size > 0;
-      if (blocked === modal && quit === sheet) return;
+      const editing = !!draft?.isConnected && draft.hasAttribute("data-oc-dirty");
+      if (blocked === modal && quit === sheet && editing === dirty) return;
+      dirty = editing;
+      if (!editing) draft = null;
       blocked = modal;
       quit = sheet;
-      ipcRenderer.send(channel.layer, modal, sheet);
+      ipcRenderer.send(channel.layer, modal, sheet, dirty);
     }
     add(document.documentElement);
     update();
     new MutationObserver((records) => {
       for (const record of records) {
         if (record.type === "attributes" && record.target instanceof Element) {
+          if (record.attributeName === "data-oc-dirty") draft = record.target;
           if (record.target.matches(selector)) dialogs.add(record.target);
         } else {
           for (const node of record.addedNodes) if (node instanceof Element) add(node);
@@ -64,7 +67,7 @@ if (process.isMainFrame) {
     }).observe(document.documentElement, {
       subtree: true,
       childList: true,
-      attributeFilter: ["open", "role", "aria-modal", "aria-label", "data-oc-quit"],
+      attributeFilter: ["open", "role", "aria-modal", "data-oc-dirty", "data-oc-quit"],
     });
   });
 }

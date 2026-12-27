@@ -7,6 +7,7 @@ import { text } from "./text.ts";
 
 export function Dialog({
   title,
+  quit,
   icon,
   body,
   children,
@@ -19,6 +20,7 @@ export function Dialog({
   onConfirm,
 }: {
   title: string;
+  quit?: boolean;
   icon?: IconName;
   body?: string;
   children?: ReactNode;
@@ -33,6 +35,7 @@ export function Dialog({
   return (
     <Sheet
       label={title}
+      quit={quit}
       onClose={() => {
         if (!busy) onClose();
       }}

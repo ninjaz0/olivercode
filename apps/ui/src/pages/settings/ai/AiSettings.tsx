@@ -180,6 +180,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
     const { paths } = await shell.pickFiles({ multiple: false });
     if (paths[0]) await view.configure({ agentId: id, path: paths[0] });
   };
+  const chooseProgram = () => void view.act(id, copy.checking, copy.failedPick, choose);
   const confirmRemove = async () => {
     const success = await view.act(id, copy.deleting, copy.failedRemove, async () => {
       await setup.removeCustom({ agentId: id });
@@ -212,8 +213,8 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
       {usable && (
         <>
           <div className="gp">
-            <Row label={account(status)}>
-              <AccountButtons detail view={view} agent={agent} />
+            <Row label={view.states.get(id)?.state === "pending" ? copy.account : account(status)}>
+              <AccountButtons chooseProgram={chooseProgram} view={view} agent={agent} />
             </Row>
           </div>
           <h5 className="f ai-gap">
@@ -224,11 +225,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
                 size="sm"
                 label={copy.refresh}
                 disabled={busy}
-                onClick={() =>
-                  void view.act(id, copy.checking, copy.failedQuota, () =>
-                    view.request(id, { type: "refresh_quota" }),
-                  )
-                }
+                onClick={() => void view.perform(id, "refresh_quota")}
               />
             )}
           </h5>
@@ -272,11 +269,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
               {copy.auto}
             </Button>
           )}
-          <Button
-            size="sm"
-            disabled={busy}
-            onClick={() => void view.act(id, copy.checking, copy.failedPick, choose)}
-          >
+          <Button size="sm" disabled={busy} onClick={chooseProgram}>
             {copy.select}
           </Button>
         </Row>
@@ -425,6 +418,14 @@ export function AiSettings({
                   {items.map((a) => {
                     const id = a.agentId;
                     const engine = view.engineAgents.get(id);
+                    const showActions =
+                      a.enabled &&
+                      a.state === "ready" &&
+                      !view.installs.has(id) &&
+                      (view.states.get(id)?.state === "pending" ||
+                        view.recovery.has(id) ||
+                        (engine?.status.login === "unauthenticated" &&
+                          engine.status.loginMethods.length > 0));
                     return (
                       <tr key={id}>
                         <td>
@@ -435,7 +436,9 @@ export function AiSettings({
                           <ErrorLine message={view.errors.get(id)} />
                         </td>
                         <td className="k2">
-                          {view.busy.has(id) ? (
+                          {showActions ? (
+                            <AccountButtons view={view} agent={a} />
+                          ) : view.busy.has(id) ? (
                             <Loading>{view.busy.get(id)}</Loading>
                           ) : a.state === "ready" && a.enabled ? (
                             account(engine?.status)

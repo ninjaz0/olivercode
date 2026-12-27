@@ -19,11 +19,11 @@ const command = {
 } as const;
 
 test("prepared templates from the toolbox are released after copying, reuse, and a startup orphan sweep", async (t) => {
-  let close = async () => {};
-  const root = temporary(t, () => close());
+  const workspace = temporary(t);
+  const { root } = workspace;
   const userDir = join(root, "tools");
   const svc = createTools({ builtinDir: resolve(import.meta.dirname, "../../../tools"), userDir });
-  close = () => svc.close();
+  workspace.cleanup.defer(() => svc.close());
   const tool = Tool.parse(
     (await svc.handlers.list({})).tools.find((t) =>
       t.files.some((f) => f.path === "汇总模板.xlsx"),
@@ -37,15 +37,11 @@ test("prepared templates from the toolbox are released after copying, reuse, and
   }
   const orphan = await prepare();
   const ids = () => readdirSync(join(userDir, internal, "seeds"));
-  const f = await fixture(t, { turns: [[{ op: "echo" }], [{ op: "echo" }]] }, 3, root, {
+  const f = await fixture(t, { turns: [[{ op: "echo" }], [{ op: "echo" }]] }, 3, workspace, {
     resolveSeed: svc.resolveSeed,
     releaseSeed: svc.releaseSeed,
     listSeeds: async () => ids(),
   });
-  close = async () => {
-    await f.engine.close();
-    await svc.close();
-  };
   assert.ok(!ids().includes(orphan));
   await f.trust();
   for (const id of ["one", "two"]) {

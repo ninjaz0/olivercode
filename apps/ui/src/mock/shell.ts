@@ -1,8 +1,9 @@
-import type { Client, ShellApi } from "@olivercode/contracts";
+import type { AppClient } from "@olivercode/contracts";
 import { missing } from "./missing.ts";
 
-export const shellMock = (): Client<typeof ShellApi> =>
-  missing<Client<typeof ShellApi>>("shell", {
+export const shellMock = (): AppClient["shell"] =>
+  missing<AppClient["shell"]>("shell", {
+    pathForFile: undefined,
     info: async () => ({
       version: "0.1.0",
       platform: new URLSearchParams(location.search).get("os") === "mac" ? "darwin" : "win32",

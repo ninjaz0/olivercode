@@ -1,10 +1,19 @@
 import type { AppClient, Task, TerminalInfo } from "@olivercode/contracts";
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 
 type Event = Parameters<Parameters<AppClient["terminal"]["subscribe"]>[0]>[0];
 type Update = Exclude<Event, { type: "output" }>;
-export function useTerminals({ workDir: projectDir, taskId }: Task) {
+interface Sessions {
+  sessions: TerminalInfo[] | undefined;
+  error: boolean;
+  reload: () => void;
+}
+// The header, terminal and preview on one task use the same list and subscription.
+export const TerminalSessions = createContext<Sessions | null>(null);
+export function useTerminals({ workDir: projectDir, taskId }: Task): Sessions {
+  const shared = useContext(TerminalSessions);
+  const subscribe = shared === null;
   const { terminal } = useClient();
   const [sessions, setSessions] = useState<TerminalInfo[]>();
   const [error, setError] = useState(false);
@@ -12,6 +21,7 @@ export function useTerminals({ workDir: projectDir, taskId }: Task) {
   const reload = useCallback(() => setRetry((n) => n + 1), []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: user-requested retries resubscribe
   useEffect(() => {
+    if (!subscribe) return;
     let disposed = false;
     let pending: Update[] | undefined = [];
     const belongs = (info: TerminalInfo) =>
@@ -47,8 +57,8 @@ export function useTerminals({ workDir: projectDir, taskId }: Task) {
       disposed = true;
       off();
     };
-  }, [terminal, taskId, projectDir, retry]);
-  return { sessions, error, reload };
+  }, [terminal, taskId, projectDir, retry, subscribe]);
+  return shared ?? { sessions, error, reload };
 }
 
 // Subscribe before requesting replay. Drop duplicate events included in the reply and

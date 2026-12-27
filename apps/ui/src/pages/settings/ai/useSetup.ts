@@ -1,7 +1,9 @@
 import type { AgentStatus, InstallProgress, SetupAgent } from "@olivercode/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
-import { useApp } from "../../../app/store.ts";
+import { useApp, useStore } from "../../../app/store.ts";
+import { issue } from "../../../composer/model.ts";
+import { type AccountAction, accountFailure, type Failure, useLogins } from "./login.ts";
 import { copy, problem } from "./text.ts";
 
 export function usable(agent: SetupAgent, status?: AgentStatus, loginCompleted = false) {
@@ -18,23 +20,31 @@ export function usable(agent: SetupAgent, status?: AgentStatus, loginCompleted =
   );
 }
 
+type Operation = Exclude<AccountAction, "login">;
+type Unavailable = { status: AgentStatus; login: boolean };
+
 export function useSetup() {
   const { setup, engine } = useClient();
-  const engineAgents = useApp((s) => s.agents);
-  const [completed, setCompleted] = useState(new Set<string>());
+  const store = useStore();
+  const records = useApp((s) => s.agents);
+  const { logins, states } = useLogins(engine);
+  const [unavailable, setUnavailable] = useState(new Map<string, Unavailable>());
+  const [failures, setFailures] = useState(
+    new Map<string, { failure: Failure; action: Operation }>(),
+  );
   const [agents, setAgents] = useState<SetupAgent[]>();
   const [installs, setInstalls] = useState(new Map<string, InstallProgress>());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [errors, setErrors] = useState(new Map<string, string>());
-  const [busy, setBusy] = useState(new Map<string, string>());
+  const [localErrors, setErrors] = useState(new Map<string, string>());
+  const [localBusy, setBusy] = useState(new Map<string, string>());
   const pending = useRef(new Set<string>());
   const error = useCallback((id: string, text: string) => {
     setErrors((before) => new Map(before).set(id, text));
   }, []);
   const act = useCallback(
     async (id: string, label: string, fallback: string, work: () => Promise<void>) => {
-      if (pending.current.has(id)) return;
+      if (pending.current.has(id) || logins.get().get(id)?.state === "pending") return;
       pending.current.add(id);
       setBusy((before) => new Map(before).set(id, label));
       error(id, "");
@@ -53,35 +63,59 @@ export function useSetup() {
         });
       }
     },
-    [error],
+    [error, logins],
   );
+  const clearFailure = useCallback((id: string) => {
+    setFailures((before) => {
+      if (!before.has(id)) return before;
+      const next = new Map(before);
+      next.delete(id);
+      return next;
+    });
+  }, []);
   const request = useCallback(
-    async (
-      agentId: string,
-      action:
-        | { type: "inspect" | "logout" | "refresh_quota" }
-        | { type: "login"; methodId: string },
-    ) => {
-      const result = await engine.request({ ...action, agentId, commandId: crypto.randomUUID() });
-      if (result.type !== "receipt" || result.status !== "done") throw new Error();
-      if (action.type === "login" || action.type === "logout")
-        setCompleted((old) => {
-          const next = new Set(old);
-          if (action.type === "login") next.add(agentId);
-          else next.delete(agentId);
-          return next;
-        });
+    async (agentId: string, action: Operation) => {
+      clearFailure(agentId);
+      try {
+        const r = await issue(engine, { type: action, agentId });
+        if (r.status !== "done") throw new Error("invalid_response");
+        if (action === "logout") logins.clear(agentId);
+      } catch (error) {
+        const failure = accountFailure(action, error);
+        if (failure === "unknown" && action !== "logout") {
+          // Hide stale data until the next agent event, even if the probe sent none.
+          const status = store.get().agents.get(agentId)?.status;
+          if (status)
+            setUnavailable((before) => {
+              const last = before.get(agentId);
+              const login = action === "inspect" || (last?.status === status && last.login);
+              return new Map(before).set(agentId, { status, login });
+            });
+        } else if (failure && failure !== "unknown") {
+          setFailures((before) => new Map(before).set(agentId, { failure, action }));
+        } else throw error;
+      }
     },
-    [engine],
+    [engine, logins, store, clearFailure],
+  );
+  const perform = useCallback(
+    (id: string, action: Operation) => {
+      const fallback = {
+        inspect: copy.failedInspect,
+        refresh_quota: copy.failedQuota,
+        logout: copy.failedLogout,
+      };
+      return act(id, action === "logout" ? copy.loggingOut : copy.checking, fallback[action], () =>
+        request(id, action),
+      );
+    },
+    [act, request],
   );
   const inspect = useCallback(
     (a: SetupAgent) => {
-      if (a.state === "ready" && a.enabled)
-        return act(a.agentId, copy.checking, copy.failedInspect, () =>
-          request(a.agentId, { type: "inspect" }),
-        );
+      if (a.state === "ready" && a.enabled) return perform(a.agentId, "inspect");
     },
-    [act, request],
+    [perform],
   );
 
   const load = useCallback(
@@ -92,14 +126,18 @@ export function useSetup() {
         const result = await (refresh ? setup.refresh({}) : setup.status({}));
         setAgents(result.agents);
         setInstalls(new Map(result.installs?.map((run) => [run.agentId, run])));
-        for (const agent of result.agents) void inspect(agent);
+        for (const agent of result.agents) {
+          if (refresh && logins.get().get(agent.agentId)?.state === "failed")
+            logins.clear(agent.agentId);
+          void inspect(agent);
+        }
       } catch (e) {
         setLoadError(problem(e, copy.failedLoad));
       } finally {
         setLoading(false);
       }
     },
-    [setup, inspect],
+    [setup, inspect, logins],
   );
   useEffect(() => {
     let alive = true;
@@ -125,14 +163,16 @@ export function useSetup() {
       });
       if (phase === "failed") error(id, problem(event.code, copy.failedInstall));
       if (phase === "starting" || phase === "cancelled") error(id, "");
-      if (phase === "done")
-        void act(id, copy.checking, copy.failedInspect, () => request(id, { type: "inspect" }));
+      if (phase === "done") {
+        logins.clear(id);
+        void perform(id, "inspect");
+      }
     });
     return () => {
       alive = false;
       unsubscribe();
     };
-  }, [setup, load, act, error, request]);
+  }, [setup, load, perform, error, logins]);
 
   async function install(items: SetupAgent[]) {
     for (const { agentId } of items) {
@@ -160,17 +200,51 @@ export function useSetup() {
   }
   const configure = async (input: Parameters<typeof setup.configure>[0]) => {
     const next = await setup.configure(input);
+    logins.clear(next.agentId);
+    clearFailure(next.agentId);
     if (next.enabled && next.state === "ready") {
       try {
-        await request(next.agentId, { type: "inspect" });
+        await request(next.agentId, "inspect");
       } catch {
         error(next.agentId, copy.failedInspect);
       }
     }
   };
+  function startLogin(id: string, methodId: string) {
+    error(id, "");
+    clearFailure(id);
+    void logins.start(id, methodId);
+  }
+  const engineAgents = new Map(records);
+  for (const [id, { status, login }] of unavailable) {
+    if (status === records.get(id)?.status)
+      engineAgents.set(id, {
+        status: login ? { ...status, login: "unknown" } : status,
+        quota: { kind: "unknown" },
+      });
+  }
+  const busy = new Map(localBusy);
+  const errors = new Map(localErrors);
+  const completed = new Set<string>();
+  const recovery = new Map<string, Failure & { retry: () => void }>();
+  for (const [id, { failure, action }] of failures)
+    recovery.set(id, { ...failure, retry: () => void perform(id, action) });
+  for (const [id, login] of states) {
+    if (login.state === "pending") {
+      busy.set(id, copy.loggingIn);
+      if (login.cancelFailed) errors.set(id, copy.failedCancelLogin);
+    } else if (login.state === "done") completed.add(id);
+    else if (login.state === "failed" && records.get(id)?.status.login !== "authenticated")
+      recovery.set(id, { ...login.failure, retry: () => startLogin(id, login.methodId) });
+  }
+  for (const [id, failure] of recovery) if (!errors.get(id)) errors.set(id, failure.message);
   return {
     agents,
     completed,
+    logins,
+    states,
+    startLogin,
+    recovery,
     engineAgents,
     installs,
     busy,
@@ -180,7 +254,7 @@ export function useSetup() {
     load,
     error,
     act,
-    request,
+    perform,
     inspect,
     install,
     configure,

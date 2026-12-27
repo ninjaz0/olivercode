@@ -155,9 +155,7 @@ export function timeline(
           kind: "divider",
           text:
             e.divider === "agent_changed"
-              ? e.agentId
-                ? t.switch(e.agentId)
-                : t.newAgent
+              ? t.switch(e.agentId, e.permissionReset)
               : e.divider === "context_compacted"
                 ? t.compacted
                 : t.cleared,

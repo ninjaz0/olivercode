@@ -23,7 +23,7 @@
   "main": "dist/main.cjs",
   "version": "0.1.0",
   "scripts": {
-    "build": "node build.ts",
+    "build": "node build.ts && pnpm --dir dist/adapters install --ignore-workspace --ignore-scripts --no-optional --frozen-lockfile",
     "start": "node start.ts",
     "test:e2e": "playwright test --config e2e/playwright.config.ts"
   }

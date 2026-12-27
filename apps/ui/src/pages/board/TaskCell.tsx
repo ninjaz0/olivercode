@@ -1,11 +1,13 @@
 import type { Task, Turn } from "@olivercode/contracts";
 import { memo, type RefObject, useEffect, useRef, useState } from "react";
+import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
-import { TaskTime, clock as timeOf } from "../../app/shared.tsx";
+import { agentIcon, TaskTime } from "../../app/shared.tsx";
 import { isWaiting, statusOf } from "../../app/status.ts";
 import { useApp } from "../../app/store.ts";
+import { clock as timeOf } from "../../app/time.ts";
 import {
   Button,
   Done,
@@ -24,8 +26,10 @@ import {
   UndoDialog,
   useRestoreStatus,
 } from "../../panels/ChangesPanel.tsx";
+import { useTerminals } from "../../panels/TerminalPanel/sessions.ts";
+import { webAddress } from "../../panels/WebPanel.tsx";
 import { baseName, issue } from "../settings/operations.ts";
-import { agentName, shared } from "../settings/text.ts";
+import { shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
 import { Activity } from "./Activity.tsx";
 import { ApprovalActions } from "./Approval.tsx";
@@ -54,15 +58,7 @@ export function Badge({ task }: { task: Task }) {
 }
 
 export function AgentIcon({ id }: { id: string }) {
-  const name =
-    id === "codex"
-      ? "codex"
-      : id === "claude" || id === "claude-code"
-        ? "claude"
-        : id === "anti" || id === "antigravity"
-          ? "anti"
-          : "spark";
-  return <Icon name={name} />;
+  return <Icon name={agentIcon(id)} />;
 }
 
 export function Reading({ failed, retry }: { failed: boolean; retry: () => void }) {
@@ -143,6 +139,58 @@ function RestoreButtons({ task, turn, blocked }: { task: Task; turn: Turn; block
   );
 }
 
+function Summary({ files, additions, deletions }: NonNullable<Task["summary"]>) {
+  const total = additions + deletions;
+  const blocks = Math.min(5, total);
+  const green = additions
+    ? Math.min(deletions ? 4 : 5, Math.max(1, Math.round((5 * additions) / total)), additions)
+    : 0;
+  return (
+    <>
+      <b className="n el" title={t.fileCount(files)}>
+        {t.fileCount(files)}
+      </b>
+      <LineCount added={additions} removed={deletions} />
+      {total > 0 && (
+        <span className="sq" aria-hidden="true">
+          {[1, 2, 3, 4, 5].map((i) => (
+            <b key={i} className={i > blocks ? "" : i <= green ? "a" : "d"} />
+          ))}
+        </span>
+      )}
+    </>
+  );
+}
+
+function ViewButtons({ task }: { task: Task }) {
+  const { taskId, state } = task;
+  const { sessions } = useTerminals(task);
+  const preview = sessions?.some((session) => session.urls.some((url) => webAddress(url, true)));
+  const done = state === "completed";
+  return (
+    <>
+      {done && (
+        <Button
+          size="sm"
+          kind={preview ? "outline" : "primary"}
+          onClick={() => go({ page: "task", taskId, panel: "changes" })}
+        >
+          {t.diff}
+        </Button>
+      )}
+      {preview && (
+        <Button
+          size="sm"
+          kind={done ? "primary" : "outline"}
+          onClick={() => go({ page: "task", taskId, panel: "web" })}
+        >
+          {done ? t.result : t.preview}
+        </Button>
+      )}
+    </>
+  );
+}
+
 const Footer = memo(function Footer({
   task,
   entry,
@@ -188,38 +236,35 @@ const Footer = memo(function Footer({
             {t.partialUndo(turn.undonePaths.length)}
           </span>
         ) : summary ? (
-          <>
-            <b className="n el">{t.fileCount(summary.files)}</b>
-            <LineCount added={summary.additions} removed={summary.deletions} />
-          </>
+          <Summary {...summary} />
         ) : (
           <b className="gr">{t.done}</b>
         )}
         <span className="sp" />
         {turn && <RestoreButtons key={turn.turnId} task={task} turn={turn} blocked={blocked} />}
-        <Button
-          size="sm"
-          kind="primary"
-          onClick={() => go({ page: "task", taskId, panel: "changes" })}
-        >
-          {t.diff}
-        </Button>
+        {!turn?.undone && <ViewButtons key={task.workDir} task={task} />}
       </>
     );
   return (
     <>
       {state === "running" ? (
         <Progress task={task} turn={turn} />
+      ) : state === "queued" ? (
+        <>
+          <span className="k3">
+            <Icon name="clock" size="s" />
+          </span>
+          <span className="k2 el" title={t.queue(ahead || t.previousTask)}>
+            {t.queue(ahead || t.previousTask)}
+          </span>
+        </>
       ) : (
         <span className={cx("el", state === "failed" ? "rd b" : "k2")}>
-          {ahead
-            ? t.queue(ahead)
-            : reset
-              ? t.recoverAt(timeOf(reset, settings.clock))
-              : statusOf(task).text}
+          {reset ? t.recoverAt(timeOf(reset, settings.clock)) : statusOf(task).text}
         </span>
       )}
       <span className="sp" />
+      {state === "running" && <ViewButtons key={task.workDir} task={task} />}
       <Button
         size="sm"
         kind={stop ? undefined : "primary"}

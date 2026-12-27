@@ -1,5 +1,7 @@
 export interface Launch {
   id: string;
+  // Only for AIs the user added.
+  name?: string;
   command: string;
   args?: string[];
   env?: Record<string, string>;

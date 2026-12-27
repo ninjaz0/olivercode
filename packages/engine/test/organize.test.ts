@@ -7,7 +7,7 @@ import { sqlite } from "../src/store.ts";
 import { fixture, temporary } from "./fixture.ts";
 
 test("v3 migration rebuilds a searchable Chinese history including old entries, without attachments", (t) => {
-  const path = join(temporary(t), "engine.sqlite");
+  const path = join(temporary(t).root, "engine.sqlite");
   const db = sqlite(path, () => {});
   const identity = { taskId: "t", turnId: "u" };
   db.transaction(() => {

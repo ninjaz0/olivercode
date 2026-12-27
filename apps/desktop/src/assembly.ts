@@ -1,5 +1,5 @@
 import { mkdir, realpath } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { type AgentFactory, acpFactory } from "@olivercode/agents";
 import {
   AppSettings,
@@ -9,61 +9,79 @@ import {
   ServiceError,
   type Task,
 } from "@olivercode/contracts";
-import { openEngine } from "@olivercode/engine";
+import { type Engine, openEngine } from "@olivercode/engine";
+import { createFiles } from "@olivercode/files";
+import { createSetup } from "@olivercode/setup";
+import { createTerminals, loginShell } from "@olivercode/terminal";
 import type { Script, Step } from "@olivercode/testing-agent";
+import { createTools } from "@olivercode/tools";
 import { z } from "zod";
 import { adapterEnvironment, type Runtime } from "./config.ts";
-import { type Factories, temporaryFactories } from "./pending.ts";
-import { fileTarget, inside, localPath } from "./policy.ts";
+import { fileTarget, localPath } from "./policy.ts";
+import { agentProvider, setupOptions } from "./programs.ts";
 import { atomic, createSettings, readJson } from "./storage.ts";
 import type { Grants } from "./transport.ts";
 import { type Call, invoke, type Push } from "./wire.ts";
 
-async function simulation(config: Runtime, scratchDir: string): Promise<AgentFactory> {
-  const { adapter, dataDir } = config;
-  async function create(scratch: boolean) {
-    const dir = join(dataDir, scratch ? "simulation-scratch" : "simulation");
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    const steps: Step[] = scratch
-      ? [
-          { op: "tool" },
-          { op: "permission", title: "写入「模拟结果.txt」？", input: { path: "模拟结果.txt" } },
-          { op: "write", name: "模拟结果.txt", text: "模拟任务已完成。\r\n" },
-          { op: "text", text: "写好了。" },
-        ]
-      : [{ op: "text", text: "模拟任务已完成，没有改动文件。" }];
-    const script: Script = { turns: Array.from({ length: 100 }, () => steps) };
-    await atomic(join(dir, "script.json"), JSON.stringify(script));
-    return acpFactory({
-      id: adapter.id,
-      command: adapter.executable,
-      args: [adapter.script, dir],
-      env: adapterEnvironment(dir),
-      stopMs: 350,
-      requestMs: 3000,
-    });
-  }
-  const demo = await create(true);
-  const noop = await create(false);
-  return (cwd, emit) => (inside(scratchDir, cwd) ? demo : noop)(cwd, emit);
+async function simulation({ adapter, dataDir }: Runtime): Promise<AgentFactory> {
+  const dir = join(dataDir, "simulation");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const steps: Step[] = [
+    { op: "tool" },
+    {
+      op: "permission",
+      kind: "edit",
+      title: "写入「模拟结果.txt」？",
+      paths: ["模拟结果.txt"],
+      input: { path: "模拟结果.txt" },
+    },
+    { op: "wait", ms: 600 },
+    { op: "write", name: "模拟结果.txt", text: "模拟任务已完成。\r\n" },
+    { op: "text", text: "写好了。" },
+  ];
+  const script: Script = { turns: Array.from({ length: 100 }, () => steps) };
+  await atomic(join(dir, "script.json"), JSON.stringify(script));
+  return acpFactory({
+    id: adapter.id,
+    command: adapter.executable,
+    args: [adapter.script, dir],
+    env: adapterEnvironment(dir),
+    stopMs: 350,
+  });
 }
 
-export async function assemble(
-  config: Runtime,
-  emit: (push: Push) => void,
-  factories: Factories = temporaryFactories,
-) {
+export async function assemble(config: Runtime, emit: (push: Push) => void) {
   const root = config.dataDir;
   const scratchDir = join(root, "scratch");
-  const settings = await createSettings(root);
-  const current = AppSettings.parse(await settings.handlers.get({}));
-  const agent = await simulation(config, scratchDir);
-  const engine = await openEngine({
+  let engine: Engine;
+  let current: AppSettings;
+  const settings = await createSettings(root, async (next) => {
+    if (
+      next.maxFileMegabytes !== current.maxFileMegabytes ||
+      next.keepBackupsDays !== current.keepBackupsDays
+    ) {
+      await engine.updateSettings({
+        maxFileMegabytes: next.maxFileMegabytes,
+        keepBackupsDays: next.keepBackupsDays,
+      });
+    }
+    current = next;
+  });
+  current = AppSettings.parse(await settings.handlers.get({}));
+  const tools = createTools({ dataDir: join(root, "tools"), builtinDir: config.builtinDir });
+  const demo = config.ai.mode === "simulation";
+  // Startup recovery owns the toolbox until openEngine resolves. No page can
+  // enqueue a new prepare operation during the orphan scan.
+  engine = await openEngine({
     dataDir: join(root, "engine"),
     gitPath: config.gitPath,
-    agents: new Map([["test", agent]]),
-    maxFileBytes: current.maxFileMegabytes * 1024 * 1024,
-    snapshotRetentionDays: current.keepBackupsDays || Number.MAX_SAFE_INTEGER,
+    agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
+    maxFileMegabytes: current.maxFileMegabytes,
+    keepBackupsDays: current.keepBackupsDays,
+    autoResumeQuota: () => current.autoResumeQuota,
+    resolveSeed: tools.resolveSeed,
+    releaseSeed: tools.releaseSeed,
+    listSeeds: tools.listSeeds,
   });
 
   const index = join(root, "selected.json");
@@ -92,25 +110,60 @@ export async function assemble(
     return known.has(dir) && (await realpath(dir)) === dir && (await project(dir)).trusted;
   }
 
-  const { createFiles, createTerminals, createTools, createSetup } = factories;
+  const projects = new Set([...known, ...tasks.flatMap((task) => [task.projectDir, task.workDir])]);
+  const stored = await engine.request({ type: "projects" });
+  if (stored.type === "projects") for (const item of stored.projects) projects.add(item.projectDir);
+  const workers = new Set<Promise<void>>();
+  const setup = createSetup(setupOptions(config, projects, engine.importConversation, workers));
+  const provider =
+    config.ai.mode === "external"
+      ? agentProvider(config.ai, config.adapter.executable, setup)
+      : undefined;
+  let updating = Promise.resolve();
+  function refreshAgents() {
+    if (!provider) return Promise.resolve();
+    const sync = provider;
+    updating = updating
+      .catch(() => {})
+      .then(async () => {
+        await engine.updateSettings({ agents: await sync() });
+      });
+    return updating;
+  }
+  await refreshAgents();
+  const shell = loginShell();
+  if (demo) {
+    if (process.platform === "win32") shell.args.push("-NoProfile");
+    else shell.args = [];
+  }
   const services = {
     settings,
-    files: await createFiles({ scratchDir, isTrusted }),
-    terminal: await createTerminals({ isTrusted }),
-    tools: await createTools({
-      dataDir: join(root, "tools"),
-      builtinDir: resolve(import.meta.dirname, "../../../tools"),
-    }),
-    setup: await createSetup({ dataDir: join(root, "setup") }),
+    tools,
+    setup,
+    files: createFiles({ scratchDir, isTrusted }),
+    terminal: createTerminals({ isTrusted, shell }),
   };
   const unsubscribe = [
-    engine.subscribe((event) => emit({ service: "engine", event })),
+    engine.subscribe((event) => {
+      if (event.type === "project") projects.add(event.projectDir);
+      if (event.type === "task") {
+        projects.add(event.task.projectDir);
+        projects.add(event.task.workDir);
+      }
+      emit({ service: "engine", event });
+    }),
     ...Object.entries(services).map(([service, instance]) =>
-      instance.subscribe((event) => emit({ service: service as keyof typeof services, event })),
+      instance.subscribe((event) => {
+        // The UI inspects a newly installed agent immediately on "done".
+        if (event.type === "install" && event.phase === "done")
+          void refreshAgents().catch(() => {});
+        emit({ service: service as keyof typeof services, event });
+      }),
     ),
   ];
 
   async function request(input: Request, grants: Grants): Promise<Response> {
+    if (input.type === "inspect") await updating;
     if ("projectDir" in input && input.projectDir) {
       const dir = input.projectDir;
       const chosen = grants.folder === dir && (input.type === "project" || input.type === "trust");
@@ -139,21 +192,14 @@ export async function assemble(
         await fileTarget(workDir, file.path, "folder");
       }
     }
-    let response: Response;
-    try {
-      response = await engine.request(input);
-    } catch (error) {
-      // Remove after line 1 implements the two queries AppStore uses at startup.
-      if (!(error instanceof Error) || error.message !== "not_implemented") throw error;
-      if (input.type === "groups") return { type: "groups", groups: [] };
-      if (input.type !== "projects") throw error;
-      const projects: Project[] = [];
-      for (const dir of known) {
-        const item = await project(dir).catch(() => undefined);
-        if (item) projects.push(item);
-      }
-      return { type: "projects", projects };
-    }
+    const response = await engine.request(input).catch((error: unknown) => {
+      // The engine reports refusals as Error("task_busy"). Keep that reason for the
+      // interface, and nothing else: other messages may contain paths or user text.
+      const code = error instanceof Error ? error.message : "";
+      throw /^[a-z][a-z_]{1,39}$/.test(code) ? new ServiceError(code) : error;
+    });
+    if (input.type === "login" || input.type === "logout" || input.type === "inspect")
+      await refreshAgents();
     if (
       response.type === "receipt" &&
       response.status === "done" &&
@@ -179,14 +225,45 @@ export async function assemble(
         if (projectDir && !(await isTrusted(projectDir)))
           throw new ServiceError("untrusted_project");
       }
+      if (call.service === "setup") {
+        if (demo && call.method === "install") throw new ServiceError("simulation_only");
+        const result = await invoke(setup.handlers, call);
+        if (demo && (call.method === "status" || call.method === "refresh")) {
+          const info = result as Awaited<ReturnType<typeof setup.handlers.status>>;
+          return {
+            ...info,
+            agents: [
+              {
+                agentId: "test",
+                name: "模拟 AI",
+                version: "1.0.0",
+                source: "builtin",
+                enabled: true,
+                state: "ready",
+              },
+              ...info.agents,
+            ],
+          };
+        }
+        if (call.method === "install") await updating;
+        if (["refresh", "configure", "addCustom", "removeCustom", "test"].includes(call.method))
+          await refreshAgents();
+        return result;
+      }
       return invoke(services[call.service].handlers, call);
     },
     async close() {
       const results = await Promise.allSettled([
-        engine.close(),
         saveIndex,
-        ...Object.values(services).map((instance) => instance.close()),
+        settings.close(),
+        services.files.close(),
+        services.terminal.close(),
+        setup.close(),
       ]);
+      await Promise.all(workers);
+      await updating.catch(() => {});
+      results.push(...(await Promise.allSettled([engine.close()])));
+      results.push(...(await Promise.allSettled([tools.close()])));
       for (const off of unsubscribe) off();
       if (results.some((r) => r.status === "rejected")) throw new ServiceError("close_failed");
     },

@@ -48,7 +48,7 @@ function overlay(dark: boolean) {
 async function start() {
   void log.write("start");
   if (process.platform === "win32") app.setAppUserModelId("OliverCode.Dev");
-  await serveUI(resolve(__dirname, "../../ui/dist"));
+  await serveUI(resolve(__dirname, "ui"));
   const path = join(dataDir, "window.json");
   const saved = await readJson(path, placement.nullable(), null);
   const display = saved ? screen.getDisplayMatching(saved) : screen.getPrimaryDisplay();
@@ -103,11 +103,17 @@ async function start() {
       ? dialog.showMessageBox(win, options)
       : dialog.showMessageBox(options);
   }
+  let dirty = false;
+  let quitSheet = false;
   const quitFlow = createQuitFlow({
-    canAskUI: () =>
-      win.isVisible() && !win.isMinimized() && !win.webContents.isCrashed() && accepting,
+    canAskUI() {
+      if (win.webContents.isCrashed() || !accepting) return false;
+      if (dirty && (!win.isVisible() || win.isMinimized())) show();
+      return win.isVisible() && !win.isMinimized();
+    },
     askUI: () => shell({ type: "quit_requested" }),
     async askSystem() {
+      if (dirty) return false;
       const count = system.count();
       if (!count) return true;
       const { response } = await prompt({
@@ -125,6 +131,7 @@ async function start() {
       closing = true;
       accepting = false;
       recovery.close();
+      rendererRecovery.close();
       setImmediate(() => void finish());
     },
   });
@@ -189,6 +196,24 @@ async function start() {
     },
     quit: quitFlow.shutdown,
   });
+  const rendererRecovery = createRecovery({
+    start: () => win.loadURL(home),
+    recovered() {
+      windowEvent();
+    },
+    async notify() {},
+    async retry(limited) {
+      const { response } = await prompt({
+        type: "error",
+        message: limited ? text.rendererLimit : text.rendererFailed,
+        buttons: [text.quit, text.retry],
+        defaultId: 1,
+        cancelId: 0,
+      });
+      return response === 1;
+    },
+    quit: quitFlow.request,
+  });
   function show(route?: ShellEvent) {
     if (closing || win.isDestroyed()) return;
     if (win.isMinimized()) win.restore();
@@ -249,7 +274,7 @@ async function start() {
   win.on("close", (event) => {
     if (finished) return;
     event.preventDefault();
-    if (closing) return;
+    if (closing || quitSheet) return;
     if (!settings.keepInTray) return quitFlow.request();
     void save();
     win.hide();
@@ -272,7 +297,9 @@ async function start() {
     windowEvent();
     void quitFlow.fallback();
   });
-  win.on("minimize", () => void quitFlow.fallback());
+  win.on("minimize", () => {
+    if (!quitSheet) void quitFlow.fallback();
+  });
   win.on("unresponsive", () => void quitFlow.fallback());
   win.on("focus", windowEvent);
   win.on("blur", windowEvent);
@@ -282,11 +309,16 @@ async function start() {
   screen.on("display-metrics-changed", reposition);
   nativeTheme.on("updated", applyTheme);
   win.webContents.on("page-title-updated", (event) => event.preventDefault());
+  win.webContents.on("will-prevent-unload", (event) => {
+    if (closing) event.preventDefault();
+  });
   win.webContents.on("render-process-gone", () => {
+    dirty = false;
+    quitSheet = false;
     void log.write("renderer_failed");
     preview.close();
     void quitFlow.fallback();
-    if (!closing) win.webContents.reload();
+    if (!closing) rendererRecovery.crashed();
   });
   win.webContents.on("did-finish-load", () => {
     void win.webContents.insertCSS(
@@ -303,7 +335,11 @@ async function start() {
     dataDir,
     settings: () => settings,
     quit: quitFlow.fromUI,
-    quitSheet: quitFlow.sheet,
+    quitSheet(visible, editing) {
+      dirty = editing;
+      quitSheet = visible;
+      quitFlow.sheet(visible);
+    },
     accepting: () => accepting,
   });
   await host.start();

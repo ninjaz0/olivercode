@@ -3,6 +3,7 @@ import { useApp } from "../../app/store.ts";
 import { Button, Empty, Spinner } from "../../kit/basic.tsx";
 import { shared } from "../settings/text.ts";
 import { usePreferences } from "../settings/useAction.ts";
+import { ApprovalProvider } from "./Approval.tsx";
 import { Dispatch } from "./Dispatch.tsx";
 import { boardGroups } from "./model.ts";
 import { TaskCell } from "./TaskCell.tsx";
@@ -59,25 +60,27 @@ export default function BoardPage() {
       aria-label={t.board}
       style={codeFont ? ({ "--board-code-font": codeFont } as React.CSSProperties) : undefined}
     >
-      <div className="cells" ref={cells} data-columns={board.columns}>
-        {groups.shown.map((task) => (
-          <TaskCell key={task.taskId} task={task} remove={remove} saving={saving} />
-        ))}
-        {!groups.shown.length && (
-          <div className="pn board-empty">
-            <Empty>{groups.active.length ? t.hidden : t.empty}</Empty>
-            {groups.active.length > 0 && (
-              <Button
-                disabled={saving}
-                onClick={() => void select(groups.active.map((task) => task.taskId))}
-              >
-                {t.all}
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
-      <WaitingList groups={groups} add={add} saving={saving} />
+      <ApprovalProvider>
+        <div className="cells" ref={cells} data-columns={board.columns}>
+          {groups.shown.map((task) => (
+            <TaskCell key={task.taskId} task={task} remove={remove} saving={saving} />
+          ))}
+          {!groups.shown.length && (
+            <div className="pn board-empty">
+              <Empty>{groups.active.length ? t.hidden : t.empty}</Empty>
+              {groups.active.length > 0 && (
+                <Button
+                  disabled={saving}
+                  onClick={() => void select(groups.active.map((task) => task.taskId))}
+                >
+                  {t.all}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+        <WaitingList groups={groups} add={add} saving={saving} />
+      </ApprovalProvider>
       <Dispatch onStarted={add} saving={saving} />
     </main>
   );

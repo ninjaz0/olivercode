@@ -1,4 +1,4 @@
-import type { Attachment } from "@olivercode/contracts";
+import type { AppClient, Attachment } from "@olivercode/contracts";
 import { attachment, type Part } from "./draft.ts";
 
 function dataOf(blob: Blob): Promise<string> {
@@ -41,4 +41,20 @@ export async function imagePart(file: File, resize: boolean): Promise<Part> {
 export function pathPart(path: string): Part {
   const file: Attachment = { type: "file", path };
   return attachment(file);
+}
+
+export async function droppedPart(
+  file: File,
+  shell: Pick<AppClient["shell"], "pathForFile">,
+  resize: boolean,
+): Promise<Part | undefined> {
+  // Electron needs the original File, including when the drop represents a directory.
+  let path: string | undefined;
+  try {
+    path = await shell.pathForFile?.(file);
+  } catch {
+    // A browser image or a virtual file may have no native path.
+  }
+  if (path && /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path)) return pathPart(path);
+  if (/^image\//i.test(file.type)) return imagePart(file, resize);
 }

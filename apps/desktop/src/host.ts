@@ -15,12 +15,15 @@ interface Hooks {
 }
 
 function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">) {
-  const child = utilityProcess.fork(join(__dirname, "worker.mjs"), [JSON.stringify(config)], {
+  const child = utilityProcess.fork(join(__dirname, "worker.mjs"), [], {
     serviceName: "OliverCode Engine",
     cwd: config.dataDir,
     stdio: "ignore",
     env: engineEnvironment(config.dataDir),
   });
+  // The private configuration can include proxy credentials. Keep it out of
+  // the process command line and out of the renderer RPC protocol.
+  child.once("spawn", () => child.postMessage({ type: "initialize", config }));
   const ready = Promise.withResolvers<Snapshot>();
   const exited = Promise.withResolvers<number>();
   const pending = new Map<number, PromiseWithResolvers<Reply>>();

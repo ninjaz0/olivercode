@@ -4,6 +4,7 @@ import { useClient } from "../app/client.tsx";
 import { go } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
 import { useApp } from "../app/store.ts";
+import { visiblePath } from "../diff/display.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, Sheet, useToast } from "../kit/overlay.tsx";
 import { Console } from "./TerminalPanel/Console.tsx";
@@ -46,7 +47,7 @@ function Terminals({ task, peek, onExpand, onPreview }: TerminalPanelProps & { p
       ? (sessions?.find((s) => s.terminalId === second && s !== current) ??
         sessions?.find((s) => s !== current))
       : undefined;
-  const url = current?.urls[0];
+  const url = current?.running ? current.urls[0] : undefined;
   const expand = () => (onExpand ? onExpand() : go({ page: "task", taskId, panel: "terminal" }));
   const preview = (where?: string) =>
     onPreview ? onPreview(where) : go({ page: "task", taskId, panel: "web", path: where });
@@ -213,6 +214,23 @@ function Terminals({ task, peek, onExpand, onPreview }: TerminalPanelProps & { p
           <Spinner />
           {t.loading}
         </Empty>
+      ) : !current && peek ? (
+        <div className="tm m">
+          <button
+            className="term-prompt"
+            type="button"
+            title={t.add}
+            aria-label={t.add}
+            disabled={busy}
+            onClick={() => void create()}
+          >
+            <b>
+              {projectDir.startsWith("/")
+                ? `${visiblePath(projectDir.split("/").at(-1) || "/")} %`
+                : `PS ${visiblePath(projectDir)}>`}
+            </b>
+          </button>
+        </div>
       ) : !current ? (
         <Empty>
           {t.empty}

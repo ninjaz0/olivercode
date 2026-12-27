@@ -101,11 +101,19 @@ test("replacing the agent registry retires idle connections and prevents removed
   );
   assert.equal(trace(f.agentDir).filter((l) => l.startsWith("start ")).length, 2);
   const extra = join(f.root, "extra");
-  const factories = new Map([["other", testingAgent(extra, { agentId: "other", turns: [[]] })]]);
+  const other = testingAgent(extra, { agentId: "other", turns: [[]] });
+  other.label = "我的 AI";
+  const factories = new Map([["other", other]]);
+  const removed: string[] = [];
+  f.engine.subscribe((e) => {
+    if (e.type === "agent_removed") removed.push(e.agentId);
+  });
   await f.engine.updateSettings({ agents: factories });
   factories.clear();
+  assert.deepEqual(removed, ["test"]);
   const available = await f.send({ type: "agents" });
   assert.ok(available.type === "agents");
+  assert.equal(available.agents[0]?.status.name, "我的 AI");
   assert.deepEqual(
     available.agents.map((a) => a.status.agentId),
     ["other"],

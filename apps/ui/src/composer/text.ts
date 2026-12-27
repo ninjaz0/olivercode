@@ -51,7 +51,7 @@ export const words = {
   retry: "重试",
   empty: "还没有可用的 AI",
   background: "在后台开始了",
-  chooseAgain: "这里读不到文件路径，请重新选择文件。",
+  chooseAgain: "这里读不到路径，请点「＋」选择文件或文件夹。",
   drop: "松开放进对话",
   sent: "已发送",
   switchAgent: "换个 AI",
@@ -82,6 +82,9 @@ export const words = {
   failedSettings: "设置没有保存，请再试一次。",
   invalidChoice: "这个选项已经失效，请重新选择。",
   unauthenticated: "要重新登录",
+  startupTimeout: "启动太久了。",
+  notInstalled: "没找到程序。",
+  loginTimeout: "登录超时了。",
   title: (title: string) => `@任务「${title}」`,
 };
 export const permissions: Record<PermissionMode, readonly [string, string]> = {
@@ -90,19 +93,6 @@ export const permissions: Record<PermissionMode, readonly [string, string]> = {
   auto: ["自动判断", "放心的直接做，拿不准的问你"],
   all: ["全部不问", "直接做，不停下来"],
 };
-export function agentName(id: string) {
-  switch (id) {
-    case "codex":
-      return "Codex";
-    case "claude":
-      return "Claude Code";
-    case "anti":
-    case "antigravity":
-      return "Antigravity";
-    default:
-      return id;
-  }
-}
 export function placeholder(state?: TaskState, vague?: boolean) {
   if (!state) return words.newTask;
   if (state === "running" || state === "queued") return words.followUp;
@@ -126,13 +116,17 @@ const errors = new Map([
   ["unknown_option", words.invalidChoice],
   ["stale_request", words.stale],
   ["login_required", words.unauthenticated],
+  ["startup_timeout", words.startupTimeout],
+  ["not_installed", words.notInstalled],
+  ["login_timeout", words.loginTimeout],
 ]);
+export function errorCode(error: unknown) {
+  return typeof error === "object" && error && "code" in error
+    ? String(error.code)
+    : error instanceof Error
+      ? error.message
+      : String(error);
+}
 export function errorText(error: unknown, fallback = words.issue) {
-  const code =
-    typeof error === "object" && error && "code" in error
-      ? String(error.code)
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  return errors.get(code) ?? fallback;
+  return errors.get(errorCode(error)) ?? fallback;
 }

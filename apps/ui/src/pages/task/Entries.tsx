@@ -346,7 +346,9 @@ export function Progress({ progress }: { progress: SnapshotProgress }) {
       <span className="sp" />
       <span className="k3 n">{t.filesCount(progress.files.toLocaleString())}</span>
       <span className="k3 n">{(progress.bytes / 1e9).toFixed(2)} GB</span>
-      <progress className="bar oc-track" aria-hidden="true" />
+      <span className="bar oc-track" aria-hidden="true">
+        <i />
+      </span>
     </div>
   );
 }

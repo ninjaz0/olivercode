@@ -104,6 +104,8 @@ export type LoginState = z.infer<typeof LoginState>;
 const named = z.object({ id, name: z.string() });
 export const AgentStatus = z.object({
   agentId: id,
+  // What the user called an AI they added. Built-in ones are named by the UI.
+  name: z.string().optional(),
   installed: z.boolean().nullable(),
   version: id.optional(),
   login: LoginState,
@@ -386,6 +388,9 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({ ...command, type: z.literal("trust"), projectDir: id }),
   z.strictObject({ ...agentCommand, type: z.literal("inspect") }),
   z.strictObject({ ...agentCommand, type: z.literal("login"), methodId: id }),
+  // Stops waiting for a sign-in in progress. An account that is signed in stays signed in.
+  // Done even when that sign-in already ended, so closing the dialog never reports a failure.
+  z.strictObject({ ...command, type: z.literal("cancel_login"), loginCommandId: id }),
   z.strictObject({ ...agentCommand, type: z.literal("logout") }),
   z.strictObject({ ...agentCommand, type: z.literal("refresh_quota") }),
   z.strictObject({
@@ -588,6 +593,7 @@ export const EngineEvent = z.discriminatedUnion("type", [
   z.object({ ...event, type: z.literal("turn"), turn: Turn }),
   z.object({ ...event, type: z.literal("entry"), entry: Entry }),
   z.object({ ...event, type: z.literal("agent"), ...agent }),
+  z.object({ ...event, type: z.literal("agent_removed"), agentId: id }),
   z.object({ ...event, type: z.literal("project"), ...project }),
   z.object({ ...event, type: z.literal("receipt"), receipt: Receipt }),
   // The task's complete queue, in order.

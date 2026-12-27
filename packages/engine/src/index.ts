@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { type AgentFactory, checkSettings, initialStatus } from "@olivercode/agents";
+import { AgentError, type AgentFactory, checkSettings, initialStatus } from "@olivercode/agents";
 import {
   type AppSettings,
   type Command,
@@ -160,7 +160,14 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   let closed = false;
   const requests = new Set<Promise<unknown>>();
   const changing = new Set<string>();
-  const inFlight = new Map<string, { command: Command; promise: Promise<Receipt> }>();
+  const inFlight = new Map<
+    string,
+    {
+      command: Command;
+      promise: Promise<Receipt>;
+      login?: AbortController;
+    }
+  >();
 
   function references(taskId?: string, root?: string) {
     const keep = new Set<string>();
@@ -314,9 +321,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "agents":
         return {
           type: "agents",
-          agents: [...scheduler.agents.keys()].map(
-            (id) =>
-              db.get("agents", id) ?? { status: initialStatus(id), quota: { kind: "unknown" } },
+          agents: [...scheduler.agents].map(
+            ([id, { label }]) =>
+              db.get("agents", id) ?? {
+                status: initialStatus(id, label),
+                quota: { kind: "unknown" },
+              },
           ),
         };
       case "project":
@@ -467,6 +477,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         wakeOnQuota: false,
         unread: false,
         pending: undefined,
+        pendingUnclear: undefined,
+        backingUp: undefined,
         startedAt: undefined,
         endedAt: undefined,
         summary: undefined,
@@ -719,7 +731,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       release();
     }
   }
-  async function execute(c: Command): Promise<Receipt> {
+  async function execute(c: Command, loginSignal?: AbortSignal): Promise<Receipt> {
     if ("taskId" in c && changing.has(c.taskId)) throw new Error("task_busy");
     switch (c.type) {
       case "relocate":
@@ -918,6 +930,25 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           return db.transaction(() => ledger.receipt(c, "failed", { error: reasonOf(e) }));
         }
       }
+      case "cancel_login": {
+        const id = c.loginCommandId;
+        const active = inFlight.get(id);
+        const target = active ?? db.get("commands", id);
+        // Only task-owned commands can have been retired by deletion.
+        if (
+          id === c.commandId ||
+          (target && target.command.type !== "login") ||
+          db.get("retired", id)
+        )
+          return db.transaction(() => ledger.receipt(c, "failed", { error: "not_login_command" }));
+        if (active?.login) {
+          db.transaction(() => ledger.receipt(c, "accepted"));
+          active.login.abort(new AgentError("cancelled"));
+          // The login owns its receipt: a successful result may have won the race.
+          await active.promise.catch(() => {});
+        }
+        return db.transaction(() => ledger.receipt(c, "done"));
+      }
       case "inspect":
       case "login":
       case "logout":
@@ -927,14 +958,14 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         const factory = scheduler.factory(c.agentId);
         try {
           db.transaction(() => ledger.receipt(c, "accepted"));
-          const { quota } = await scheduler.inspect(c, root);
+          const { quota } = await scheduler.inspect(c, root, loginSignal);
           if (c.type === "refresh_quota") reminders.observed(c.agentId, quota);
           return db.transaction(() => ledger.receipt(c, "done"));
         } catch (e) {
           return db.transaction(() => {
             if (reasonOf(e) === "not_installed" && scheduler.agents.get(c.agentId) === factory)
               ledger.saveAgent({
-                status: { ...initialStatus(c.agentId), installed: false },
+                status: { ...initialStatus(c.agentId, factory.label), installed: false },
                 quota: { kind: "unknown" },
               });
             return ledger.receipt(c, "failed", { error: reasonOf(e) });
@@ -1026,8 +1057,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (!isDeepStrictEqual(prior.command, message)) throw new Error("command_id_reused");
       return Response.parse("promise" in prior ? await prior.promise : prior.receipt);
     }
-    const promise = execute(message);
-    inFlight.set(id, { command: message, promise });
+    const login = message.type === "login" ? new AbortController() : undefined;
+    const promise = execute(message, login?.signal);
+    inFlight.set(id, { command: message, promise, login });
     try {
       return Response.parse(await promise);
     } finally {

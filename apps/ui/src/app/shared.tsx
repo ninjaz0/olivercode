@@ -9,33 +9,9 @@ import { statusOf } from "./status.ts";
 import { text } from "./text.ts";
 import { clock, taskTime } from "./time.ts";
 
+export { agentIcon, agentName } from "./agents.ts";
 export { clock, relative } from "./time.ts";
 
-export function agentName(id: string) {
-  const key = id.toLowerCase();
-  return Object.hasOwn(text.agentNames, key)
-    ? text.agentNames[key as keyof typeof text.agentNames]
-    : id;
-}
-export function agentIcon(id: string): IconName {
-  switch (id.toLowerCase()) {
-    case "claude":
-    case "claude-code":
-      return "claude";
-    case "codex":
-      return "codex";
-    case "anti":
-    case "antigravity":
-      return "anti";
-    case "buddy":
-    case "workbuddy":
-      return "buddy";
-    case "trae":
-      return "trae";
-    default:
-      return "cube";
-  }
-}
 export function Avatar({
   icon,
   large,

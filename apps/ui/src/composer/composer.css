@@ -107,7 +107,8 @@
 .oc-path {
   overflow-wrap: anywhere;
 }
-.oc-suggestions {
+.oc-suggestions.oc-tools {
+  margin-top: 0;
   width: 380px;
   max-height: min(310px, 46vh);
   overflow: auto;

@@ -5,22 +5,34 @@ import { join } from "node:path";
 // switches, alternate entry points or instrumentation ship with the app.
 export async function fixture(dir: string, data: string, kind: "engine" | "ui") {
   const desktop = join(data, "fixture", "desktop");
-  const ui = join(data, "fixture", "ui", "dist");
-  await cp(join(dir, "dist"), join(desktop, "dist"), { recursive: true });
+  const ui = join(desktop, "dist", "ui");
+  await cp(join(dir, "dist"), join(desktop, "dist"), {
+    recursive: true,
+    filter: (path) => !path.endsWith("/adapters") && !path.endsWith("\\adapters"),
+  });
   await copyFile(join(dir, "package.json"), join(desktop, "package.json"));
-  await cp(join(dir, "../ui/dist"), ui, { recursive: true });
   if (kind === "engine") {
     const main = join(desktop, "dist", "main.cjs");
     await writeFile(
       main,
       `
       {
-        const {utilityProcess} = require("electron");
+        const {utilityProcess,Tray} = require("electron");
+        const setMenu = Tray.prototype.setContextMenu;
+        Tray.prototype.setContextMenu = function(menu) {
+          globalThis.testTray = menu;
+          return setMenu.call(this, menu);
+        };
         const original = utilityProcess.fork.bind(utilityProcess);
         globalThis.starts = 0;
+        globalThis.engineReady = 0;
         utilityProcess.fork = (...args) => {
           globalThis.starts++;
-          return globalThis.testEngine = original(...args);
+          const child = original(...args);
+          child.on("message", (msg) => {
+            if (msg.type === "ready") globalThis.engineReady++;
+          });
+          return globalThis.testEngine = child;
         };
       }
     ${await readFile(main, "utf8")}`,
@@ -30,14 +42,6 @@ export async function fixture(dir: string, data: string, kind: "engine" | "ui") 
     await writeFile(
       join(assets, "probe.js"),
       "self.onmessage = e => self.postMessage([e.data + 1, typeof require]);",
-    );
-    await copyFile(
-      join(dir, "../ui/node_modules/@xterm/xterm/lib/xterm.mjs"),
-      join(assets, "xterm.js"),
-    );
-    await copyFile(
-      join(dir, "../ui/node_modules/@xterm/xterm/css/xterm.css"),
-      join(assets, "xterm.css"),
     );
     const preload = join(desktop, "dist", "preload.cjs");
     await writeFile(

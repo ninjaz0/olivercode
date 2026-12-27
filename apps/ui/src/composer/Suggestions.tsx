@@ -1,4 +1,4 @@
-import type { Task } from "@olivercode/contracts";
+import type { Task, Tool } from "@olivercode/contracts";
 import {
   type KeyboardEvent,
   type RefObject,
@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { useClient } from "../app/client.tsx";
 import { go } from "../app/route.ts";
+import { toolIcon } from "../app/Search.tsx";
 import { useApp } from "../app/store.ts";
 import { Icon } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
@@ -23,6 +24,7 @@ interface Item {
   name: string;
   info: string;
   icon: IconName;
+  category?: Tool["manifest"]["category"];
   choose: () => void;
 }
 interface Args {
@@ -78,7 +80,8 @@ export function useSuggestions({
               id: `tool-${t.toolId}`,
               name: t.manifest.name,
               info: t.manifest.description,
-              icon: "spark",
+              icon: toolIcon(t),
+              category: t.manifest.category,
               choose: () => go({ page: "tools", toolId: t.toolId }),
             });
       } else if (dir) {
@@ -204,7 +207,7 @@ export function useSuggestions({
       position &&
       createPortal(
         <div className="ly">
-          <div className="pop oc-suggestions" style={position}>
+          <div className="pop oc-suggestions oc-tools" style={position}>
             {!response && <div className="lab">{words.loading}</div>}
             {items.map((item, i) => (
               <button
@@ -216,7 +219,13 @@ export function useSuggestions({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(i)}
               >
-                <Icon name={item.icon} />
+                {item.category ? (
+                  <span className={`oc-${item.category}`}>
+                    <Icon name={item.icon} />
+                  </span>
+                ) : (
+                  <Icon name={item.icon} />
+                )}
                 <b className="el">{item.name}</b>
                 <span className="k3 t12 el">{item.info}</span>
               </button>

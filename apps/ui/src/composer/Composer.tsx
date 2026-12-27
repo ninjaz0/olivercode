@@ -15,6 +15,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { agentName } from "../app/agents.ts";
 import { useClient } from "../app/client.tsx";
 import { currentRoute, go } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
@@ -24,7 +25,7 @@ import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
 import { textAnswer } from "../pages/task/schema.ts";
 import { useAction } from "./actions.ts";
-import { imagePart, pathPart } from "./attachments.ts";
+import { droppedPart, imagePart, pathPart } from "./attachments.ts";
 import { AgentChoices, ContextChoices, PermissionChoices, usable } from "./Choices.tsx";
 import { draftFor, message } from "./draft.ts";
 import {
@@ -38,7 +39,7 @@ import {
   validSettings,
 } from "./model.ts";
 import { useSuggestions } from "./Suggestions.tsx";
-import { agentName, permissions, placeholder, words } from "./text.ts";
+import { permissions, placeholder, words } from "./text.ts";
 import "./composer.css";
 
 export interface ComposerProps {
@@ -296,22 +297,23 @@ function TaskComposer({
     const parts = paths.flatMap((p) => (p ? [pathPart(p)] : []));
     if (parts.length) draft.add(...parts);
   }
-  async function receive(files: File[]) {
+  async function receive(files: File[], source: "paste" | "drop") {
     setReading((n) => n + 1);
     try {
-      const unknown: File[] = [];
+      let problem: string | undefined;
       for (const file of files) {
-        if (/^image\//i.test(file.type)) draft.add(await imagePart(file, settings.shrinkImages));
-        else if ("path" in file && typeof file.path === "string" && file.path)
-          draft.add(pathPart(file.path));
-        else unknown.push(file);
+        try {
+          const part =
+            source === "drop"
+              ? await droppedPart(file, client.shell, settings.shrinkImages)
+              : await imagePart(file, settings.shrinkImages);
+          if (part) draft.add(part);
+          else problem = words.chooseAgain;
+        } catch {
+          problem = words.attachmentError;
+        }
       }
-      if (unknown.length) {
-        toast(words.chooseAgain);
-        await pick("file");
-      }
-    } catch {
-      toast(words.attachmentError);
+      if (problem) toast(problem);
     } finally {
       setReading((n) => n - 1);
     }
@@ -319,7 +321,8 @@ function TaskComposer({
   function dropped(e: DragEvent) {
     e.preventDefault();
     setDrag(false);
-    if (e.dataTransfer.files.length) void receive([...e.dataTransfer.files]);
+    if (e.dataTransfer.files.length) void receive([...e.dataTransfer.files], "drop");
+    else toast(words.chooseAgain);
   }
   function chooseAgent(id: string) {
     if (taskId) {
@@ -561,7 +564,7 @@ function TaskComposer({
             );
             if (images.length) {
               e.preventDefault();
-              void receive(images);
+              void receive(images, "paste");
             }
           }}
         />

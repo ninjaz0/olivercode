@@ -1,14 +1,26 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import type { AppClient, Request, Task } from "@olivercode/contracts";
+import { dirname, join, resolve } from "node:path";
+import { type AppClient, AppSettings } from "@olivercode/contracts";
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment, devDirectory } from "../src/config.ts";
+import { checkBoundaries, checkDrop } from "./boundaries.ts";
 import { fixture } from "./fixture.ts";
 
 declare global {
@@ -24,296 +36,478 @@ let data: string;
 let project: string;
 let page: Page;
 const errors: string[] = [];
-
-async function launch(kind?: "engine" | "ui") {
-  app = await _electron.launch({
-    args: [kind ? await fixture(dir, data, kind) : dir],
-    env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
-  });
-  const desktop = app;
-  await desktop.evaluate(({ dialog }) => {
-    // Never let a failing check strand CI behind a system sheet.
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
-    dialog.showMessageBoxSync = () => 0;
-  });
-  page = await desktop.firstWindow();
-  page.on("pageerror", (error) => errors.push(error.message));
-  await expect(page.locator(".win")).toBeVisible();
-  await page.evaluate(() =>
-    window.olivercode.settings.set({ notify: { system: false, inApp: false } }),
-  );
-  return desktop;
+const button = (name: string) => page.getByRole("button", { name, exact: true });
+const navigation = (name: string) =>
+  page.getByRole("banner").getByRole("button", { name, exact: true });
+const dialog = (name: string) => page.getByRole("dialog", { name, exact: true });
+const approval = () => page.getByRole("button", { name: /^仅这一次/ });
+const output = () => join(project, "模拟结果.txt");
+const saved = async () =>
+  AppSettings.parse(JSON.parse(await readFile(join(data, "settings.json"), "utf8")));
+const shot = async (name: string) => {
+  const folder = process.env.OLIVERCODE_SCREENSHOTS;
+  if (!folder) return;
+  await mkdir(folder, { recursive: true });
+  await page.screenshot({ path: join(folder, `${name}.png`), animations: "disabled" });
+};
+const trace = () => readFile(join(data, "simulation", "trace"), "utf8");
+async function checkStopped() {
+  const pids = Array.from((await trace()).matchAll(/^start (\d+)$/gm), (m) => Number(m[1]));
+  expect(pids.length).toBeGreaterThan(0);
+  for (const pid of pids) await expect.poll(() => processState(pid)).not.toBe("running");
 }
+
 test.beforeEach(async () => {
   errors.length = 0;
   profile = randomUUID();
   data = devDirectory(dir, profile);
   project = await realpath(await mkdtemp(join(tmpdir(), "oc-project-")));
-});
-test.afterEach(async () => {
-  if (app) await app.close();
-  app = undefined;
-  await Promise.all(
-    [data, project].map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 5 })),
+  await writeFile(
+    join(data, "settings.json"),
+    JSON.stringify({ notify: { system: false, inApp: false } }),
   );
-  expect(errors).toEqual([]);
 });
-
-const request = (input: Request) =>
-  page.evaluate((message) => window.olivercode.engine.request(message), input);
-async function task(): Promise<Task | undefined> {
-  const result = await request({ type: "tasks" });
-  if (result.type !== "tasks") throw new Error("wrong_response");
-  return result.tasks[0];
-}
-async function create() {
-  const { projectDir } = await page.evaluate(() =>
-    window.olivercode.files.makeScratch({ name: "体验" }),
-  );
-  const file = join(projectDir, "模拟结果.txt");
-  await writeFile(file, "原文\r\n");
-  expect(await request({ type: "trust", projectDir, commandId: "trust" })).toMatchObject({
-    status: "done",
+async function launch(kind?: "engine" | "ui") {
+  app = await _electron.launch({
+    args: [
+      kind ? await fixture(dir, data, kind) : join(dir, "dist"),
+      `--user-data-dir=${data}`,
+      "--use-mock-keychain",
+      "--password-store=basic",
+    ],
+    env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
   });
-  expect(
-    await request({
-      type: "create",
-      projectDir,
-      commandId: "start",
-      taskId: "task",
-      agentId: "test",
-      text: "更新介绍",
-    }),
-  ).toMatchObject({ status: "accepted" });
-  await expect.poll(async () => (await task())?.state).toBe("awaiting_approval");
-  expect(await readFile(file, "utf8")).toBe("原文\r\n");
-  return file;
-}
-async function approve() {
-  const conversation = await request({ type: "conversation", taskId: "task" });
-  if (conversation.type !== "conversation") throw new Error("wrong_response");
-  const entry = conversation.entries.find((entry) => entry.kind === "approval");
-  if (entry?.kind !== "approval") throw new Error("missing_approval");
-  const { turnId } = conversation.task;
-  const option = entry.approval.options.find((o) => o.kind === "allow_once");
-  if (!option) throw new Error("missing_option");
-  const approve = {
-    type: "approve",
-    taskId: "task",
-    requestId: entry.approval.requestId,
-    optionId: option.optionId,
-    commandId: "allow",
-  } as const;
-  expect(await request(approve)).toMatchObject({ status: "done" });
-  await expect.poll(async () => (await task())?.state).toBe("completed");
-  return turnId;
-}
-async function trace() {
-  return readFile(join(data, "simulation-scratch", "trace"), "utf8");
-}
-async function checkStopped() {
-  const pid = Number((await trace()).match(/^start (\d+)$/m)?.[1]);
-  expect(pid).toBeGreaterThan(0);
-  await expect.poll(() => processState(pid)).not.toBe("running");
-}
-async function quit(reason: "normal" | "power" | "session" = "normal") {
-  if (!app) throw new Error("missing_app");
   const desktop = app;
-  // Let Playwright disconnect the inspector once the native exit sequence finishes.
-  await desktop.evaluate(({ app }) => {
+  await desktop.evaluate(({ app, dialog }, path) => {
+    // Stub native OS panels only. All product dialogs are real React sheets.
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
+      Reflect.set(
+        globalThis,
+        "promptMessage",
+        (options ?? (_win as Electron.MessageBoxOptions)).message,
+      );
+      return { response: 0, checkboxChecked: false };
+    };
+    dialog.showMessageBoxSync = () => 0;
+    // Let Playwright detach its inspector after the app's own shutdown sequence.
     app.once("will-quit", (event) => {
       event.preventDefault();
       Reflect.set(globalThis, "readyToQuit", true);
     });
-  });
-  if (reason === "normal") await page.evaluate(() => window.olivercode.shell.quit({}));
-  else {
-    const delayed = await desktop.evaluate(({ BrowserWindow, powerMonitor, dialog }, kind) => {
-      let delayed = false;
-      const event = {
-        preventDefault() {
-          delayed = true;
-        },
-      };
-      dialog.showMessageBox = async () => {
-        Reflect.set(globalThis, "unexpectedPrompt", true);
-        return { response: 0, checkboxChecked: false };
-      };
-      if (kind === "power") powerMonitor.emit("shutdown", event);
-      else BrowserWindow.getAllWindows()[0]?.emit("query-session-end", event);
-      return delayed;
-    }, reason);
-    expect(delayed).toBe(true);
-  }
+  }, project);
+  page = await desktop.firstWindow();
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", (e) => errors.push(e.message));
+  await expect(page.locator(".win")).toBeVisible();
+  return desktop;
+}
+async function start() {
+  await expect(button("开始")).toBeEnabled();
+  await button("开始").click();
+  await expect(button("选择文件夹")).toBeVisible();
+}
+async function create() {
+  await start();
+  await button("选择文件夹").click();
+  await button("其他文件夹").click();
+  await button("信任").click();
+  await page.getByRole("textbox").fill("请整理活动介绍");
+  await button("发送").click();
+  await expect(approval()).toBeVisible();
+  expect(existsSync(output())).toBe(false);
+}
+async function completed() {
+  await expect(button("看改动").first()).toBeVisible();
+  await expect(page.getByRole("region", { name: "对话记录" })).toContainText("写好了。");
+  expect(await readFile(output(), "utf8")).toBe("模拟任务已完成。\r\n");
+}
+async function approve() {
+  await approval().click();
+  await completed();
+}
+async function requestQuit(desktop: ElectronApplication) {
+  await desktop.evaluate(({ app }) => app.quit());
+}
+async function finish(desktop: ElectronApplication) {
   await expect
     .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "readyToQuit")))
     .toBe(true);
-  expect(await desktop.evaluate(() => Reflect.get(globalThis, "unexpectedPrompt"))).toBeUndefined();
   await desktop.close();
   app = undefined;
 }
+async function powerOff(desktop: ElectronApplication, reason: "power" | "session" = "power") {
+  return desktop.evaluate(({ BrowserWindow, powerMonitor }, kind) => {
+    let delayed = false;
+    const event = {
+      preventDefault() {
+        delayed = true;
+      },
+    };
+    if (kind === "power") powerMonitor.emit("shutdown", event);
+    else BrowserWindow.getAllWindows()[0]?.emit("query-session-end", event);
+    return delayed;
+  }, reason);
+}
+test.afterEach(async () => {
+  const info = test.info();
+  if (app) {
+    if (info.status !== info.expectedStatus && page && !page.isClosed())
+      console.log(
+        (
+          await page
+            .locator("body")
+            .ariaSnapshot({ timeout: 1000 })
+            .catch(() => "")
+        ).slice(-2300),
+      );
+    // A failed test may have left an approval or unsaved editor on screen.
+    // Exercise shutdown, which supersedes both, before disconnecting.
+    if (!(await app.evaluate(() => Reflect.get(globalThis, "readyToQuit")))) await powerOff(app);
+    await finish(app);
+  }
+  await Promise.all(
+    [data, project].map((path) => rm(path, { recursive: true, force: true, maxRetries: 5 })),
+  );
+  expect(errors).toEqual([]);
+});
 
-test("真实窗口发任务，等同意，核对文件、撤回与退出重开", async () => {
+test("选文件夹、信任、发送、等同意、看改动、撤回、恢复和重开", async () => {
   const desktop = await launch();
   expect(await desktop.evaluate(({ app }) => app.getPath("userData"))).toBe(data);
-  expect(
-    await page.evaluate(() => [typeof process, typeof require, "ipcRenderer" in window]),
-  ).toEqual(["undefined", "undefined", false]);
-  expect(await page.evaluate(async () => (await window.olivercode.shell.info({})).platform)).toBe(
-    process.platform,
-  );
-  expect(await request({ type: "agents" })).toMatchObject({
-    agents: [{ status: { agentId: "test" } }],
-  });
-  await page.evaluate(() => window.olivercode.settings.set({ theme: "dark" }));
-  await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
-  const file = await create();
-  const turnId = await approve();
-  expect(await readFile(file, "utf8")).toBe("模拟任务已完成。\r\n");
-  expect(await request({ type: "undo_preview", taskId: "task", turnId })).toMatchObject({
-    files: [{ path: "模拟结果.txt", canUndo: true, modified: false }],
-  });
-  expect(await request({ type: "undo", commandId: "undo", taskId: "task", turnId })).toMatchObject({
-    status: "done",
-  });
-  expect(await readFile(file, "utf8")).toBe("原文\r\n");
-  await quit();
+  await create();
+  await approve();
+  await shot("任务做完");
+  await button("看改动").first().click();
+  const panel = page.getByRole("complementary", { name: "改动" });
+  await expect(panel).toContainText("模拟任务已完成。");
+  await panel.getByRole("button", { name: "撤回", exact: true }).click();
+  await button("撤回 1 个文件").click();
+  await expect.poll(() => existsSync(output())).toBe(false);
+  await panel.getByRole("button", { name: "恢复", exact: true }).click();
+  await dialog("恢复上次撤回的改动？").getByRole("button", { name: "恢复" }).click();
+  await expect.poll(() => existsSync(output())).toBe(true);
+  await requestQuit(desktop);
+  await finish(desktop);
   await checkStopped();
   await launch();
-  await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
-  expect(await request({ type: "conversation", taskId: "task" })).toMatchObject({
-    task: { state: "completed" },
-    turns: [{ undone: true, canRedo: true }],
-  });
-  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
+  await page
+    .getByRole("button", { name: /请整理活动介绍/ })
+    .first()
+    .click();
+  await completed();
 });
 
-test("拒绝伪造的命令和协议，选择器授权无需二次确认，其他来源必须显示完整路径", async () => {
-  const desktop = await launch();
-  await writeFile(join(project, "阅读.txt"), "ok");
-  await writeFile(join(project, "程序.EXE"), "not-a-program");
-  await desktop.evaluate(({ dialog, shell }, path) => {
-    const opened: string[] = [];
-    Reflect.set(globalThis, "opened", opened);
-    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-    shell.openPath = async (file) => {
-      opened.push(`open:${file}`);
-      return "";
-    };
-    shell.openExternal = async (url) => {
-      opened.push(`url:${url}`);
-    };
-    shell.showItemInFolder = (file) => {
-      opened.push(`show:${file}`);
-    };
-  }, project);
-  const trust = { type: "trust", commandId: "trust", projectDir: project } as const;
-  await desktop.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
-      Reflect.set(globalThis, "trustDetail", options?.detail);
-      return { response: 0, checkboxChecked: false };
-    };
-  });
-  await expect(request(trust)).rejects.toThrow(/cancelled/);
-  expect(await desktop.evaluate(() => Reflect.get(globalThis, "trustDetail"))).toContain(project);
-  await expect(
-    page.evaluate(
-      (dir) =>
-        window.olivercode.shell.openFile({ projectDir: dir, path: "阅读.txt", with: "default" }),
-      project,
-    ),
-  ).rejects.toThrow();
-  await expect(
-    page.evaluate(() => window.olivercode.shell.openUrl({ url: "file:///test.txt" })),
-  ).rejects.toThrow();
-  await expect(
-    page.evaluate(() =>
-      window.olivercode.shell.previewOpen({ previewId: "p", url: "javascript:void(0)" }),
-    ),
-  ).rejects.toThrow();
-  await expect(
-    page.evaluate(() => window.olivercode.settings.set({ gitPath: "invalid" })),
-  ).rejects.toThrow();
-  await expect(
-    page.evaluate(() =>
-      window.olivercode.setup.addCustom({ name: "unavailable", command: "invalid" }),
-    ),
-  ).rejects.toThrow();
-  await expect(
-    page.evaluate(() => window.olivercode.terminal.input({ terminalId: "foo", data: "invalid" })),
-  ).rejects.toThrow();
-  expect(await page.evaluate(() => window.olivercode.shell.pickFolder({}))).toEqual({
-    path: project,
-  });
-  expect(await request(trust)).toMatchObject({ status: "done" });
-  await desktop.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
-  });
-  const imported = join(project, "导入");
-  await mkdir(imported);
-  expect(await request({ ...trust, projectDir: imported, commandId: "imported" })).toMatchObject({
-    status: "done",
-  });
-  expect(await request({ type: "project", projectDir: imported })).toMatchObject({ trusted: true });
-  for (const path of [join(data, "settings.json"), "../outside.txt"]) {
-    await expect(
-      request({
-        type: "create",
-        projectDir: project,
-        agentId: "test",
-        text: "附件",
-        taskId: "blocked",
-        commandId: "unselected",
-        attachments: [{ type: "file", path }],
-      }),
-    ).rejects.toThrow(/file_not_selected|access_denied/);
+test("真实工具的填空和模板进项目，准备副本用完就回收", async () => {
+  const seeds = join(data, "tools/.oc-tools/seeds");
+  await mkdir(join(seeds, randomUUID(), "上次没有提交的模板"), { recursive: true });
+  await launch("engine");
+  expect(await readdir(seeds)).toEqual([]);
+  await start();
+  await shot("开始页");
+  await navigation("工具箱").click();
+  await button("整理发票").first().click();
+  await page.getByRole("textbox", { name: "月份" }).fill("12 月");
+  await shot("工具箱");
+  await button("选择文件夹").click();
+  await button("选其他文件夹").click();
+  await button("开始做").click();
+  await button("信任并开始做").click();
+  await expect(approval()).toBeVisible();
+  await expect(page.getByRole("region", { name: "对话记录" })).toContainText("12 月");
+  await approve();
+  for (const name of ["汇总模板.xlsx", "分类规则.md"]) {
+    expect(await readFile(join(project, "整理发票", name))).toEqual(
+      await readFile(join(dir, "dist/tools/t1", name)),
+    );
   }
-  expect(await request({ type: "tasks" })).toMatchObject({ tasks: [] });
-  await expect(
-    page.evaluate(() => window.olivercode.shell.pickSave({ name: "../foo", extension: "txt" })),
-  ).rejects.toThrow();
-  await page.evaluate(async (dir) => {
-    const { shell } = window.olivercode;
-    await shell.openFile({ projectDir: dir, path: "阅读.txt", with: "default" });
-    await shell.openFile({ projectDir: dir, path: "程序.EXE", with: "default" });
-    await shell.openUrl({ url: "https://example.test/" });
-  }, project);
-  expect(await desktop.evaluate(() => Reflect.get(globalThis, "opened"))).toEqual([
-    `open:${join(project, "阅读.txt")}`,
-    `show:${join(project, "程序.EXE")}`,
-    "url:https://example.test/",
-  ]);
-  const dest = join(project, "导出.txt");
-  await desktop.evaluate(({ dialog }, filePath) => {
-    dialog.showSaveDialog = async () => ({ canceled: false, filePath });
-  }, dest);
-  expect(await page.evaluate(() => window.olivercode.shell.exportLogs({}))).toEqual({ path: dest });
-  const lines = await readFile(dest, "utf8");
-  expect(lines).toContain("ipc_rejected engine.request cancelled");
-  expect(lines).toContain("ipc_rejected shell.openUrl access_denied");
-  expect(lines).not.toContain(project);
-  expect(lines).not.toContain("阅读.txt");
-  await desktop.evaluate(({ BrowserWindow }) => {
-    BrowserWindow.getAllWindows()[0]?.webContents.once("will-frame-navigate", (event) => {
-      Reflect.set(globalThis, "navigationBlocked", event.defaultPrevented);
-    });
-  });
-  await page.evaluate(() => {
-    window.open("https://example.test/");
-    location.href = "https://example.test/";
+  await expect.poll(() => readdir(seeds)).toEqual([]);
+});
+
+test("终端可输入，关窗留托盘，重开还是原进程，退出后清理", async () => {
+  const desktop = await launch("engine");
+  await create();
+  await approve();
+  await button("新开一个终端").first().click();
+  await page.locator(".xterm-screen").click();
+  const command =
+    process.platform === "win32"
+      ? 'Clear-Host; Write-Output "OliverCode $(6 * 7) PID=$PID"'
+      : 'PS1="$ "; printf "\\033[2J\\033[H"; echo "OliverCode $((6 * 7)) PID=$$"';
+  await page.keyboard.type(command);
+  await page.keyboard.press("Enter");
+  const rows = page.locator(".xterm-rows");
+  await expect(rows).toContainText(/OliverCode 42 PID=\d+/);
+  const pid = Number((await rows.textContent())?.match(/PID=(\d+)/)?.[1]);
+  expect(pid).toBeGreaterThan(1);
+  await shot("终端");
+  await closeWindow(desktop);
+  await reopenWindow(desktop);
+  await expect(rows).toContainText(`OliverCode 42 PID=${pid}`);
+  await page.locator(".xterm-screen").click();
+  await page.keyboard.type(
+    process.platform === "win32" ? 'Write-Output "reopen $PID"' : 'echo "reopen $$"',
+  );
+  await page.keyboard.press("Enter");
+  await expect(rows).toContainText(`reopen ${pid}`);
+  await requestQuit(desktop);
+  await finish(desktop);
+  await expect.poll(() => processState(pid)).not.toBe("running");
+  await checkStopped();
+});
+
+test("文件页保存文本，外部改动触发冲突而不覆盖磁盘", async () => {
+  const file = join(project, "项目介绍.txt");
+  await writeFile(file, "原文\r\n");
+  await launch("engine");
+  await create();
+  await approve();
+  await button("文件").last().click();
+  await button("项目介绍.txt").click();
+  await button("直接改").click();
+  const editor = page.getByRole("textbox", { name: "文件内容" });
+  await editor.fill("保存新内容");
+  await button("改好了").click();
+  await expect.poll(() => readFile(file, "utf8")).toBe("保存新内容");
+  await button("直接改").click();
+  await editor.fill("我的草稿");
+  await writeFile(file, "外部编辑");
+  await button("改好了").click();
+  await expect(page.getByText("文件在别处改过了", { exact: true }).first()).toBeVisible();
+  expect(await readFile(file, "utf8")).toBe("外部编辑");
+});
+
+test("设置即时生效，清理只删过期副本，重开保留主题、天数和指挥台列数", async () => {
+  const desktop = await launch();
+  await create();
+  await approve();
+  await navigation("指挥台").click();
+  await button("三列").click();
+  await expect(button("三列")).toHaveAttribute("aria-pressed", "true");
+  await shot("指挥台");
+  await navigation("任务").click();
+  await button("设置").first().click();
+  await button("外观").click();
+  await button("深色").click();
+  await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
+  await button("备份和撤回").click();
+  await button("7 天").click();
+  await button("缩短保留时间").click();
+  await expect(button("7 天")).toHaveAttribute("aria-pressed", "true");
+  // Two unreferenced manifests, both newer than the previous 30-day limit.
+  const snapshots = join(data, "engine/snapshots");
+  const source = (await readdir(snapshots, { recursive: true })).find((file) =>
+    /[\da-f-]{36}\.json$/.test(file),
+  );
+  if (!source) throw new Error("missing_snapshot");
+  const manifest = join(snapshots, source);
+  async function orphan(days: number) {
+    const file = join(dirname(manifest), `${randomUUID()}.json`);
+    await copyFile(manifest, file);
+    const time = new Date(Date.now() - days * 86400000);
+    await utimes(file, time, time);
+    return file;
+  }
+  const old = await orphan(10),
+    recent = await orphan(2);
+  await button("清理").click();
+  await button("清理备份").click();
+  await expect.poll(() => existsSync(old)).toBe(false);
+  expect(existsSync(recent)).toBe(true);
+  await requestQuit(desktop);
+  await finish(desktop);
+  expect(await saved()).toMatchObject({ theme: "dark", keepBackupsDays: 7, board: { columns: 3 } });
+  await launch();
+  await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
+  await navigation("指挥台").click();
+  await expect(button("三列")).toHaveAttribute("aria-pressed", "true");
+  await navigation("任务").click();
+  await button("设置").first().click();
+  await button("备份和撤回").click();
+  await expect(button("7 天")).toHaveAttribute("aria-pressed", "true");
+});
+async function closeWindow(desktop: ElectronApplication) {
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await expect
+    .poll(() =>
+      desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()),
+    )
+    .toBe(false);
+}
+
+async function reopenWindow(desktop: ElectronApplication) {
+  await desktop.evaluate(() => {
+    const tray = Reflect.get(globalThis, "testTray") as Electron.Menu;
+    const open = tray.items.find((item) => item.label === "打开窗口");
+    if (!open) throw new Error("missing_tray_action");
+    open.click();
   });
   await expect
-    .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "navigationBlocked")))
+    .poll(() =>
+      desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()),
+    )
     .toBe(true);
-  expect(
-    await desktop.evaluate(({ BrowserWindow }) =>
-      BrowserWindow.getAllWindows()[0]?.webContents.getURL(),
-    ),
-  ).toBe("olivercode://app/index.html");
-  expect(await page.evaluate(() => location.href)).toBe("olivercode://app/index.html");
-  expect(desktop.windows()).toHaveLength(1);
+}
+
+test("关窗后任务继续，从托盘打开看结果，不重复运行", async () => {
+  const desktop = await launch("engine");
+  await desktop.evaluate(({ powerSaveBlocker }) => {
+    const start = powerSaveBlocker.start.bind(powerSaveBlocker);
+    powerSaveBlocker.start = (type) => {
+      const id = start(type);
+      Reflect.set(globalThis, "blockerId", id);
+      return id;
+    };
+  });
+  await create();
+  const blocker = () =>
+    desktop.evaluate(({ powerSaveBlocker }) => {
+      const id = Reflect.get(globalThis, "blockerId");
+      return [id, powerSaveBlocker.isStarted(id)];
+    });
+  const before = await blocker();
+  expect(before).toEqual([expect.any(Number), false]);
+  await closeWindow(desktop);
+  await requestQuit(desktop);
+  await expect
+    .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "promptMessage")))
+    .toBe("退出 OliverCode？");
+  await reopenWindow(desktop);
+  await approval().click();
+  await closeWindow(desktop);
+  await expect.poll(() => existsSync(output())).toBe(true);
+  await expect.poll(blocker).toEqual([expect.any(Number), false]);
+  expect((await blocker())[0]).not.toBe(before[0]);
+  await reopenWindow(desktop);
+  await completed();
+  expect(await desktop.evaluate(() => Reflect.get(globalThis, "starts"))).toBe(1);
+  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
+});
+const quitDialog = () => dialog("退出 OliverCode？");
+const draftDialog = () => dialog("工具还没存好，确定离开吗？");
+async function newDraft() {
+  await navigation("工具箱").click();
+  await button("做一个工具").click();
+  await page.getByRole("textbox", { name: "工具名字" }).fill("我的草稿");
+}
+for (const task of [true, false]) {
+  test(
+    task
+      ? "未完成任务和工具草稿依次各问一次，确认后退出"
+      : "只有草稿时不问任务，托盘退出也不能漏问",
+    async () => {
+      const desktop = await launch("engine");
+      if (task) await create();
+      else await start();
+      await newDraft();
+      if (!task) await closeWindow(desktop);
+      for (const cancel of [true, false]) {
+        await requestQuit(desktop);
+        if (task) {
+          await expect(quitDialog()).toHaveAttribute("data-oc-quit", "");
+          await button("退出").click();
+        }
+        await expect(draftDialog()).toHaveAttribute("data-oc-quit", "");
+        await expect(quitDialog()).toHaveCount(0);
+        if (cancel) {
+          await page.waitForTimeout(1200);
+          await button("继续改").click();
+          await expect(page.getByRole("textbox", { name: "工具名字" })).toHaveValue("我的草稿");
+        }
+      }
+      expect(
+        await desktop.evaluate(() => Reflect.get(globalThis, "promptMessage")),
+      ).toBeUndefined();
+      await button("放弃修改").click();
+      await finish(desktop);
+    },
+  );
+}
+test("关闭托盘后关窗可取消，确认一次后退出", async () => {
+  const desktop = await launch();
+  await create();
+  await button("设置").first().click();
+  await button("通用").click();
+  await page.getByRole("switch", { name: "关掉窗口后留在托盘" }).click();
+  await expect.poll(async () => (await saved()).keepInTray).toBe(false);
+  // The file is written before the main process hears about it. A reply arrives after that.
+  await page.evaluate(() => window.olivercode.settings.get({}));
+  const close = () =>
+    desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
+  await close();
+  await expect(quitDialog()).toHaveCount(1);
+  await page.waitForTimeout(1200);
+  await button("取消").click();
+  await expect(quitDialog()).toHaveCount(0);
+  await close();
+  await expect(quitDialog()).toHaveCount(1);
+  expect(await desktop.evaluate(() => Reflect.get(globalThis, "promptMessage"))).toBeUndefined();
+  await button("退出").click();
+  await finish(desktop);
+  await checkStopped();
 });
 
+test("引擎被杀后页面自动显示中断，只有点继续才再运行", async () => {
+  const desktop = await launch("engine");
+  await create();
+  expect(
+    await desktop.evaluate(() =>
+      (Reflect.get(globalThis, "testEngine") as Electron.UtilityProcess).kill(),
+    ),
+  ).toBe(true);
+  await expect
+    .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "promptMessage")))
+    .toBe("任务引擎已重新启动");
+  await expect(page.getByText("停在一半", { exact: true }).first()).toBeVisible();
+  await expect(button("继续").first()).toBeVisible();
+  await expect(approval()).toHaveCount(0);
+  expect(existsSync(output())).toBe(false);
+  await checkStopped();
+  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
+  await button("继续").first().click();
+  await approve();
+  expect((await trace()).match(/^prompt$/gm)).toHaveLength(2);
+});
+
+for (const reason of ["normal", "power", "session"] as const) {
+  test(`退出或模拟关机，保存进度并关闭转接器 ${reason}`, async () => {
+    const desktop = await launch();
+    await create();
+    if (reason === "normal") {
+      await requestQuit(desktop);
+      await button("退出").click();
+    } else expect(await powerOff(desktop, reason)).toBe(true);
+    await finish(desktop);
+    await checkStopped();
+    await launch();
+    await page
+      .getByRole("button", { name: /请整理活动介绍/ })
+      .first()
+      .click();
+    await expect(button("继续").first()).toBeVisible();
+    expect(existsSync(output())).toBe(false);
+    expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
+  });
+}
+
+test("软件内提醒出现在共享提示条，点击只能定位到任务", async () => {
+  await writeFile(
+    join(data, "settings.json"),
+    JSON.stringify({ notify: { system: false, inApp: true } }),
+  );
+  const desktop = await launch();
+  await desktop.evaluate(({ BrowserWindow }) => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win) win.isFocused = () => true;
+  });
+  await create();
+  const toast = page.locator(".ly .toast");
+  await expect(toast).toHaveCount(1);
+  await expect(toast).toContainText("写入「模拟结果.txt」");
+  await toast.getByRole("button").click();
+  await expect(approval()).toBeVisible();
+  expect(existsSync(output())).toBe(false);
+});
 test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见", async () => {
   const server = createServer((req, res) => {
     if (req.url === "/file") {
@@ -368,16 +562,13 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
         return 0;
       };
     });
-    await page.evaluate(async (url) => {
-      const { shell } = window.olivercode;
-      await shell.previewOpen({ previewId: "web", url });
-      await shell.previewBounds({
-        previewId: "web",
-        bounds: { x: 660, y: 100, width: 380, height: 450 },
-        visible: true,
-        zoom: 1,
-      });
-    }, url);
+    await create();
+    await approve();
+    await button("文件").first().click();
+    await button("预览").first().click();
+    const input = page.getByRole("textbox", { name: "网页地址" });
+    await input.fill(url);
+    await input.press("Enter");
     await expect.poll(visible).toBe(true);
     await expect
       .poll(() =>
@@ -416,29 +607,20 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
         ),
       )
       .toEqual(["ok", "ok", 1]);
-    await page.evaluate(() => {
-      const layer = document.createElement("div");
-      layer.className = "ly";
-      layer.innerHTML = '<div role="status" class="toast">完成</div>';
-      document.body.append(layer);
-    });
-    await page.evaluate(() => window.olivercode.shell.info({}));
-    expect(await visible()).toBe(true);
-    const shot = await page.evaluate(() =>
-      window.olivercode.shell.previewShot({ previewId: "web" }),
+    await button("截图发给它").click();
+    const toast = page.getByRole("status").filter({ hasText: "截图放进对话了" });
+    await expect(toast).toBeVisible();
+    const rect = await toast.boundingBox();
+    const bounds = await desktop.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()[0]?.contentView.children.at(-1)?.getBounds(),
     );
-    expect(Buffer.from(shot.data, "base64").subarray(1, 4).toString()).toBe("PNG");
-    await page.evaluate(() => {
-      const sheet = document.createElement("div");
-      sheet.setAttribute("role", "dialog");
-      sheet.id = "test-sheet";
-      document.body.append(sheet);
-    });
+    if (!rect || !bounds) throw new Error("missing_bounds");
+    expect(rect.x + rect.width).toBeLessThanOrEqual(bounds.x);
+    expect(await visible()).toBe(true);
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+    await expect(dialog("搜索")).toBeVisible();
     await expect.poll(visible).toBe(false);
-    await expect(
-      page.evaluate(() => window.olivercode.shell.previewShot({ previewId: "web" })),
-    ).rejects.toThrow(/preview_hidden/);
-    await page.evaluate(() => document.getElementById("test-sheet")?.remove());
+    await page.keyboard.press("Escape");
     await expect.poll(visible).toBe(true);
     await desktop.evaluate(
       ({ webContents }, url) =>
@@ -451,11 +633,8 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
     await expect
       .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "downloadAsked")))
       .toBe(true);
-    await page.evaluate(async () => {
-      const { shell } = window.olivercode;
-      await shell.previewAct({ previewId: "web", action: "reload" });
-      await shell.previewClose({ previewId: "web" });
-    });
+    await button("刷新").first().click();
+    await button("文件").last().click();
     await expect
       .poll(() =>
         desktop.evaluate(
@@ -471,135 +650,10 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
   }
 });
 
-async function closeWindow(desktop: ElectronApplication) {
-  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
-  await expect
-    .poll(() =>
-      desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()),
-    )
-    .toBe(false);
-}
-
-async function reopenWindow(desktop: ElectronApplication) {
-  await desktop.evaluate(({ app }) => {
-    app.emit("activate");
-  });
-  await expect
-    .poll(() =>
-      desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible()),
-    )
-    .toBe(true);
-}
-
-test("关窗留托盘不打断任务，隐藏时退出可取消，重开显示最新状态", async () => {
-  const desktop = await launch("engine");
-  await desktop.evaluate(({ powerSaveBlocker }) => {
-    const original = powerSaveBlocker.start.bind(powerSaveBlocker);
-    powerSaveBlocker.start = (type) => {
-      const id = original(type);
-      Reflect.set(globalThis, "blockerId", id);
-      return id;
-    };
-  });
-  const file = await create();
-  const blocker = await desktop.evaluate(({ powerSaveBlocker }) => {
-    const id = Reflect.get(globalThis, "blockerId");
-    return [id, powerSaveBlocker.isStarted(id)];
-  });
-  expect(blocker).toEqual([expect.any(Number), false]);
-  await desktop.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => {
-      Reflect.set(globalThis, "asked", true);
-      return { response: 0, checkboxChecked: false };
-    };
-  });
-  await closeWindow(desktop);
-  expect((await task())?.state).toBe("awaiting_approval");
-  expect(await desktop.evaluate(() => Reflect.get(globalThis, "asked"))).toBeUndefined();
-  await desktop.evaluate(({ app }) => app.quit());
-  await expect.poll(() => desktop.evaluate(() => Reflect.get(globalThis, "asked"))).toBe(true);
-  await approve();
-  await reopenWindow(desktop);
-  expect((await task())?.state).toBe("completed");
-  expect(await readFile(file, "utf8")).toBe("模拟任务已完成。\r\n");
-  expect(await desktop.evaluate(() => Reflect.get(globalThis, "starts"))).toBe(1);
-  const blockerAfter = await desktop.evaluate(() => Reflect.get(globalThis, "blockerId"));
-  expect(blockerAfter).not.toBe(blocker[0]);
-  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
-});
-
-test("关闭托盘后关窗由界面确认，可取消、等候和确认，无第二次系统确认", async () => {
-  const desktop = await launch();
-  await create();
-  await desktop.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async () => {
-      Reflect.set(globalThis, "unexpectedPrompt", true);
-      return { response: 1, checkboxChecked: false };
-    };
-  });
-  await page.evaluate(async () => {
-    await window.olivercode.settings.set({ keepInTray: false });
-    window.olivercode.shell.subscribe((event) => {
-      if (event.type !== "quit_requested") return;
-      const sheet = document.createElement("section");
-      sheet.setAttribute("role", "dialog");
-      sheet.setAttribute("aria-label", "退出 OliverCode？");
-      document.body.append(sheet);
-    });
-  });
-  const close = () =>
-    desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
-  await close();
-  const sheet = page.getByRole("dialog", { name: "退出 OliverCode？" });
-  await expect(sheet).toHaveCount(1);
-  await page.waitForTimeout(1200);
-  expect(await desktop.evaluate(() => Reflect.get(globalThis, "unexpectedPrompt"))).toBeUndefined();
-  await sheet.evaluate((element) => element.remove());
-  expect((await task())?.state).toBe("awaiting_approval");
-  await close();
-  await expect(sheet).toHaveCount(1);
-  await quit();
-  await checkStopped();
-});
-
-test("只结束本次启动的引擎，重启后不重跑也不重复发问", async () => {
-  const desktop = await launch("engine");
-  await desktop.evaluate(({ dialog }) => {
-    dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
-      Reflect.set(globalThis, "message", options?.message);
-      return { response: 1, checkboxChecked: false };
-    };
-  });
-  const file = await create();
-  await page.evaluate(() =>
-    window.olivercode.engine.subscribe((event) => {
-      if (event.type === "task") document.body.dataset.taskState = event.task.state;
-    }),
-  );
-  expect(
-    await desktop.evaluate(() =>
-      (Reflect.get(globalThis, "testEngine") as Electron.UtilityProcess).kill(),
-    ),
-  ).toBe(true);
-  await expect
-    .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "message")))
-    .toBe("任务引擎已重新启动");
-  await expect(page.locator("body")).toHaveAttribute("data-task-state", "interrupted");
-  expect((await task())?.state).toBe("interrupted");
-  expect(await readFile(file, "utf8")).toBe("原文\r\n");
-  await checkStopped();
-  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
-  const current = await request({ type: "conversation", taskId: "task" });
-  if (current.type !== "conversation") throw new Error("wrong_response");
-  expect(
-    current.entries.filter((e) => e.kind === "approval").map((e) => e.approval.status),
-  ).toEqual(["cancelled"]);
-});
-
 test("同一开发资料只打开一次，第二次启动唤回原窗口", async () => {
   const desktop = await launch();
   await closeWindow(desktop);
-  const child = spawn(desktop.process().spawnfile, [dir], {
+  const child = spawn(desktop.process().spawnfile, [join(dir, "dist"), `--user-data-dir=${data}`], {
     env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
     stdio: "ignore",
     windowsHide: true,
@@ -615,111 +669,13 @@ test("同一开发资料只打开一次，第二次启动唤回原窗口", async
         ),
       )
       .toBe(1);
-    expect(await request({ type: "tasks" })).toMatchObject({ tasks: [] });
+    await expect(button("开始")).toBeEnabled();
   } finally {
     if (child.exitCode === null && !child.signalCode) child.kill();
   }
 });
 
-for (const reason of ["normal", "power", "session"] as const) {
-  test(`退出或模拟系统关机时，保存未完成的任务并关闭转接器 ${reason}`, async () => {
-    await launch();
-    const file = await create();
-    await quit(reason);
-    await checkStopped();
-    await launch();
-    expect((await task())?.state).toBe("interrupted");
-    expect(await readFile(file, "utf8")).toBe("原文\r\n");
-    expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
-  });
-}
-
-test("拖入磁盘文件后登记授权，拒绝文本路径和页面构造的 File", async () => {
-  await launch();
-  const file = join(project, "附件.txt");
-  await writeFile(file, "附件");
-  const inspect = () =>
-    page.evaluate((source) => window.olivercode.tools.inspect({ source }), file);
-  await expect(inspect()).rejects.toThrow(/file_not_selected/);
-  await expect(
-    page.evaluate(
-      (path) => window.olivercode.shell.pathForFile?.({ path } as unknown as File),
-      file,
-    ),
-  ).rejects.toThrow(/invalid_file/);
-  await expect(
-    page.evaluate(() => window.olivercode.shell.pathForFile?.(new File(["fake"], "附件.txt"))),
-  ).rejects.toThrow(/invalid_file/);
-  await page.evaluate(() => {
-    const input = document.createElement("input");
-    input.type = "file";
-    input.id = "dropped";
-    document.body.append(input);
-  });
-  await page.locator("#dropped").setInputFiles(file);
-  const result = await page.evaluate(async () => {
-    const source = document.querySelector<HTMLInputElement>("#dropped")?.files?.[0];
-    if (!source) throw new Error("missing_file");
-    const data = new DataTransfer();
-    data.items.add(source);
-    const drop = new DragEvent("drop", { dataTransfer: data });
-    const actual = drop.dataTransfer?.files[0];
-    if (!actual) throw new Error("missing_drop");
-    return window.olivercode.shell.pathForFile?.(actual);
-  });
-  expect(result).toBe(file);
-  // Authorization reached the temporary tools service.
-  await expect(inspect()).rejects.toThrow(/not_implemented/);
-});
-
-test("连续崩溃只自动重启三次，等一次人工重试", async () => {
-  const desktop = await launch("engine");
-  await desktop.evaluate(({ dialog }) => {
-    const messages: string[] = [];
-    Reflect.set(globalThis, "messages", messages);
-    dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
-      if (options?.type === "error") {
-        messages.push(options.message);
-        await new Promise<void>((resolve) => Reflect.set(globalThis, "retry", resolve));
-      }
-      return { response: 1, checkboxChecked: false };
-    };
-  });
-  const starts = () => desktop.evaluate(() => Reflect.get(globalThis, "starts"));
-  for (let i = 1; i <= 4; i++) {
-    await expect.poll(starts).toBe(i);
-    await expect
-      .poll(async () =>
-        request({ type: "tasks" }).then(
-          () => true,
-          () => false,
-        ),
-      )
-      .toBe(true);
-    expect(
-      await desktop.evaluate(() =>
-        (Reflect.get(globalThis, "testEngine") as Electron.UtilityProcess).kill(),
-      ),
-    ).toBe(true);
-  }
-  const messages = () => desktop.evaluate(() => Reflect.get(globalThis, "messages"));
-  await expect.poll(messages).toEqual(["任务引擎在一分钟内多次停止，已暂停自动重启"]);
-  expect(await starts()).toBe(4);
-  await expect(request({ type: "tasks" })).rejects.toThrow(/access_denied|engine_unavailable/);
-  await desktop.evaluate(() => Reflect.get(globalThis, "retry")());
-  await expect.poll(starts).toBe(5);
-  await expect
-    .poll(async () =>
-      request({ type: "tasks" }).then(
-        () => true,
-        () => false,
-      ),
-    )
-    .toBe(true);
-  expect(await messages()).toHaveLength(1);
-});
-
-test("主界面允许同源模块 Worker 和 xterm 动态样式，仍禁止内联脚本", async () => {
+test("主界面允许同源模块 Worker，仍禁止内联脚本", async () => {
   await launch("ui");
   expect(
     await page.evaluate(
@@ -735,22 +691,7 @@ test("主界面允许同源模块 Worker 和 xterm 动态样式，仍禁止内�
         }),
     ),
   ).toEqual([42, "undefined"]);
-  await page.addStyleTag({ url: "/assets/xterm.css" });
-  const result = await page.evaluate(async (url) => {
-    const { Terminal } = await import(url);
-    const container = document.createElement("div");
-    container.style.cssText = "position:fixed;top:100px;left:0;width:500px;height:120px";
-    document.body.append(container);
-    const terminal = new Terminal({ rows: 2, cols: 32 });
-    terminal.open(container);
-    await new Promise<void>((done) => terminal.write("OliverCode", done));
-    const styles = [...container.querySelectorAll("style")].map(
-      (s) => s.sheet?.cssRules.length ?? 0,
-    );
-    return { styles };
-  }, "/assets/xterm.js");
-  expect(result.styles.some((n) => n > 0)).toBe(true);
-  await expect(page.locator(".xterm-rows")).toContainText("OliverCode");
+
   expect(
     await page.evaluate(
       () =>
@@ -800,28 +741,52 @@ test("每秒 200 次页面更新时记录浮层观察开销", async () => {
   expect(result.observerMs).toBeLessThan(result.wallMs * 0.05);
 });
 
-test("软件内提醒通过 shell.notice 交给界面，preload 不创建提示", async () => {
+test("只允许合同内的消息、已选文件和可信协议", async () => {
   const desktop = await launch();
-  await create();
-  // Focus is owned by the host OS. Exercise the focused branch even on headless CI.
-  await desktop.evaluate(({ BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (win) win.isFocused = () => true;
-  });
-  const event = await page.evaluate(async () => {
-    const { shell, settings } = window.olivercode;
-    await settings.set({ notify: { system: false, inApp: true } });
-    const result = new Promise((resolve) => {
-      const off = shell.subscribe((event) => {
-        if (event.type === "notice") {
-          off();
-          resolve(event);
-        }
-      });
-    });
-    await shell.notify({ taskId: "task", title: "请查看", body: "要删除文件" });
-    return result;
-  });
-  expect(event).toEqual({ type: "notice", taskId: "task", title: "请查看", body: "要删除文件" });
-  await expect(page.locator(".ly .toast")).toHaveCount(0);
+  await checkBoundaries(desktop, page, project, data);
 });
+test("拖入的磁盘文件可以检查，普通文本路径和空 File 不行", async () => {
+  await launch();
+  await checkDrop(page, project);
+});
+for (const engine of [true, false]) {
+  test(`${engine ? "引擎" : "窗口"}一分钟内连续崩溃只自动重启三次，等待一次人工重试`, async () => {
+    const desktop = await launch("engine");
+    await desktop.evaluate(({ BrowserWindow, dialog }) => {
+      const messages: string[] = [];
+      Reflect.set(globalThis, "messages", messages);
+      Reflect.set(globalThis, "loads", 1);
+      BrowserWindow.getAllWindows()[0]?.webContents.on("did-finish-load", () => {
+        Reflect.set(globalThis, "loads", Reflect.get(globalThis, "loads") + 1);
+      });
+      dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
+        if (options?.type === "error") {
+          messages.push(options.message);
+          await new Promise<void>((resolve) => Reflect.set(globalThis, "retry", resolve));
+        }
+        return { response: 1, checkboxChecked: false };
+      };
+    });
+    const count = () =>
+      desktop.evaluate((_, key) => Reflect.get(globalThis, key), engine ? "engineReady" : "loads");
+    for (let i = 1; i <= 4; i++) {
+      await expect.poll(count).toBe(i);
+      await desktop.evaluate(({ BrowserWindow }, engine) => {
+        if (engine) (Reflect.get(globalThis, "testEngine") as Electron.UtilityProcess).kill();
+        else BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer();
+      }, engine);
+    }
+    const messages = () => desktop.evaluate(() => Reflect.get(globalThis, "messages"));
+    await expect
+      .poll(messages)
+      .toEqual([
+        engine
+          ? "任务引擎在一分钟内多次停止，已暂停自动重启"
+          : "窗口在一分钟内多次停止，已暂停自动重开",
+      ]);
+    expect(await count()).toBe(4);
+    await desktop.evaluate(() => Reflect.get(globalThis, "retry")());
+    await expect.poll(count).toBe(5);
+    expect(await messages()).toHaveLength(1);
+  });
+}

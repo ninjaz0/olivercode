@@ -24,17 +24,19 @@ pnpm dev:cli
 - `task`、`turn` 和 `entry` 事件都是对应记录的完整新值，按各自的 ID 覆盖。分段文字各有一个 `entryId`，同一工具、同意请求或提问的后续状态沿用原 ID。也可查询 `tasks` 和 `conversation` 取得当前记录。
 - `project` 查询信任与恢复状态。由用户明确同意后发 `trust`。信任按真实路径记录，子目录需单独信任。首次启动和后续恢复都会检查路径。引擎的数据目录和项目目录要彼此独立。
 - `agents` 只读取已知状态。未探测时 `installed` 为 `null`。`inspect`、`login`、`logout` 和 `refresh_quota` 可省略 `projectDir`。引擎会在数据目录下为每次请求创建空目录，结束后移除。若明确指定文件夹，仍需先信任。四种操作共用单独的队列，默认上限为 2。只保存登录状态和可选方法，不保存 ACP 返回的账号资料。
+- 关闭登录页时发送 `cancel_login`，用新的 `commandId`，把原 `login` 的命令号放在 `loginCommandId`。等待中和排队中的登录都能取消。原登录回执为 `failed`，错误码为 `cancelled`，已保存的登录状态保持不变。已成功的登录保留成功结果，取消不会触发 `logout`。原命令已结束或找不到时，取消仍返回 `done`。目标是其他类型的命令时，取消返回 `failed` 和 `not_login_command`。软件退出时自动中断未完成的登录和探测。
 - `create` 由调用方分配 `taskId`，同时开始第一轮。`send` 开下一轮，`continue` 由用户主动恢复中断、停止、失败、需登录或额度耗尽的任务。`steer` 只对支持插话的进行中任务开放。`fork` 需要代理支持分叉和具体游标的 `canFork`，并分配 `newTaskId`。
 - 任务的 `title` 默认取首句，最多 80 个 Unicode 码点。`rename`、`pin`、`mark_read` 分别传入 `title`、`pinned`、`unread`。等待用户和任务结束时会标成未读。对已经停止或结束的任务发 `delete` 会移除任务、对话和独占的快照，保留工作目录文件和命令去重记录。收到 `task_deleted` 时移除该任务。
 - 按 `configOptions` 的 `category` 展示转接器实际提供的设置，支持布尔项和分组选项。`create`、`send` 和 `set_config` 的 `settings` 用选项 ID 作键，值为选项值或布尔值。若支持会话前查询，创建会话时传入设置，否则在会话建立后、首条消息发出前设置。进行中的任务立即提交更改，空闲任务在下一轮应用。未提供的选项返回 `unsupported_config`。
 - `create`、`send` 和 `steer` 可带 `attachments`。图片提供 `type: "image"`、`mimeType`、Base64 的 `data`，缺少图片能力时返回 `unsupported_image`。文件传 `type: "file"` 和 `path`，相对路径以工作目录为准。按 [ACP v1 初始化约定](https://agentclientprotocol.com/protocol/v1/initialization)发送 `resource_link`，不读取文件或嵌入文件内容。
 - 只对 `pending` 的条目发 `approve` 或 `answer`。同意前展示 `toolKind`、`command`、`paths`、`diffs` 和 `rawInput`。原始输入只保留前 16,384 个 UTF-16 码元，`rawInputTruncated` 表示截断。若 `detailsMissing` 为真，请明确提示缺少操作细节。缺少有效原始输入时，执行操作需要命令，编辑需要 diff，删除或移动需要路径。仅提供位置无法说明要执行的命令或改动内容。同意请求原样展示 `options`，回传选中的 `optionId`。表单按 `question.schema` 呈现，`answer:null` 表示拒答。停止时取消尚未答复的请求。
 - 对话中的 `plan`、`usage` 以及轮次上的 `steps`、`usage` 提供进度、上下文用量和费用。新工具和轮次有 `startedAt`，结束或取消会写 `endedAt`。排队中的轮次暂用入队时间，实际调度时更新。
+- 步骤首次进入进行中时记下 `startedAt`，完成时记下 `endedAt`。直接完成的步骤只有结束时间，停止或失败时尚在进行的步骤没有结束时间。同一轮、同一份计划更新时先核对原位置和文字。位置改变后，只有文字在前后两份里都唯一才沿用时间。
 - 未知额度显示「未知」。已知额度是多个池和计量窗口的完整快照，可选值缺失时不推算百分比。任务的 `resetsAt` 是带时区的时间字符串，其他时间均为 Unix 毫秒。默认等待用户继续，始终不会自动切换账号。
 
 ## 列表、排队与权限
 
-- `tasks` 返回列表所需的短信息。`waitingFor` 只在前面有同目录或嵌套目录的任务时出现。`progress.current` 从 1 开始，`pending` 是第一个待答复的问题或同意标题。`startedAt`、`endedAt` 和 `summary` 对应当前轮。撤回后统计仍保留的文件和行数。`conversation.queue` 是按入队顺序保存的完整队列，收到 `queue` 事件时整体替换。
+- `tasks` 返回列表所需的短信息。`waitingFor` 只在前面有同目录或嵌套目录的任务时出现。`progress.current` 从 1 开始，`pending` 是第一个待答复的问题或同意标题。这个同意请求缺少具体内容时，`pendingUnclear` 对执行命令给出 `command`，对其他操作给出 `action`。轮前备份开始时，`task` 事件带有 `backingUp: true`。拍完后清除标记，`turn` 事件里的 `backedUpAt` 记录备份入库的时间。备份失败或中止时清除标记。旧轮次可能没有这个时间，轮末快照和重启补拍均不会填入或更新它。`startedAt`、`endedAt` 和 `summary` 对应当前轮。撤回后统计仍保留的文件和行数。`conversation.queue` 是按入队顺序保存的完整队列，收到 `queue` 事件时整体替换。
 - `enqueue` 的 `queueId` 在该任务队列内唯一。`next_step` 等一次工具完成或计划完成步数增加后插话。不能插话或没遇到下一步时，在本轮正常结束后另发一轮。`now` 和 `send_queued` 优先插话，无法插话时先停旧轮，等快照完成再另发。任务空闲时可直接开始新一轮。`edit_queued` 省略附件会保留原附件，传空数组清除。`remove_queued` 移除一项。正在发送的一项拒绝编辑或删除。
 - 用户停止、运行失败、额度耗尽、重启和切换会话都会暂停剩余消息。编辑暂停项不会重新发送，需明确调用 `send_queued`。插话前先持久化暂停标志，收到成功答复才出队。若中途断开，先由用户核对是否送达，避免重复执行。
 - `create.permission` 和 `set_permission` 控制该任务的同意请求。`ask` 逐次询问。`edit` 只允许明确的纯文本编辑，逐一检查位置、diff、原始输入里的文件名及已存在的祖先目录。遇到命令、未知字段、截断、缺少详情、硬链接或任何符号链接时交给用户确认。`all` 对各种工具选用转接器提供的 `allow_once`。没有单次允许选项时仍询问，避免给后续会话留下永久授权。自动选择保留原选项并写 `automatic: true`。调档会重新检查未决请求，已答复或已停止的请求不再处理。
@@ -64,7 +66,11 @@ pnpm dev:cli
 
 [SQLite 存储](../packages/engine/src/store.ts) 通过 `Store` 接口与任务逻辑隔开。升级使用 `PRAGMA user_version` 和顺序迁移。任务、轮次、执行计划、命令回执和事件在同一事务写入。进入运行状态的事务提交后，才拍快照并创建子进程。重启将未结束和仍在排队的任务标记为被中断，关闭遗留的工具和请求，不重放操作。数据库版本为 5，升级时补齐旧记录的默认字段和起止时间，重建不含附件的检索表。默认只保留最近 10,000 条事件。删除任务会裁掉覆盖该任务的事件前缀，避免留存已删除的对话。启动和 `cleanup` 命令会清理早于保留期的无引用快照，默认 30 天。仍被轮次、撤回备份或待恢复日志使用的快照受保护。删除任务会在同一事务内记录待释放的快照编号和成功回执。项目目录已删除、改名或离线时，启动或下次 `cleanup` 会直接从独立 Git 库清理已释放的快照，无需接回原盘或等满保留期。清理失败时保留编号供重试。
 
-[统一接口](../packages/agents/src/port.ts)只描述能力和事件。[ACP 实现](../packages/agents/src/acp.ts)使用官方 SDK 的 `/unstable` 导出访问 v1 草案，握手明确要求协议 1。对照[初始化](https://agentclientprotocol.com/protocol/v1/initialization)、[额度草案](https://agentclientprotocol.com/rfds/quotas-and-limits)、[会话游标](https://agentclientprotocol.com/rfds/session-cursors)和[插话示例](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/examples/steering.ts)。没有声明支持的扩展不会调用。停止先答复取消并通知转接器，默认等待 1.5 秒，之后按进程组或 Windows 的指定 PID 进程树清理。
+[统一接口](../packages/agents/src/port.ts)只描述能力和事件。[ACP 实现](../packages/agents/src/acp.ts)使用官方 SDK 的 `/unstable` 导出访问 v1 草案，握手明确要求协议 1。对照[初始化](https://agentclientprotocol.com/protocol/v1/initialization)、[额度草案](https://agentclientprotocol.com/rfds/quotas-and-limits)、[会话游标](https://agentclientprotocol.com/rfds/session-cursors)和[插话示例](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/examples/steering.ts)。没有声明支持的扩展不会调用。
+
+握手、创建、加载、恢复和分叉会话的每次请求默认等 90 秒。超时返回 `startup_timeout`，与未安装的 `not_installed` 和异常退出的 `agent_failed` 分开。启动期间可立即停止。登录默认等 10 分钟，超时返回 `timeout`。额度、登录状态和会话选项各等 15 秒，超时后保留未知状态并继续任务。转接器启动配置中的 `requestMs` 可覆盖这些默认时限，发消息本身没有时限。
+
+[标准输入输出](../packages/agents/src/transport.ts)按顺序交付坏行或断开前已收齐的消息。停止时，以收到完整一行的时间为界。先处理界线前的消息，取消未答复的请求，再发出协议取消通知。界线后的内容不会写入对话，仍会接收取消结果。停止和断开后的等待均有上限，默认 1.5 秒。超时后按进程组或 Windows 的指定 PID 进程树清理。
 
 [两份启动配置](../packages/agents/src/config.ts)固定转接器版本并声明 CLI 最低版本。这里只传入 CLI 路径，没有探测本机 CLI 版本或安装真实转接器。接入真实程序时需提供可信的绝对启动路径并另验最低版本。批处理路径和参数拒绝百分号、换行和 NUL，用户消息只通过标准输入传递。支持由代理处理的登录和会话内表单，未开放终端登录和 URL 提问。
 

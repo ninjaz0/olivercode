@@ -13,12 +13,19 @@ export function statusOf(t: Task): { tone: Tone; text: string } {
     case "running":
       return {
         tone: "run",
-        text: t.progress ? text.step(t.progress.current, t.progress.label) : text.doing,
+        text: t.backingUp
+          ? text.backing
+          : t.progress
+            ? text.step(t.progress.current, t.progress.label)
+            : text.doing,
       };
     case "queued":
       return { tone: "idle", text: text.queued };
     case "awaiting_approval":
-      return { tone: "wait", text: t.pending ?? text.approval };
+      return {
+        tone: "wait",
+        text: t.pendingUnclear ? text.unclear[t.pendingUnclear] : (t.pending ?? text.approval),
+      };
     case "awaiting_answer":
       return { tone: "wait", text: t.pending ?? text.answer };
     case "login_required":

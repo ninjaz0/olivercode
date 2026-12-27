@@ -59,7 +59,10 @@ export async function readJson<T>(path: string, schema: z.ZodType<T>, fallback: 
   }
 }
 
-export async function createSettings(dir: string): Promise<Service<typeof SettingsApi>> {
+export async function createSettings(
+  dir: string,
+  apply?: (next: AppSettings) => Promise<void>,
+): Promise<Service<typeof SettingsApi>> {
   const path = join(dir, "settings.json");
   let current = await readJson(path, AppSettings, AppSettings.parse({}));
   let serial = Promise.resolve();
@@ -76,6 +79,7 @@ export async function createSettings(dir: string): Promise<Service<typeof Settin
             throw new ServiceError("invalid_setting");
           const next = AppSettings.parse({ ...current, ...patch });
           await atomic(path, JSON.stringify(next, null, 2));
+          await apply?.(next);
           current = next;
           for (const listener of listeners) listener({ type: "changed", settings: current });
           return current;
@@ -123,54 +127,7 @@ const operations = new Set([
     Object.keys(api.methods).map((method) => `${service}.${method}`),
   ),
 ]);
-const codes = new Set([
-  "operation_failed",
-  "access_denied",
-  "busy",
-  "cancelled",
-  "cleanup_failed",
-  "close_failed",
-  "command_id_reused",
-  "conflict",
-  "duplicate_task",
-  "editor_unavailable",
-  "engine_closed",
-  "engine_unavailable",
-  "file_not_selected",
-  "folder_changed",
-  "folder_not_selected",
-  "invalid_data",
-  "invalid_destination",
-  "invalid_file",
-  "invalid_method",
-  "invalid_project",
-  "invalid_recovery",
-  "invalid_response",
-  "invalid_restore",
-  "invalid_service",
-  "invalid_setting",
-  "invalid_transition",
-  "invalid_zoom",
-  "login_item_failed",
-  "login_item_unavailable",
-  "not_found",
-  "not_implemented",
-  "open_failed",
-  "overlapping_data",
-  "preview_empty",
-  "preview_hidden",
-  "preview_limit",
-  "preview_missing",
-  "project_busy",
-  "recovery_pending",
-  "snapshots_unavailable",
-  "stale_request",
-  "task_busy",
-  "task_not_running",
-  "unknown_option",
-  "unsupported",
-  "untrusted_project",
-]);
+const logCode = /^[a-z_]{1,40}$/;
 // Never accept error text, request payloads or process output. Re-filter on export too.
 export function cleanLog(line: string) {
   const [at, action, ...rest] = line.split(" ");
@@ -187,7 +144,7 @@ export function cleanLog(line: string) {
     action === "ipc_rejected" &&
     rest.length === 2 &&
     operations.has(rest[0] ?? "") &&
-    codes.has(rest[1] ?? "")
+    logCode.test(rest[1] ?? "")
   )
     return line;
   return "";
@@ -210,18 +167,15 @@ export class LocalLog {
     }
     return files.sort();
   }
-  rejected(raw: unknown, code: string) {
+  rejected(raw: unknown, error: unknown) {
+    const code =
+      error instanceof ServiceError && logCode.test(error.code) ? error.code : "operation_failed";
     const call = raw as { service?: unknown; method?: unknown } | null;
     const key =
       typeof call?.service === "string" && typeof call.method === "string"
         ? `${call.service}.${call.method}`
         : "";
-    return this.append(
-      "ipc_rejected " +
-        (operations.has(key) ? key : "unknown.unknown") +
-        " " +
-        (codes.has(code) ? code : "operation_failed"),
-    );
+    return this.append(`ipc_rejected ${operations.has(key) ? key : "unknown.unknown"} ${code}`);
   }
   engineExit(code: number) {
     return this.append(`engine_exit ${code}`);

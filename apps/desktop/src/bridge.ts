@@ -8,6 +8,7 @@ import {
   type Request,
   type Response,
   ServiceError,
+  type SetupAgent,
   type ShellApi,
   ToolsApi,
 } from "@olivercode/contracts";
@@ -20,6 +21,7 @@ import {
   ipcMain,
   shell,
 } from "electron";
+import { authorizeProgram, type TestedCommand } from "./consent.ts";
 import type { Host } from "./host.ts";
 import { home } from "./pages.ts";
 import { fileTarget, inside, localPath, saveName, selectedFolder, webAddress } from "./policy.ts";
@@ -40,7 +42,7 @@ interface Options {
   log: LocalLog;
   settings(): AppSettings;
   quit(): void;
-  quitSheet(shown: boolean): void;
+  quitSheet(shown: boolean, dirty: boolean): void;
   accepting(): boolean;
 }
 
@@ -61,6 +63,8 @@ export function attachBridge(options: Options) {
   const folders = new Set<string>();
   const scratch = new Set<string>();
   const files = new Set<string>();
+  const toolFolders = new Set<string>();
+  const programs = new Set<string>();
   const saves = new Set<string>();
   const ok = { ok: true } as const;
 
@@ -79,9 +83,15 @@ export function attachBridge(options: Options) {
 
   async function grantFile(path: string, picked = false) {
     const chosen = localPath(await realpath(localPath(path, picked)), picked);
-    if (inside(dataDir, chosen) || !(await lstat(chosen)).isFile())
-      throw new ServiceError("invalid_file");
+    if (inside(dataDir, chosen)) throw new ServiceError("invalid_file");
+    const info = await lstat(chosen);
+    if (!picked && info.isDirectory()) {
+      toolFolders.add(await selectedFolder(chosen, dataDir));
+      return chosen;
+    }
+    if (!info.isFile()) throw new ServiceError("invalid_file");
     files.add(chosen);
+    if (picked) programs.add(chosen);
     return chosen;
   }
 
@@ -98,6 +108,7 @@ export function attachBridge(options: Options) {
       if (result.canceled || !result.filePaths[0]) return { path: null };
       const path = await selectedFolder(result.filePaths[0], dataDir, true);
       folders.add(path);
+      toolFolders.add(path);
       return { path };
     },
     async pickFiles({ multiple, imagesOnly }) {
@@ -156,7 +167,7 @@ export function attachBridge(options: Options) {
   };
 
   async function fromPicker(path: string, folder = false) {
-    if (!(files.has(path) || (folder && folders.has(path))) || (await realpath(path)) !== path)
+    if (!(files.has(path) || (folder && toolFolders.has(path))) || (await realpath(path)) !== path)
       throw new ServiceError("file_not_selected");
   }
   async function tools(call: Call) {
@@ -164,7 +175,7 @@ export function attachBridge(options: Options) {
       await fromPicker(ToolsApi.methods.inspect.input.parse(call.input).source, true);
     if (call.method === "save") {
       for (const file of ToolsApi.methods.save.input.parse(call.input).addFiles)
-        await fromPicker(file.source);
+        await fromPicker(file.source, true);
     }
     if (call.method === "export") {
       const { target } = ToolsApi.methods.export.input.parse(call.input);
@@ -223,8 +234,66 @@ export function attachBridge(options: Options) {
     }
   }
 
+  let configuring = false;
+  let tested: TestedCommand | undefined;
+  let navigation = 0;
+  async function setup(call: Call) {
+    const exclusive = ["configure", "install", "test", "addCustom", "removeCustom"].includes(
+      call.method,
+    );
+    if (exclusive && configuring) throw new ServiceError("busy");
+    const page = navigation;
+    const previous = tested;
+    if (exclusive) {
+      configuring = true;
+      tested = undefined;
+    }
+    try {
+      const draft = await authorizeProgram(call, {
+        tested: previous,
+        async status() {
+          const result = (await host.call({ service: "setup", method: "status", input: {} })) as {
+            agents: SetupAgent[];
+          };
+          return result.agents;
+        },
+        async plan(agentId) {
+          return (await host.call({
+            service: "setup",
+            method: "installPlan",
+            input: { agentId },
+          })) as { command: string; source: string };
+        },
+        async picked(path) {
+          return (
+            programs.has(path) && (await realpath(path)) === path && (await lstat(path)).isFile()
+          );
+        },
+        async confirm(message, detail) {
+          const result = await dialog.showMessageBox(win, {
+            type: "warning",
+            message,
+            detail,
+            buttons: [text.cancel, text.allow],
+            defaultId: 0,
+            cancelId: 0,
+            noLink: true,
+          });
+          return result.response === 1;
+        },
+      });
+      if (!options.accepting() || page !== navigation) throw new ServiceError("engine_unavailable");
+      const result = await host.call(call);
+      if (draft && page === navigation && (result as { ok: boolean }).ok) tested = draft;
+      return result;
+    } finally {
+      if (exclusive) configuring = false;
+    }
+  }
+
   async function dispatch(call: Call) {
     if (call.service === "shell") return invoke(handlers, call);
+    if (call.service === "setup") return setup(call);
     if (call.service === "settings" && call.method === "set") {
       const { launchAtLogin } = call.input as { launchAtLogin?: unknown };
       if (typeof launchAtLogin === "boolean" && launchAtLogin !== options.settings().launchAtLogin)
@@ -291,31 +360,41 @@ export function attachBridge(options: Options) {
       return { ok: true, value };
     } catch (error) {
       const code = errorCode(error);
-      void log.rejected({ service: "shell", method: "pathForFile" }, code);
+      void log.rejected({ service: "shell", method: "pathForFile" }, error);
       return { ok: false, code };
     }
   });
   ipcMain.handle(channel.call, async (event, raw: unknown) => {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
     const reply = await respond(raw, dispatch);
-    if (!reply.ok) void log.rejected(raw, reply.code);
+    if (!reply.ok) void log.rejected(raw, new ServiceError(reply.code));
     else {
       const receipt = reply.value as Partial<Extract<Response, { type: "receipt" }>> | null;
       if (receipt?.type === "receipt" && receipt.status === "failed")
-        void log.rejected(raw, receipt.error ?? "operation_failed");
+        void log.rejected(raw, new ServiceError(receipt.error ?? "operation_failed"));
     }
     return reply;
   });
-  ipcMain.on(channel.layer, (event, blocked: unknown, quit: unknown) => {
-    if (!ours(event) || typeof blocked !== "boolean" || typeof quit !== "boolean") return;
+  ipcMain.on(channel.layer, (event, blocked: unknown, quit: unknown, dirty: unknown) => {
+    if (
+      !ours(event) ||
+      typeof blocked !== "boolean" ||
+      typeof quit !== "boolean" ||
+      typeof dirty !== "boolean"
+    )
+      return;
     preview.layer(blocked);
-    options.quitSheet(blocked && quit);
+    options.quitSheet(blocked && quit, dirty);
   });
   win.webContents.on("did-start-navigation", (event) => {
     if (!event.isMainFrame || event.isSameDocument) return;
     folders.clear();
     scratch.clear();
     files.clear();
+    toolFolders.clear();
+    programs.clear();
+    navigation++;
+    tested = undefined;
     saves.clear();
     preview.layer(true);
     preview.close();

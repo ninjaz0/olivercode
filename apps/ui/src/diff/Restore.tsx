@@ -1,8 +1,10 @@
 import type { Project, Receipt, Task } from "@olivercode/contracts";
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../app/client.tsx";
+import { useSettings } from "../app/settings.tsx";
 import { isBusy } from "../app/status.ts";
 import { useApp, useTaskDetail } from "../app/store.ts";
+import { clock } from "../app/time.ts";
 import { Button, Icon, LineCount, Spinner } from "../kit/basic.tsx";
 import { Sheet, useToast } from "../kit/overlay.tsx";
 import { visiblePath } from "./display.ts";
@@ -103,21 +105,26 @@ function useAction(projectDir: string, onDone?: Done) {
 }
 
 function Options({
+  backedUpAt,
   preview,
   selected,
   toggle,
   mixed,
   setMixed,
 }: {
+  backedUpAt?: number;
   preview: Preview;
   selected: Set<string>;
   toggle: (path: string) => void;
   mixed: boolean;
   setMixed: (value: boolean) => void;
 }) {
+  const { settings } = useSettings();
   return (
     <>
-      <p>{text.undoHint}</p>
+      <p>
+        {text.undoHint(backedUpAt === undefined ? undefined : clock(backedUpAt, settings.clock))}
+      </p>
       <div className="oc-options">
         {preview.files.map((file) => {
           const change = preview.changes.get(file.path);
@@ -287,6 +294,7 @@ function RestoreSheet({
           <p>{text.redoHint}</p>
         ) : data ? (
           <Options
+            backedUpAt={turn?.backedUpAt}
             preview={data}
             selected={selected}
             toggle={toggle}

@@ -63,8 +63,7 @@ export function parseResult(call: Call, raw: unknown): unknown {
 }
 
 export function errorCode(error: unknown) {
-  const code =
-    error instanceof ServiceError ? error.code : error instanceof Error ? error.message : "";
+  const code = error instanceof ServiceError ? error.code : "";
   return Code.safeParse(code).data ?? "operation_failed";
 }
 

@@ -23,7 +23,6 @@ export const permissions = {
   all: "全部不问",
 } satisfies Record<PermissionMode, string>;
 export const afters = { result: "停在结果", folder: "打开文件夹", preview: "打开预览" };
-export const agentNames = { codex: "Codex", claude: "Claude Code", anti: "Antigravity" };
 export const t = {
   new: "做一个工具",
   search: "搜索工具",
@@ -118,6 +117,7 @@ export const t = {
   newFolder: "选其他文件夹",
   taskFailed: "任务没能开始，请检查文件夹和 AI 设置后重试。",
   openFailed: "没能打开文件夹，请到任务里查看文件。",
+  chooseAgent: "选一个 AI",
   noAgent: "这个 AI 现在不可用，请在设置里检查安装和登录状态。",
   install: "装上",
   installed: "装上了",

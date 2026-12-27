@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { type Agent, AgentError, type AgentEvent, type AgentFactory } from "@olivercode/agents";
+import { type Agent, AgentError, type AgentFactory, type AgentSink } from "@olivercode/agents";
 import type { Approval, Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
 import { canonical, type Seed, type Snapshots } from "@olivercode/snapshots";
 import { historyPrompt } from "./context.ts";
@@ -28,7 +28,7 @@ interface Connection {
   workDir: string;
   agentId: string;
   sessionId?: string;
-  route: { emit?: (event: AgentEvent) => void };
+  route: { emit?: AgentSink };
   timer?: NodeJS.Timeout;
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
@@ -53,7 +53,8 @@ export class Scheduler {
   private readonly runtime: Runtime;
   private closing = false;
   private inspecting = 0;
-  private readonly waiting: (() => void)[] = [];
+  private readonly waiting = new Set<() => void>();
+  private readonly shutdown = new AbortController();
   private readonly idle = new Map<string, Connection>();
   private readonly disposing = new Set<Promise<void>>();
   discard(taskId: string) {
@@ -72,7 +73,7 @@ export class Scheduler {
       [...this.idle].filter(([, v]) => overlaps(root, v.workDir)).map(([key]) => this.discard(key)),
     );
   }
-  private async connect(job: Job, task: Task, root: string, emit: (event: AgentEvent) => void) {
+  private async connect(job: Job, task: Task, root: string, emit: AgentSink) {
     const saved = this.idle.get(task.taskId);
     const plan = this.ledger.turn(task.taskId, task.turnId).plan;
     if (
@@ -96,7 +97,7 @@ export class Scheduler {
       agentId: task.agentId,
       workDir: root,
       route,
-      agent: factory(root, (e) => route.emit?.(e)),
+      agent: factory(root, (e, buffered) => route.emit?.(e, buffered)),
     };
     return connection;
   }
@@ -149,6 +150,7 @@ export class Scheduler {
     this.db.transaction(() => {
       for (const id of new Set([...previous.keys(), ...agents.keys()])) {
         if (previous.get(id) !== agents.get(id)) this.db.remove("agents", id);
+        if (!agents.has(id)) this.db.publish({ type: "agent_removed", agentId: id });
       }
     });
     this.runtime.agents = agents;
@@ -174,16 +176,37 @@ export class Scheduler {
     this.ledger.folder(root, !valid);
     return valid;
   }
-  async inspect(command: ProjectAction, root?: string) {
+  private async acquireProbe(signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (this.inspecting < this.runtime.probeLimit) {
+      this.inspecting++;
+      return;
+    }
+    await new Promise<void>((resolve, reject) => {
+      const start = () => {
+        signal.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        this.waiting.delete(start);
+        reject(signal.reason);
+      };
+      this.waiting.add(start);
+      signal.addEventListener("abort", cancel, { once: true });
+    });
+  }
+  async inspect(command: ProjectAction, root?: string, loginSignal?: AbortSignal) {
     const factory = this.factory(command.agentId);
-    if (this.inspecting >= this.runtime.probeLimit)
-      await new Promise<void>((resolve) => this.waiting.push(resolve));
-    else this.inspecting++;
+    const signal = loginSignal
+      ? AbortSignal.any([this.shutdown.signal, loginSignal])
+      : this.shutdown.signal;
+    await this.acquireProbe(signal);
     let temp: string | undefined;
     try {
-      if (this.closing) throw new Error("engine_closed");
+      signal.throwIfAborted();
       if (root) await this.trusted(root);
       else temp = await mkdtemp(join(this.runtime.data, "probe-"));
+      signal.throwIfAborted();
       if (command.type === "login" || command.type === "logout")
         await Promise.all(
           [...this.idle]
@@ -193,25 +216,39 @@ export class Scheduler {
       const check = () => {
         if (this.agents.get(command.agentId) !== factory) throw new Error("agent_changed");
       };
+      signal.throwIfAborted();
       check();
       const agent = factory(root ?? requireValue(temp), () => {});
+      let closing: Promise<void> | undefined;
+      const close = () => (closing ??= agent.close());
+      const cancel = () => {
+        void close().catch(() => {});
+      };
+      signal.addEventListener("abort", cancel, { once: true });
       try {
         await agent.status();
+        signal.throwIfAborted();
         check();
         if (command.type === "login") await agent.login(command.methodId);
         if (command.type === "logout") await agent.logout();
+        // After authentication succeeds, cancelling an optional status or
+        // quota read must not turn that success into a cancelled sign-in.
         const status = await agent.status();
         const quota = await agent.quota();
+        if (command.type !== "login") signal.throwIfAborted();
         check();
         this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
         return { status, quota };
       } finally {
-        await agent.close();
+        signal.removeEventListener("abort", cancel);
+        await close();
       }
     } finally {
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.inspecting--;
+      const next = this.waiting.values().next().value;
+      if (next) {
+        this.waiting.delete(next);
+        next();
+      } else this.inspecting--;
       if (temp) await rm(temp, { force: true, recursive: true, maxRetries: 5 });
     }
   }
@@ -345,6 +382,7 @@ export class Scheduler {
   }
   async close() {
     this.closing = true;
+    this.shutdown.abort(new AgentError("cancelled"));
     const jobs = [...this.jobs.values()];
     for (const key of this.idle.keys()) this.discard(key);
     await Promise.allSettled([
@@ -379,6 +417,13 @@ export class Scheduler {
     store: Snapshots,
     side: "before" | "after" | "recovery",
   ) {
+    if (side === "before") {
+      this.db.transaction(() => {
+        const task = this.ledger.task(job.taskId);
+        task.backingUp = true;
+        this.ledger.saveTask(task);
+      });
+    }
     const snapshot = await store.take({
       phase: side,
       onProgress: this.ledger.progress(job.taskId, job.turnId),
@@ -396,6 +441,11 @@ export class Scheduler {
           deletions,
         }));
         row.summary = summarize(row);
+      }
+      if (side === "before") {
+        row.turn.backedUpAt = Date.now();
+        task.backingUp = undefined;
+        this.ledger.saveTask(task);
       }
       if (delta && task.turnId === job.turnId) {
         task.summary = row.summary;
@@ -455,10 +505,12 @@ export class Scheduler {
       }
       const completed = new Set<string>();
       let planDone = 0;
-      const emit = (event: AgentEvent) => {
-        if (job.abort || job.settling || this.jobs.get(job.taskId) !== job) return;
+      const emit: AgentSink = (event, receivedBeforeStop) => {
+        if ((job.abort && !receivedBeforeStop) || job.settling || this.jobs.get(job.taskId) !== job)
+          return;
         const registered = connection?.factory === this.agents.get(task.agentId);
         this.ledger.agentEvent(job.taskId, job.turnId, event, registered);
+        if (job.abort) return;
         if (event.type === "approval") this.review(job, event.approval);
         if (registered && event.type === "quota") this.runtime.quota(task.agentId, event.quota);
         if (
@@ -478,6 +530,7 @@ export class Scheduler {
       if (!connection) return;
       const { agent } = connection;
       job.agent = agent;
+      if (job.abort) return;
       const initial = await agent.status();
       if (job.abort) return;
       if (connection.factory === this.agents.get(task.agentId))

@@ -67,7 +67,7 @@ export const text = {
   },
   undoTitle: "撤回这一轮的改动？",
   undoOneTitle: "撤回这个文件的改动？",
-  undoHint: "选中的文件会回到这一轮开始前的样子。",
+  undoHint: (time?: string) => `选中的文件会回到${time ? ` ${time} ` : "这一轮开始前"}的样子。`,
   undoCount: (n: number) => `撤回 ${n} 个文件`,
   noUndo: "没有能撤回的文件",
   preview: "正在检查文件…",

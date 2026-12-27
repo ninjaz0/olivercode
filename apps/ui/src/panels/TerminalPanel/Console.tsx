@@ -112,6 +112,9 @@ export function Console({
       (data, reset) => {
         if (reset) {
           term.reset();
+          // Select the normal screen so xterm initializes the cursor without stealing focus.
+          // Replay comes next and can still hide it or enter the alternate screen.
+          if (running) term.write("\x1b[?47l");
           setLoaded(true);
         }
         term.write(data);

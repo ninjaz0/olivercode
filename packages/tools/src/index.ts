@@ -35,6 +35,7 @@ import {
   initialize,
   install,
   internal,
+  listSeeds,
   releaseSeed,
   removeFolder,
   resolveSeed,
@@ -48,6 +49,7 @@ export type ToolsOptions = {
 export interface ToolsService extends Service<typeof ToolsApi> {
   resolveSeed(seedId: string, signal?: AbortSignal): ReturnType<typeof resolveSeed>;
   releaseSeed(seedId: string): Promise<void>;
+  listSeeds(): Promise<string[]>;
 }
 type Event = { type: "tool"; tool: Tool } | { type: "removed"; toolId: string };
 type Entry = { dir: string; tool: Tool };
@@ -351,6 +353,7 @@ export function createTools(options: ToolsOptions): ToolsService {
         listeners.delete(listener);
       };
     },
+    listSeeds: () => run(() => listSeeds(user)),
     resolveSeed: (id, signal) => run(() => resolveSeed(user, id, signal)),
     releaseSeed: (id) => run(() => releaseSeed(user, id)),
     async close() {

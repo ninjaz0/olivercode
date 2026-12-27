@@ -32,6 +32,8 @@ export const text = {
   logs: "OliverCode 日志.txt",
   recovered: "任务引擎已重新启动",
   recoveryNote: "已从本机恢复进度。没做完的任务已停下，点「继续」后再做。",
+  rendererLimit: "窗口在一分钟内多次停止，已暂停自动重开",
+  rendererFailed: "窗口没能重新打开",
   crashLimit: "任务引擎在一分钟内多次停止，已暂停自动重启",
   startup: "无法启动任务引擎",
   startupNote: "请检查 Git 和临时目录是否可用，再重新打开 OliverCode。",

@@ -7,14 +7,14 @@ import type {
   ToolDetails,
 } from "@olivercode/contracts";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
 import { useAction } from "../../composer/actions.ts";
 import { type Action, isComposing, issue, once } from "../../composer/model.ts";
-import { agentName } from "../../composer/text.ts";
 import { Button, Icon, Key, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { type Field, fields, initialValues, primaryOption, validate, visible } from "./schema.ts";
-import { operationNames, t } from "./text.ts";
+import { t } from "./text.ts";
 
 function useRespond(taskId: string, requestId: string) {
   const { engine } = useClient();
@@ -39,7 +39,7 @@ function withKeys(diffs: ToolDetails["diffs"]) {
     return { diff, key: JSON.stringify([diff.path, n]) };
   });
 }
-export function Details({ info }: { info: ToolDetails }) {
+export function Details({ info, compact = false }: { info: ToolDetails; compact?: boolean }) {
   return (
     <div className="oc-details">
       {info.command !== undefined && (
@@ -76,8 +76,13 @@ export function Details({ info }: { info: ToolDetails }) {
       ))}
       {info.rawInput !== undefined && (
         <>
-          <div className="oc-label k2">{t.raw}</div>
-          <pre className="m">{visible(info.rawInput)}</pre>
+          {(!compact ||
+            info.command !== undefined ||
+            info.paths.length > 0 ||
+            info.diffs.length > 0) && <div className="oc-label k2">{t.raw}</div>}
+          <pre className="m" title={t.raw}>
+            {visible(info.rawInput)}
+          </pre>
         </>
       )}
       {info.rawInputTruncated && <div className="oc-label am">{t.truncated}</div>}
@@ -88,7 +93,6 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
   const { submit, pending } = useRespond(task.taskId, approval.requestId);
   const best = primaryOption(approval);
   const kind = approval.toolKind;
-  const name = kind && (Object.hasOwn(operationNames, kind) ? operationNames[kind] : visible(kind));
   const label =
     approval.detailsMissing && kind === "execute"
       ? t.unclearCommand
@@ -134,19 +138,17 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
         <b>
           {agentName(task.agentId)} {label}
         </b>
-        {name && (
-          <span className="tag X" title={t.kind}>
-            {name}
-          </span>
-        )}
         <span className="sp" />
         <bdi className="k3 m t12 oc-path">{visible(task.workDir)}</bdi>
       </div>
       <div className="oc-request-body">
-        {approval.detailsMissing && kind === "execute" && approval.title && (
-          <div className="oc-label">{visible(approval.title)}</div>
-        )}
-        <Details info={approval} />
+        {approval.detailsMissing &&
+          kind === "execute" &&
+          approval.title &&
+          approval.title !== t.runCommand && (
+            <div className="oc-label">{visible(approval.title)}</div>
+          )}
+        <Details info={approval} compact={approval.detailsMissing} />
       </div>
       <div className="bs">
         {pending && <Spinner />}
@@ -360,7 +362,7 @@ export function QuestionCard({ task, question: q }: { task: Task; question: Ques
           {t.refuse}
         </Button>
       </div>
-      <fieldset className="oc-request-body oc-options" disabled={pending}>
+      <fieldset className="oc-request-body oc-question-options" disabled={pending}>
         {typeof q.schema.description === "string" && (
           <div className="k2">{q.schema.description}</div>
         )}

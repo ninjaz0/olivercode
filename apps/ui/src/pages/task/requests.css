@@ -43,7 +43,6 @@
 .oc-details pre {
   white-space: pre-wrap;
   word-break: break-word;
-  font: inherit;
   margin: 0;
   unicode-bidi: plaintext;
 }
@@ -66,10 +65,10 @@
   padding: 3px 14px;
   font-size: 12px;
 }
-.oc-request .oc-label {
+.oc-request .oc-label:not(.am) {
   color: var(--ink2);
 }
-.oc-options {
+.oc-question-options {
   border: 0;
   margin: 0;
   padding: 0 12px 12px;
@@ -102,8 +101,20 @@
   flex-wrap: wrap;
 }
 .oc-banner .sp {
-  min-width: min(100%, 144px);
+  flex: 1 1 144px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   user-select: text;
+}
+.oc-banner-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-left: auto;
+  max-width: 100%;
 }
 .oc-banner .btn[aria-pressed="true"] {
   background: var(--bluebg);
@@ -115,7 +126,7 @@
 .oc-banner.w .sp {
   color: var(--amberink);
 }
-.oc-options .opt {
+.oc-question-options .opt {
   overflow-wrap: anywhere;
   user-select: text;
 }

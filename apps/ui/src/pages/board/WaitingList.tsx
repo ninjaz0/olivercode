@@ -1,19 +1,24 @@
 import type { Task } from "@olivercode/contracts";
-import { memo, useRef, useState } from "react";
+import { memo, useRef } from "react";
 import { go } from "../../app/route.ts";
 import { TaskTime } from "../../app/shared.tsx";
+import { isWaiting } from "../../app/status.ts";
 import { Button, Empty, IconButton, LineCount } from "../../kit/basic.tsx";
-import { type Anchor, anchorOf, Popover } from "../../kit/overlay.tsx";
 import { RecoveryBanner, useRestoreStatus } from "../../panels/ChangesPanel.tsx";
 import { shared } from "../settings/text.ts";
-import { ApprovalActions, ApprovalDetails } from "./Approval.tsx";
+import { ApprovalActions, ApprovalSummary } from "./Approval.tsx";
 import { type boardGroups, pendingEntry } from "./model.ts";
 import { QuestionActions } from "./Question.tsx";
 import { Badge, Reading } from "./TaskCell.tsx";
 import { t } from "./text.ts";
 import { useConversation } from "./useRequest.ts";
 
-const Todo = memo(function Todo({ task }: { task: Task }) {
+interface TodoProps {
+  task: Task;
+  restore?: (id: string) => void;
+  saving: boolean;
+}
+const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
   const { detail, failed, retry } = useConversation(task.taskId);
   const { blocked } = useRestoreStatus(task.projectDir);
   const entry = detail && pendingEntry(task, detail.entries);
@@ -21,16 +26,26 @@ const Todo = memo(function Todo({ task }: { task: Task }) {
   const open = () => go({ page: "task", taskId: task.taskId });
   return (
     <div className="todo">
-      <button type="button" className="k2 t12 el" title={task.title} onClick={open}>
+      <button type="button" className="k3 t12 el" title={task.title} onClick={open}>
         {task.title || shared.untitled}
       </button>
+      {restore && (
+        <IconButton
+          className="board-return"
+          label={t.restore}
+          size="sm"
+          icon="plus"
+          disabled={saving}
+          onClick={() => restore(task.taskId)}
+        />
+      )}
       {blocked ? (
         <RecoveryBanner projectDir={task.projectDir} />
       ) : !detail ? (
         <Reading failed={failed} retry={retry} />
       ) : entry?.kind === "approval" ? (
         <>
-          <ApprovalDetails approval={entry.approval} cwd={task.workDir} box={box} />
+          <ApprovalSummary approval={entry.approval} cwd={task.workDir} box={box} />
           <div className="f board-approval-buttons">
             <ApprovalActions key={entry.entryId} task={task} entry={entry} box={box} />
           </div>
@@ -59,7 +74,9 @@ export function WaitingList({
   saving: boolean;
 }) {
   const { waiting, hidden, next, done, selected } = groups;
-  const [anchor, setAnchor] = useState<Anchor>();
+  const others = hidden.filter(
+    (task) => !isWaiting(task) && task.state !== "queued" && task.state !== "completed",
+  );
   function mini(task: Task) {
     return (
       <div key={task.taskId} className="fr">
@@ -93,49 +110,25 @@ export function WaitingList({
       <div className="ph">
         <b>{t.waiting}</b>
         {waiting.length > 0 && <span className="num n">{waiting.length}</span>}
-        <span className="sp" />
-        {hidden.length > 0 && (
-          <IconButton
-            icon="plus"
-            label={t.restore}
-            disabled={saving}
-            aria-expanded={!!anchor}
-            onClick={(e) => setAnchor(anchorOf(e.currentTarget))}
-          />
-        )}
-        {anchor && (
-          <Popover
-            anchor={anchor}
-            width={300}
-            label={t.restore}
-            align="end"
-            onClose={() => setAnchor(undefined)}
-          >
-            <div className="lab">{t.hiddenList}</div>
-            {hidden.map((task) => (
-              <button
-                type="button"
-                className="mi"
-                key={task.taskId}
-                onClick={() => {
-                  setAnchor(undefined);
-                  add(task.taskId);
-                }}
-              >
-                <Badge task={task} />
-                <span className="el">{task.title || shared.untitled}</span>
-              </button>
-            ))}
-          </Popover>
-        )}
       </div>
       <div className="pb">
         {waiting.map((task) => (
-          <Todo key={task.taskId} task={task} />
+          <Todo
+            key={task.taskId}
+            task={task}
+            restore={selected.has(task.taskId) ? undefined : add}
+            saving={saving}
+          />
         ))}
         {!waiting.length && <Empty>{t.nothing}</Empty>}
       </div>
       <div className="board-lists">
+        {others.length > 0 && (
+          <>
+            <div className="gh">{t.hiddenList}</div>
+            {others.map(mini)}
+          </>
+        )}
         {next.length > 0 && (
           <>
             <div className="gh">{t.next}</div>

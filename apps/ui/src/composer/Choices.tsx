@@ -7,11 +7,12 @@ import type {
   Settings,
 } from "@olivercode/contracts";
 import { Fragment } from "react";
+import { agentName } from "../app/agents.ts";
 import { go } from "../app/route.ts";
 import { useApp } from "../app/store.ts";
 import { Icon, Meter, Segmented, Toggle } from "../kit/basic.tsx";
 import { agentIcon, choices, percent, selected } from "./model.ts";
-import { agentName, permissions, words } from "./text.ts";
+import { permissions, words } from "./text.ts";
 
 export function quotaLabel(quota: Quota, mode: AppSettings["quotaDisplay"]) {
   const used = percent(quota);

@@ -24,15 +24,7 @@ export const shared = {
   untitled: "未命名任务",
   permissions: "权限",
   folder: "文件夹",
-  agentNames: new Map([
-    ["codex", "Codex"],
-    ["claude", "Claude Code"],
-    ["claude-code", "Claude Code"],
-    ["anti", "Antigravity"],
-    ["antigravity", "Antigravity"],
-  ]),
 };
-export const agentName = (id: string) => shared.agentNames.get(id) ?? id;
 
 export const sections = {
   general: "通用",

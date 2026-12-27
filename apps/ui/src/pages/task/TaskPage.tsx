@@ -7,8 +7,10 @@ import { useApp, useStore } from "../../app/store.ts";
 import { useAction } from "../../composer/actions.ts";
 import { Composer } from "../../composer/Composer.tsx";
 import { baseName, isComposing, issue, mockScene } from "../../composer/model.ts";
-import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
+import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
+import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
+import { webAddress } from "../../panels/WebPanel.tsx";
 import { Conversation } from "./Conversation.tsx";
 import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
 import { Needs } from "./Needs.tsx";
@@ -89,11 +91,13 @@ function Workspace({ task }: { task: Task }) {
   );
   const summary = useChanges(task, turn);
   const count = task.summary?.files ?? summary.changes.length;
-  const hasPreview = useApp((s) =>
-    s.projects.get(task.projectDir)?.actions.some((a) => a.openPreview),
-  );
-  const web = summary.changes.some((c) => /\.html?$/i.test(c.path)) || !!hasPreview;
-  const [requested, find] = useState(0);
+  const terminals = useTerminals(task);
+  const url = terminals.sessions
+    ?.filter((s) => s.running)
+    .flatMap((s) => s.urls)
+    .map((address) => webAddress(address, true))
+    .find(Boolean);
+  const web = !!url;
   const [inline, setInline] = useState<{ panel: Panel; path: string }>();
   const [rewind, setRewind] = useState<Message | undefined>(() =>
     scene === "rewind"
@@ -153,7 +157,7 @@ function Workspace({ task }: { task: Task }) {
     },
   };
   return (
-    <>
+    <TerminalSessions value={terminals}>
       <main className="mid pn oc-task">
         <div className="ph oc-task-head">
           <span className="k3" title={visible(task.workDir)}>
@@ -168,11 +172,10 @@ function Workspace({ task }: { task: Task }) {
           </b>
           <More task={task} save={actions.save} />
           <span className="sp" />
-          <IconButton icon="search" size="sm" label={t.search} onClick={() => find((n) => n + 1)} />
           {!panel && (
             <>
               {web && (
-                <Button size="sm" kind="outline" onClick={() => openPanel(taskId, "web")}>
+                <Button size="sm" kind="outline" onClick={() => openPanel(taskId, "web", url)}>
                   <Icon name="web" size="s" />
                   {t.preview}
                 </Button>
@@ -205,7 +208,7 @@ function Workspace({ task }: { task: Task }) {
             )
           )}
         </div>
-        <Conversation {...{ task, turn, panel, count, web, actions, requested }} />
+        <Conversation {...{ task, turn, panel, count, web, actions }} />
         <div className="dock oc-dock">
           <Needs task={task} />
           <Composer taskId={taskId} projectDir={task.projectDir} />
@@ -215,6 +218,6 @@ function Workspace({ task }: { task: Task }) {
       {inline && <InlinePanel {...inline} task={task} close={() => setInline(undefined)} />}
       {rewind && <Rewind task={task} entry={rewind} close={() => setRewind(undefined)} />}
       {redo !== undefined && <Restore task={task} redo={redo} close={() => setRedo(undefined)} />}
-    </>
+    </TerminalSessions>
   );
 }

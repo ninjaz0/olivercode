@@ -58,7 +58,6 @@ type Props = {
   count: number;
   web: boolean;
   actions: EntryActions & FinishActions;
-  requested: number;
 };
 const noEntries: Entry[] = [];
 const noTurns: Turn[] = [];
@@ -75,7 +74,7 @@ function useRows(taskId: string) {
   );
   return { rows, entries, progress: detail?.progress };
 }
-export function Conversation({ task, turn, panel, web, count, actions, requested }: Props) {
+export function Conversation({ task, turn, panel, web, count, actions }: Props) {
   const { taskId } = task;
   const { settings } = useSettings();
   const { rows, entries, progress } = useRows(taskId);
@@ -185,9 +184,6 @@ export function Conversation({ task, turn, panel, web, count, actions, requested
     if (previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
     else scroller.current?.focus({ preventScroll: true });
   }
-  useEffect(() => {
-    if (requested) showFind();
-  }, [requested]);
   const jumpToEntry = useEffectEvent((entryId: string) =>
     jump(locate(rows, entries, entryId), "center"),
   );

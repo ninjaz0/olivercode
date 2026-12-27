@@ -1,5 +1,6 @@
 import { Blank, type BlankType, type ToolManifest } from "@olivercode/contracts";
 import { useLayoutEffect, useRef, useState } from "react";
+import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
 import { useApp } from "../../app/store.ts";
 import { Button, Icon, IconButton, Segmented, Spinner, Toggle } from "../../kit/basic.tsx";
@@ -7,7 +8,7 @@ import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx"
 import { pickers } from "./actions.ts";
 import { Badge, options, sizeLabel, symbols, useOperation } from "./common.tsx";
 import { basename, changePrompts, type Draft, draftError, setType } from "./model.ts";
-import { afters, agentNames, categories, errorText, fields, permissions, t } from "./text.ts";
+import { afters, categories, errorText, fields, permissions, t } from "./text.ts";
 
 // Splitting text into spans changes glyph positions at wrap boundaries. Paint ranges
 // on one text node so Chromium shapes the same full lines as the native textarea.
@@ -280,10 +281,9 @@ export function ToolEditor({
 }: Editing & { back: () => void; save: () => void; busy: boolean }) {
   const { manifest: m } = draft;
   const agents = useApp((s) => s.agents);
-  const labels: Record<string, string> = { ...agentNames };
-  for (const id of agents.keys())
-    if (!Object.hasOwn(labels, id))
-      Object.defineProperty(labels, id, { value: id, enumerable: true });
+  const choices = new Set(["codex", "claude", "anti", ...agents.keys()]);
+  if (m.defaults.agentId) choices.add(m.defaults.agentId);
+  const labels = Object.fromEntries([...choices].map((id) => [id, agentName(id)]));
   const [keys, setKeys] = useState(() => m.prompts.map(() => crypto.randomUUID()));
   const steps = useRef<HTMLDivElement>(null);
   function patch(changes: Partial<ToolManifest>) {

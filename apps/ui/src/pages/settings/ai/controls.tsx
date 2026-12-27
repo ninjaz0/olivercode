@@ -4,6 +4,7 @@ import { useClient } from "../../../app/client.tsx";
 import { Button, Done, Icon, Meter, Spinner } from "../../../kit/basic.tsx";
 import type { IconName } from "../../../kit/icons.ts";
 import { Sheet } from "../../../kit/overlay.tsx";
+import { openAgent } from "./login.ts";
 import { copy } from "./text.ts";
 import type { View } from "./useSetup.ts";
 import "./setup.css";
@@ -215,23 +216,32 @@ export function Progress({ view, id }: { view: View; id: string }) {
 export function AccountButtons({
   view,
   agent,
-  detail = false,
+  chooseProgram,
 }: {
   view: View;
   agent: SetupAgent;
-  detail?: boolean;
+  chooseProgram?: () => void;
 }) {
   const { agentId: id } = agent;
   const status = view.engineAgents.get(id)?.status;
   const [chooser, setChooser] = useState(false);
   const busy = view.busy.get(id);
+  const attempt = view.states.get(id);
+  const recovery = view.recovery.get(id);
   const login = (methodId: string) => {
     setChooser(false);
-    void view.act(id, copy.loggingIn, copy.failedLogin, () =>
-      view.request(id, { type: "login", methodId }),
-    );
+    view.startLogin(id, methodId);
   };
   if (view.installs.has(id)) return <Progress view={view} id={id} />;
+  if (attempt?.state === "pending")
+    return (
+      <span className="f ai-gap">
+        <Loading>{copy.loggingIn}</Loading>
+        <Button size="sm" disabled={attempt.cancelling} onClick={() => void view.logins.cancel(id)}>
+          {copy.cancel}
+        </Button>
+      </span>
+    );
   if (busy) return <Loading>{busy}</Loading>;
   if (!agent.enabled)
     return (
@@ -255,24 +265,27 @@ export function AccountButtons({
       </Button>
     );
   }
+  if (recovery || status?.installed === false) {
+    const missing = !recovery || recovery.next === "settings";
+    return (
+      <Button
+        size="sm"
+        onClick={missing ? (chooseProgram ?? (() => openAgent(id))) : recovery.retry}
+      >
+        {missing ? (chooseProgram ? copy.chooseLocation : copy.openSettings) : recovery.label}
+      </Button>
+    );
+  }
   const recheck = (
     <Button size="sm" onClick={() => void view.inspect(agent)}>
       {copy.check}
     </Button>
   );
-  if (!status || status.installed === false || view.errors.get(id) === copy.failedInspect)
-    return recheck;
+  if (!status || view.errors.get(id) === copy.failedInspect) return recheck;
   if (status.login === "authenticated" || status.login === "not_required") {
-    if (detail)
+    if (chooseProgram)
       return status.login === "authenticated" && status.capabilities.logout ? (
-        <Button
-          size="sm"
-          onClick={() =>
-            void view.act(id, copy.loggingOut, copy.failedLogout, () =>
-              view.request(id, { type: "logout" }),
-            )
-          }
-        >
+        <Button size="sm" onClick={() => void view.perform(id, "logout")}>
           {copy.logout}
         </Button>
       ) : null;
@@ -285,6 +298,7 @@ export function AccountButtons({
   }
   const methods = status.loginMethods;
   const first = methods[0];
+  if (!first && chooseProgram && status.login === "unknown") return recheck;
   if (!first)
     return (
       <>

@@ -1,5 +1,6 @@
 import type { AppClient, Command, PermissionMode } from "@olivercode/contracts";
 import { useLayoutEffect, useRef, useState } from "react";
+import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
@@ -8,7 +9,7 @@ import { Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
 import { Confirm } from "../settings/Confirm.tsx";
 import { baseName, issue } from "../settings/operations.ts";
-import { agentName, permissionLabels, shared } from "../settings/text.ts";
+import { permissionLabels, shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
 import { AgentIcon } from "./TaskCell.tsx";
 import { t } from "./text.ts";

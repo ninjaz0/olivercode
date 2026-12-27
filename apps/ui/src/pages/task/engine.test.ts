@@ -2,8 +2,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { EngineEvent, Response } from "@olivercode/contracts";
+import { statusOf } from "../../app/status.ts";
+import { clock } from "../../app/time.ts";
 import { issue } from "../../composer/model.ts";
+import { text as diff } from "../../diff/text.ts";
 import { MockEngine } from "../../mock/engine.ts";
+import { elapsedClock, stepDuration } from "./text.ts";
+import { timeline } from "./timeline.ts";
 
 function model(scene: string) {
   const engine = new MockEngine(scene, false, true);
@@ -115,6 +120,79 @@ test("混入用户改动要再次确认，进行中不能重来，换 AI 清除�
   const c = await read("form");
   assert.equal(c.task.permission, "ask");
   assert.equal(c.task.sessionId, undefined);
-  assert.equal(c.entries.at(-1)?.kind, "divider");
+  const divider = c.entries.at(-1);
+  assert.ok(divider?.kind === "divider" && divider.permissionReset);
+  assert.match(timeline([divider], [], "all")[0]?.text ?? "", /换成 Claude Code.*权限回到每次都问/);
+  assert.doesNotMatch(
+    timeline([{ ...divider, permissionReset: false }], [], "all")[0]?.text ?? "",
+    /权限回到/,
+  );
   assert.deepEqual(kinds().slice(-3), ["entry", "task", "done"]);
+});
+
+test("侧栏按请求是否明确给提示，保留原标题，答复后清除提示", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["setTimeout"] });
+  const { engine, read } = model("vague");
+  const { task } = await read("inv");
+  assert.equal(task.pending, "要运行命令");
+  assert.equal(task.pendingUnclear, "command");
+  assert.equal(statusOf(task).text, "没说清要运行什么");
+  assert.equal(statusOf({ ...task, pendingUnclear: "action" }).text, "没说清要做什么");
+  assert.equal(statusOf({ ...task, pendingUnclear: undefined }).text, task.pending);
+  await issue(engine, { type: "approve", taskId: "inv", requestId: "inv-q", optionId: "no" });
+  const result = (await read("inv")).task;
+  assert.equal(result.pendingUnclear, undefined);
+  assert.equal(result.pending, undefined);
+  assert.ok(!result.backingUp);
+});
+test("从轮前备份到步骤进行中，列表和对话的时间保持一致", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const { engine, read } = model("done");
+  const taskId = "step-clock",
+    projectDir = "D:\\记录";
+  await issue(engine, { type: "trust", projectDir });
+  await issue(engine, { type: "create", taskId, projectDir, agentId: "codex", text: "整理" });
+  ctx.mock.timers.tick(20);
+  const started = await read(taskId);
+  assert.equal(started.task.backingUp, true);
+  assert.equal(started.turns[0]?.backedUpAt, undefined);
+  assert.equal(
+    statusOf({ ...started.task, progress: { current: 2, total: 4, label: "检查" } }).text,
+    "先备份一遍",
+  );
+  ctx.mock.timers.tick(800);
+  const running = await read(taskId);
+  assert.ok(!running.task.backingUp);
+  const before = running.turns[0];
+  assert.ok(before?.backedUpAt && before.before);
+  assert.ok(before.steps?.[0]?.startedAt);
+  assert.equal(before.steps[0].endedAt, undefined);
+  assert.equal(before.steps[1]?.startedAt, undefined);
+  ctx.mock.timers.tick(700);
+  const updated = await read(taskId);
+  const turn = updated.turns[0];
+  assert.ok(turn?.steps?.[0]?.endedAt);
+  assert.equal(turn.steps[0].startedAt, before.steps[0].startedAt);
+  assert.equal(turn.steps[1]?.startedAt, turn.steps[0].endedAt);
+  assert.equal(turn.backedUpAt, before.backedUpAt);
+  assert.equal(turn.steps[0].endedAt - before.steps[0].startedAt, 700);
+  assert.deepEqual(updated.entries.find((e) => e.kind === "plan")?.steps, turn.steps);
+  for (let i = 0; i < 5; i++) ctx.mock.timers.tick(300);
+  assert.deepEqual((await read(taskId)).turns[0]?.steps?.[0], turn.steps[0]);
+});
+test("整轮和每步计时各用对应格式，旧记录没时间不猜测", async () => {
+  const { turns } = await model("done").read("done");
+  const turn = turns[0];
+  assert.ok(turn?.backedUpAt && turn.steps?.[0]);
+  assert.equal(elapsedClock(4000), "0:04");
+  assert.equal(elapsedClock(135999), "2:15");
+  assert.equal(elapsedClock(-100), "0:00");
+  assert.deepEqual(turn.steps.map(stepDuration), ["24 秒", "1 分 50 秒", "2 分 06 秒", "52 秒"]);
+  const step = turn.steps[0];
+  assert.equal(stepDuration({ ...step, startedAt: undefined }), undefined);
+  assert.equal(stepDuration({ ...step, endedAt: undefined }), undefined);
+  assert.equal(stepDuration({ ...step, endedAt: 0 }), undefined);
+  assert.equal(stepDuration({ ...step, status: "in_progress" }), undefined);
+  assert.equal(diff.undoHint(clock(turn.backedUpAt, "24")), "选中的文件会回到 10:19 的样子。");
+  assert.equal(diff.undoHint(), "选中的文件会回到这一轮开始前的样子。");
 });

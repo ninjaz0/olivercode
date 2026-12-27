@@ -29,7 +29,15 @@ import { cx } from "../../kit/cx.ts";
 import { useToast } from "../../kit/overlay.tsx";
 import { MiniTerminal, openPanel, PanelBody } from "./integrations.tsx";
 import { visible } from "./schema.ts";
-import { changeNames, duration, skipNames, stepNames, t } from "./text.ts";
+import {
+  changeNames,
+  duration,
+  elapsedClock,
+  skipNames,
+  stepDuration,
+  stepNames,
+  t,
+} from "./text.ts";
 import { liveChanges } from "./timeline.ts";
 import "./overview.css";
 
@@ -42,17 +50,15 @@ function Time({ turn }: { turn: Turn }) {
   }, [turn.endedAt]);
   if (turn.state === "queued") return null;
   const elapsed = (turn.endedAt ?? now) - turn.startedAt;
-  const clock = [Math.floor(elapsed / 60000), Math.floor(elapsed / 1000) % 60]
-    .map((n) => String(Math.max(n, 0)).padStart(2, "0"))
-    .join(":");
   return (
     <span className="n k3 oc-duration" title={t.elapsed}>
-      {turn.endedAt ? duration(elapsed) : clock}
+      {turn.endedAt != null ? duration(elapsed) : elapsedClock(elapsed)}
     </span>
   );
 }
 function StepRow({ step, task }: { step: Step; task: Task }) {
   const active = step.status === "in_progress";
+  const time = stepDuration(step);
   const running = task.state === "running";
   const waiting = isWaiting(task);
   return (
@@ -75,8 +81,14 @@ function StepRow({ step, task }: { step: Step; task: Task }) {
         {step.content}
       </span>
       <span className="sp" />
-      <span className={cx("k3 n t12", !active && "oc-sr")}>
-        {active ? (running ? t.running : waiting ? t.waiting : t.idle) : stepNames[step.status]}
+      <span className={cx("k3 n t12", !active && !time && "oc-sr")}>
+        {active
+          ? running
+            ? t.running
+            : waiting
+              ? t.waiting
+              : t.idle
+          : (time ?? stepNames[step.status])}
       </span>
     </div>
   );

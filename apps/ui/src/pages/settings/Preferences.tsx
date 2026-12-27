@@ -1,11 +1,12 @@
 import type { AgentStatus, AppSettings, PermissionMode } from "@olivercode/contracts";
+import { agentName } from "../../app/agents.ts";
 import { shortcutKeys, shortcuts } from "../../app/shortcuts.ts";
 import { Icon, Key } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import type { Confirmation } from "./Confirm.tsx";
 import { choice, group, item, row, Select, toggle } from "./Controls.tsx";
 import { type Catalog, type Group, type SettingRow, shorter } from "./catalog.ts";
-import { agentName, permissionLabels, shared, words as w } from "./text.ts";
+import { permissionLabels, shared, words as w } from "./text.ts";
 import type { usePreferences } from "./useAction.ts";
 
 export type Ask = (info: Confirmation, apply: () => Promise<boolean>) => void;

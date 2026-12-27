@@ -124,12 +124,14 @@ export function Popover({
 }
 export function Sheet({
   label,
+  quit,
   width,
   onClose,
   children,
   className,
 }: {
   label: string;
+  quit?: boolean;
   width?: number;
   onClose: () => void;
   children: ReactNode;
@@ -144,6 +146,7 @@ export function Sheet({
         ref={box}
         className={cx("sheet", className)}
         role="dialog"
+        data-oc-quit={quit ? "" : undefined}
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
@@ -175,7 +178,7 @@ export function ToastHost({ children }: { children: ReactNode }) {
       now && (
         <div className="ly">
           <div className={cx("toast", !now.action && "x")} role="status" key={now.key}>
-            {now.text}
+            <span className="el">{now.text}</span>
             {now.action && (
               <button
                 type="button"
@@ -194,6 +197,13 @@ export function ToastHost({ children }: { children: ReactNode }) {
   );
   return (
     <Toasts.Provider value={show}>
+      {/* A native preview always paints above DOM content. Keep both kinds
+          of toast in the remaining space, including after panel resizes. */}
+      <style>{`
+        .win:has(.web-panel) > .ly:has(> .toast) { right: var(--rw); }
+        .win:has(.web-panel) .toast { max-width: calc(100% - 24px); }
+        .win:has(.web-panel) .toast button { flex-shrink: 0; }
+      `}</style>
       {children}
       {body}
     </Toasts.Provider>

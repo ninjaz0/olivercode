@@ -12,7 +12,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { AgentFactory } from "@olivercode/agents";
 import type { Command, EngineEvent } from "@olivercode/contracts";
@@ -163,6 +164,7 @@ for (const op of ["bad", "crash"] as const)
     await trust();
     await create();
     const result = await wait("failed");
+    assert.equal(result.task.reason, "agent_failed");
     assert.ok(result.turns[0]?.after);
     assert.ok(result.entries.some((e) => e.kind === "tool" && e.status === "cancelled"));
   });
@@ -247,27 +249,61 @@ test("stop between commit and spawning the child", async (t) => {
   await wait("stopped");
   assert.deepEqual(trace(agentDir), []);
 });
-test("abrupt engine crash leaves no automatic work on reopen and closes pending cards", async (t) => {
-  let close = async () => {};
-  const root = temporary(t, () => close());
+function crashWorkspace(t: TestContext, stage: "backup" | "approval") {
+  const workspace = temporary(t);
   const result = spawnSync(
     process.execPath,
-    [fileURLToPath(new URL("./crash.ts", import.meta.url)), root, gitPath],
+    [fileURLToPath(new URL("./crash.ts", import.meta.url)), workspace.root, gitPath, stage],
     { encoding: "utf8", timeout: 15000 },
   );
-  assert.equal(result.status, 73, result.stderr);
+  assert.equal(result.status, stage === "backup" ? 74 : 73, result.stderr);
+  return workspace;
+}
+test("a crash while backing up clears the task flag on restart without claiming a backup", async (t) => {
+  const workspace = crashWorkspace(t, "backup");
+  const f = await fixture(t, { turns: [[]] }, 3, workspace);
+  const interrupted = await f.wait("interrupted");
+  assert.equal(interrupted.task.backingUp, undefined);
+  assert.equal(interrupted.turns[0]?.before, undefined);
+  assert.equal(interrupted.turns[0]?.backedUpAt, undefined);
+  assert.deepEqual(trace(f.agentDir), []);
+});
+test("recovery of an older turn with no backup timestamp leaves it absent", async (t) => {
+  const workspace = crashWorkspace(t, "approval");
+  const db = new DatabaseSync(join(workspace.root, "data", "engine.sqlite"));
+  try {
+    db.exec("UPDATE records SET body=json_remove(body,'$.turn.backedUpAt') WHERE bucket='turns'");
+  } finally {
+    db.close();
+  }
+  const f = await fixture(t, { turns: [[]] }, 3, workspace);
+  const interrupted = await f.wait("interrupted");
+  assert.ok(interrupted.turns[0]?.before && interrupted.turns[0].after);
+  assert.equal(interrupted.turns[0].backedUpAt, undefined);
+  assert.equal(interrupted.task.pendingUnclear, undefined);
+  assert.equal(interrupted.task.backingUp, undefined);
+});
+test("abrupt engine crash leaves no automatic work on reopen and closes pending cards", async (t) => {
+  const workspace = crashWorkspace(t, "approval");
+  const { root } = workspace;
   writeFileSync(join(root, "project", "manual"), "user");
-  const { send, wait, agentDir, engine } = await fixture(
+  const { send, wait, agentDir } = await fixture(
     t,
     { turns: [[], [{ op: "text", text: "resumed" }]] },
     3,
-    root,
+    workspace,
   );
-  close = () => engine.close();
   const original = await wait("interrupted");
   const id = { taskId: "t", turnId: original.task.turnId };
   assert.equal(original.turns[0]?.mayIncludeUserChanges, true);
   assert.ok(original.turns[0]?.after);
+  const history = await send({ type: "events", after: 0 });
+  assert.ok(history.type === "events");
+  const backup = history.events.find((e) => e.type === "turn" && e.turn.before && !e.turn.after);
+  assert.ok(backup?.type === "turn" && backup.turn.backedUpAt);
+  assert.equal(original.turns[0].backedUpAt, backup.turn.backedUpAt);
+  assert.equal(original.task.pendingUnclear, undefined);
+  assert.equal(original.task.backingUp, undefined);
   const preview = await send({ type: "undo_preview", ...id });
   assert.ok(preview.type === "undo_preview" && preview.requiresConfirmation);
   assert.deepEqual(
@@ -489,7 +525,8 @@ test("a sleeping Linux descendant must fail the exit check, a zombie has already
 });
 
 test("projectless account commands have clean private directories and a separate bounded queue", async (t) => {
-  const root = temporary(t);
+  const workspace = temporary(t);
+  const { root } = workspace;
   const dataDir = join(root, "data"),
     projectDir = join(root, "project");
   const factory = testingAgent(join(root, "probe-agent"), { turns: [[{ op: "permission" }]] });
@@ -522,50 +559,46 @@ test("projectless account commands have clean private directories and a separate
     }
     return agent;
   };
-  const { send, trust, create, wait, engine } = await fixture(t, { turns: [] }, 1, root, {
+  const { send, trust, create, wait } = await fixture(t, { turns: [] }, 1, workspace, {
     probeConcurrency: 2,
     agents: new Map([["test", wrapper]]),
   });
-  try {
-    const results = await Promise.all([
-      send({ type: "inspect", commandId: "i", agentId: "test" }),
-      send({ type: "login", commandId: "l", agentId: "test", methodId: "browser" }),
-      send({ type: "logout", commandId: "o", agentId: "test" }),
-      send({ type: "refresh_quota", commandId: "q", agentId: "test" }),
-    ]);
-    const report = JSON.stringify(results, null, 2);
+  const results = await Promise.all([
+    send({ type: "inspect", commandId: "i", agentId: "test" }),
+    send({ type: "login", commandId: "l", agentId: "test", methodId: "browser" }),
+    send({ type: "logout", commandId: "o", agentId: "test" }),
+    send({ type: "refresh_quota", commandId: "q", agentId: "test" }),
+  ]);
+  const report = JSON.stringify(results, null, 2);
+  if (errors.length) {
+    t.diagnostic(report);
+    throw errors[0];
+  }
+  assert.ok(
+    results.every((r) => r.type === "receipt" && r.status === "done"),
+    report,
+  );
+  assert.equal(peak, 2, report);
+  assert.equal(live, 0, report);
+  assert.equal(new Set(probes.map((p) => pathKey(p))).size, 4, report);
+  assert.ok(!probes.some((p) => existsSync(p)), report);
+  await trust();
+  await create();
+  await wait("awaiting_approval");
+  for (const project of [undefined, projectDir]) {
+    const result = await send({
+      type: "inspect",
+      commandId: `busy-${project}`,
+      agentId: "test",
+      projectDir: project,
+    });
     if (errors.length) {
-      t.diagnostic(report);
+      t.diagnostic(JSON.stringify([...results, result], null, 2));
       throw errors[0];
     }
-    assert.ok(
-      results.every((r) => r.type === "receipt" && r.status === "done"),
-      report,
-    );
-    assert.equal(peak, 2, report);
-    assert.equal(live, 0, report);
-    assert.equal(new Set(probes.map((p) => pathKey(p))).size, 4, report);
-    assert.ok(!probes.some((p) => existsSync(p)), report);
-    await trust();
-    await create();
-    await wait("awaiting_approval");
-    for (const project of [undefined, projectDir]) {
-      const result = await send({
-        type: "inspect",
-        commandId: `busy-${project}`,
-        agentId: "test",
-        projectDir: project,
-      });
-      if (errors.length) {
-        t.diagnostic(JSON.stringify([...results, result], null, 2));
-        throw errors[0];
-      }
-      assert.ok(result.type === "receipt" && result.status === "done", JSON.stringify(result));
-    }
-    await wait("awaiting_approval");
-  } finally {
-    await engine.close();
+    assert.ok(result.type === "receipt" && result.status === "done", JSON.stringify(result));
   }
+  await wait("awaiting_approval");
 });
 
 test("selective undo, manual changes, LIFO redo across restart and fresh continuation", async (t) => {
@@ -675,7 +708,9 @@ test("session config before and during prompt, attachments on all three messages
   assert.equal(active.task.title, "整理目录");
   assert.ok(approval && approval.command === "check" && approval.toolKind === "execute");
   assert.equal(active.task.configOptions.find((o) => o.id === "permissions")?.currentValue, "read");
-  assert.equal(active.turns[0]?.steps?.[0]?.status, "in_progress");
+  const started = active.turns[0]?.steps?.[0];
+  assert.ok(started?.status === "in_progress" && started.startedAt);
+  assert.equal(started.endedAt, undefined);
   const invalid = await send({
     type: "set_config",
     commandId: "bad",
@@ -704,7 +739,13 @@ test("session config before and during prompt, attachments on all three messages
       tool.endedAt <= turn.endedAt,
   );
   assert.equal(tool.command, "check");
-  assert.equal(turn.steps?.[0]?.status, "completed");
+  const completedStep = turn.steps?.[0];
+  assert.ok(completedStep?.status === "completed" && completedStep.endedAt);
+  assert.equal(completedStep.startedAt, started.startedAt);
+  assert.ok(completedStep.endedAt >= started.startedAt && completedStep.endedAt <= turn.endedAt);
+  const latestPlan = done.entries.find((e) => e.kind === "plan" && e.planId === "p");
+  assert.ok(latestPlan?.kind === "plan");
+  assert.deepEqual(latestPlan.steps, turn.steps);
   assert.equal(turn.usage?.cost?.currency, "USD");
   assert.ok(done.entries.some((e) => e.kind === "usage" && e.usage.used === 150));
   assert.ok(done.entries.some((e) => e.kind === "plan" && e.steps[0]?.priority === "high"));
@@ -846,6 +887,8 @@ test("stopping during the pre-turn scan cancels before any agent launch", async 
   assert.ok(stopping);
   await stopping;
   assert.equal(stopped.turns[0]?.before, undefined);
+  assert.equal(stopped.turns[0]?.backedUpAt, undefined);
+  assert.equal(stopped.task.backingUp, undefined);
   assert.deepEqual(trace(agentDir), []);
 });
 

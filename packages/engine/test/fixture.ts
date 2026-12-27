@@ -12,26 +12,24 @@ export const gitPath =
   execFileSync(process.platform === "win32" ? "where.exe" : "which", ["git"], { encoding: "utf8" })
     .trim()
     .split(/\r?\n/)[0] ?? "";
-export function temporary(t: TestContext, close?: () => Promise<void>) {
+export function temporary(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "engine-"));
   mkdirSync(join(root, "project"));
-  t.after(async () => {
-    try {
-      await close?.();
-    } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
-    }
-  });
-  return root;
+  // node:test runs after hooks in registration order. Use one LIFO stack
+  // so SQLite and any other owners close before Windows removes the files.
+  const cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(() => cleanup.disposeAsync());
+  return { root, cleanup };
 }
 export async function fixture(
   t: TestContext,
   script: Script,
   concurrency = 3,
-  existing?: string,
+  existing?: ReturnType<typeof temporary>,
   extra: Partial<EngineOptions> = {},
 ) {
-  const root = existing ?? temporary(t, async () => engine?.close());
+  const { root, cleanup } = existing ?? temporary(t);
   const projectDir = join(root, "project");
   const dataDir = join(root, "data");
   const agentDir = join(root, "agent");
@@ -43,7 +41,7 @@ export async function fixture(
     ...extra,
   };
   let engine = await openEngine(options);
-  if (existing) t.after(async () => engine.close());
+  cleanup.defer(() => engine.close());
   const send = (c: Request) => engine.request(c);
   const conversation = async (taskId = "t") => {
     const res = await send({ type: "conversation", taskId });

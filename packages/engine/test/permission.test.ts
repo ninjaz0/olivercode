@@ -8,7 +8,7 @@ import { editTarget, safeEdit } from "../src/permission.ts";
 import { fixture, temporary } from "./fixture.ts";
 
 test("every path must be a plain edit inside the folder, including raw input and diff paths", async (t) => {
-  const root = realpathSync.native(temporary(t));
+  const root = realpathSync.native(temporary(t).root);
   const project = join(root, "project");
   const outside = join(root, "outside");
   mkdirSync(outside);
@@ -202,7 +202,7 @@ test("the declared adapter reviewer can deny an action, without conferring any p
 });
 
 test("edit asks for agent instructions and control files even in new subtrees or alternate spellings", async (t) => {
-  const project = realpathSync.native(join(temporary(t), "project"));
+  const project = realpathSync.native(join(temporary(t).root, "project"));
   const req = Approval.parse({
     requestId: "review",
     title: "改文件",

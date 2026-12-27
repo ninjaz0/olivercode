@@ -6,3 +6,6 @@ strictPeerDependencies: true
 onlyBuiltDependencies:
   - electron
   - node-pty
+
+patchedDependencies:
+  node-pty@1.1.0: patches/node-pty@1.1.0.patch

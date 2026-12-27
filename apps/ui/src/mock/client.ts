@@ -89,7 +89,10 @@ export function createMockClient(): AppClient {
   });
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
   return {
-    engine: new MockEngine(scene, params.get("os") === "mac", params.has("still")),
+    engine: new MockEngine(scene, params.get("os") === "mac", params.has("still"), {
+      slow: params.has("slow"),
+      failure: params.get("failure"),
+    }),
     files: filesMock(),
     terminal: terminalMock(),
     tools: toolsMock(),

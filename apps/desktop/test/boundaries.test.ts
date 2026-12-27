@@ -130,9 +130,21 @@ test("daily logs expire and export only known events", async (t) => {
   await log.write("engine_ready", now);
   await log.rejected(
     { service: "engine", method: "request", input: { text: "private" } },
-    "folder_changed",
+    new ServiceError("folder_changed", "private"),
   );
   await log.rejected({ service: "shell", method: "secret" }, "private");
+  await log.rejected(
+    { service: "shell", method: "openFile" },
+    new ServiceError("new_safe_code", "secret"),
+  );
+  for (const err of [
+    new Error("raw_message"),
+    new ServiceError("EXCEPTION"),
+    new ServiceError("data123"),
+    new ServiceError("e".repeat(41)),
+  ]) {
+    await log.rejected({ service: "shell", method: "openFile" }, err);
+  }
   await log.engineExit(-42);
   const files = await readdir(join(dir, "logs"));
   assert.equal(files.length, 2);
@@ -146,11 +158,13 @@ test("daily logs expire and export only known events", async (t) => {
   assert.match(output, /engine_ready/);
   assert.match(output, /ipc_rejected engine\.request folder_changed/);
   assert.match(output, /ipc_rejected unknown\.unknown operation_failed/);
+  assert.match(output, /shell\.openFile new_safe_code/);
+  assert.equal(output.match(/shell\.openFile operation_failed/g)?.length, 4);
   assert.match(output, /engine_exit -42/);
   assert.doesNotMatch(output, /secret|sk-|stop|Bearer|private/);
   for (const extra of [
     "engine_exit 1 private",
-    "ipc_rejected shell.openFile private",
+    "ipc_rejected shell.openFile private-text",
     "ipc_rejected secret.get cancelled",
   ]) {
     assert.equal(cleanLog([new Date().toISOString(), extra].join(" ")), "");

@@ -1,15 +1,17 @@
 import type { BlankValues, Tool } from "@olivercode/contracts";
 import { useRef, useState } from "react";
+import { agentIcon, agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
+import { AgentMenu, usable } from "../../composer/Choices.tsx";
 import { Button, Icon, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, Sheet, useToast } from "../../kit/overlay.tsx";
 import { pickers, startTool } from "./actions.ts";
-import { badgeIcon, useOperation } from "./common.tsx";
+import { useOperation } from "./common.tsx";
 import { basename, previewPrompts } from "./model.ts";
-import { agentNames, permissions, t } from "./text.ts";
+import { permissions, t } from "./text.ts";
 
 export function ToolActions({
   tool,
@@ -32,12 +34,16 @@ export function ToolActions({
   const { busy, run } = useOperation();
   const trigger = useRef<HTMLButtonElement>(null);
   const { defaults } = tool.manifest;
-  const agentId =
-    defaults.agentId ?? settings.newTask.agentId ?? agents.keys().next().value ?? "codex";
+  const [picked, setPicked] = useState<string>();
+  const [choosing, setChoosing] = useState<Anchor>();
+  // The tool only suggests an AI. Fall back to one this computer can actually run.
+  const ready = (id?: string) => {
+    const status = id && agents.get(id)?.status;
+    return !!status && usable(status);
+  };
+  const wanted = [picked, defaults.agentId, settings.newTask.agentId, ...agents.keys()];
+  const agentId = wanted.find(ready) ?? wanted.find((id) => id) ?? "codex";
   const permission = defaults.permission ?? settings.newTask.permission;
-  const label = Object.hasOwn(agentNames, agentId)
-    ? agentNames[agentId as keyof typeof agentNames]
-    : agentId;
   function start(confirmed = false) {
     const { text, missing, error } = previewPrompts(tool.manifest, values);
     if (error) return toast(error);
@@ -53,7 +59,7 @@ export function ToolActions({
       if (trigger.current) setMenu(anchorOf(trigger.current));
       return;
     }
-    if (agents.size && (!agents.has(agentId) || agents.get(agentId)?.status.installed === false)) {
+    if (agents.size && !ready(agentId)) {
       toast(t.noAgent);
       return;
     }
@@ -97,10 +103,18 @@ export function ToolActions({
           <span className="el">{folder ? basename(folder) : t.pickFolder}</span>
           <Icon name="cd" size="xs" />
         </button>
-        <span className="pl">
-          <Icon name={badgeIcon(agentId, "cube")} size="s" />
-          <span className="el">{label}</span>
-        </span>
+        <button
+          type="button"
+          className="pl"
+          title={t.chooseAgent}
+          aria-expanded={!!choosing}
+          disabled={busy}
+          onClick={(e) => setChoosing(anchorOf(e.currentTarget))}
+        >
+          <Icon name={agentIcon(agentId)} size="s" />
+          <span className="el">{agentName(agentId)}</span>
+          <Icon name="cd" size="xs" />
+        </button>
         <span className="pl">
           <Icon name="shield" size="s" />
           {permissions[permission]}
@@ -121,6 +135,23 @@ export function ToolActions({
           )}
         </Button>
       </div>
+      {choosing && (
+        <Popover
+          label={t.chooseAgent}
+          width={260}
+          anchor={choosing}
+          onClose={() => setChoosing(undefined)}
+        >
+          <AgentMenu
+            agentId={agentId}
+            mode={settings.quotaDisplay}
+            onChoose={(id) => {
+              setChoosing(undefined);
+              setPicked(id);
+            }}
+          />
+        </Popover>
+      )}
       {menu && (
         <Popover label={t.pickFolder} width={300} anchor={menu} onClose={() => setMenu(undefined)}>
           {[...projects.values()].map((p) => (

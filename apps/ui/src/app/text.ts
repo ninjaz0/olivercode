@@ -55,6 +55,7 @@ export const text = {
   folderMissing: "文件夹找不到了",
   step: (n: number, name: string) => `第 ${n} 步，${name}`,
   queued: "排队，等上一个做完",
+  unclear: { command: "没说清要运行什么", action: "没说清要做什么" },
   approval: "等你同意",
   answer: "等你回答",
   login: "要重新登录",
@@ -167,7 +168,10 @@ export const text = {
     workbuddy: "WorkBuddy",
     buddy: "WorkBuddy",
     trae: "Trae",
+    // The scripted stand-in used until a real AI is connected.
+    test: "模拟 AI",
   },
+  addedAgent: "自己加的 AI",
   searchPlaceholder: "搜索任务、文件和操作",
   conversation: "对话",
   operation: "操作",

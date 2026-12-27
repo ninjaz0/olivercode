@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { ServiceError, SetupAgent } from "@olivercode/contracts";
+import { createSetup } from "@olivercode/setup";
+import { aiEnvironment, childEnvironment } from "../src/config.ts";
+import { authorizeProgram } from "../src/consent.ts";
+import { agentProvider, setupIO, setupOptions } from "../src/programs.ts";
+
+test("only the native picker grants a program path, not arguments or environment", async () => {
+  const dialogs: string[] = [];
+  const check = (
+    method: string,
+    input: object,
+    accept = true,
+    tested?: { command: string; args: string[] },
+  ) =>
+    authorizeProgram(
+      { service: "setup", method, input },
+      {
+        tested,
+        status: async () => [
+          SetupAgent.parse({
+            agentId: "anti",
+            name: "测试工具",
+            path: "old",
+            enabled: true,
+            state: "ready",
+            source: "builtin",
+            args: ["acp"],
+          }),
+        ],
+        plan: async () => ({
+          command: "setup --install",
+          source: "https://example.invalid/script",
+        }),
+        picked: async (path) => path === "selected",
+        confirm: async (message, detail) => {
+          dialogs.push(`${message}\n${detail}`);
+          return accept;
+        },
+      },
+    );
+  const agentId = "anti";
+  await check("configure", { agentId, enabled: true });
+  await check("configure", { agentId, path: "selected", args: ["acp"] });
+  await check("addCustom", { name: "测试", command: "selected" });
+  await check("test", { agentId });
+  assert.equal(dialogs.length, 0);
+  await check("configure", { agentId, path: "typed" });
+  await check("configure", { agentId, path: "selected", args: ["--test", "two words"] });
+  await check("configure", { agentId, env: { EXAMPLE: "never log this" } });
+  const draft = await check("test", { agentId, command: "test path", args: ["--inspect"] });
+  assert.ok(draft);
+  await check("addCustom", { name: "同一个命令", ...draft }, true, draft);
+  assert.equal(dialogs.length, 4);
+  await check("addCustom", { name: "测试", command: "selected", env: { EXAMPLE: "private" } });
+  await assert.rejects(
+    check("install", { agentId, runId: "one" }, false),
+    (err) => err instanceof ServiceError && err.code === "cancelled",
+  );
+  assert.equal(dialogs.length, 6);
+  assert.match(dialogs[0] ?? "", /测试工具[\s\S]*"typed" "acp"/);
+  assert.match(dialogs[1] ?? "", /"selected" "--test" "two words"/);
+  assert.match(dialogs[2] ?? "", /EXAMPLE/);
+  assert.match(dialogs[3] ?? "", /"test path" "--inspect"/);
+  assert.doesNotMatch(dialogs.join(""), /private|never log this/);
+  assert.match(dialogs[5] ?? "", /测试工具[\s\S]+example.invalid\/script[\s\S]+setup --install/);
+  for (const patch of [
+    { command: "another" },
+    { args: ["--changed"] },
+    { env: { A: "private" } },
+  ]) {
+    await assert.rejects(
+      check("addCustom", { name: "改过的命令", ...draft, ...patch }, false, draft),
+    );
+  }
+});
+
+test("isolated version probe and a temporary fake ACP peer use the supplied home, proxies and commands", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "oc-provider-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const env = aiEnvironment(root, {
+    PATH: root,
+    HTTPS_PROXY: "http://localhost:1",
+    NODE_OPTIONS: "unsafe",
+    EXAMPLE_KEY: "omit",
+  });
+  assert.equal(env.NODE_OPTIONS, undefined);
+  assert.equal(env.EXAMPLE_KEY, undefined);
+  const win = process.platform === "win32";
+  const program = join(root, win ? "codex.cmd" : "codex");
+  const setVersion = (version: string) =>
+    writeFile(program, win ? `@echo ${version}\r\n` : `#!/bin/sh\necho ${version}\n`, {
+      mode: 0o700,
+    });
+  await setVersion("9.2.1");
+  const peer = join(root, "peer.mjs");
+  await writeFile(
+    peer,
+    [
+      'import { createInterface } from "node:readline";',
+      'if (process.env.HOME !== process.cwd() || process.env.HTTPS_PROXY !== "http://localhost:1") process.exit(1);',
+      `if (process.env.CODEX_PATH !== ${JSON.stringify(program)}) process.exit(1);`,
+      "for await (const line of createInterface({input:process.stdin})) {",
+      "  const {id}=JSON.parse(line);",
+      '  console.log(JSON.stringify({jsonrpc:"2.0",id,result:{protocolVersion:1, agentInfo:{name:"fake",version:"2.18.0"},agentCapabilities:{},authMethods:[]}}));',
+      "}",
+    ].join("\n"),
+  );
+  const setup = createSetup({
+    dataDir: join(root, "storage"),
+    system: {
+      platform: win ? "win32" : "linux",
+      homeDir: root,
+      path: root,
+      systemBins: [],
+      projectDirs: () => [],
+    },
+    ...setupIO({ ...childEnvironment(root), ...env }),
+  });
+  t.after(() => setup.close());
+  const provide = agentProvider(
+    { mode: "external", homeDir: root, env, adapters: { codex: peer, claude: peer } },
+    process.execPath,
+    setup,
+  );
+  const first = await provide();
+  assert.deepEqual([...first.keys()], ["codex"]);
+  const factory = first.get("codex");
+  assert.ok(factory);
+  const agent = factory(root, () => {});
+  try {
+    assert.equal((await agent.status()).installed, true);
+  } finally {
+    await agent.close();
+  }
+  assert.equal((await provide()).get("codex"), factory);
+  await setVersion("9.2.2");
+  await setup.handlers.refresh({});
+  assert.notEqual((await provide()).get("codex"), factory);
+  await setup.handlers.configure({ agentId: "codex", enabled: false });
+  assert.equal((await provide()).size, 0);
+  await setup.handlers.configure({ agentId: "codex", enabled: true });
+  assert.equal((await provide()).size, 1);
+});
+
+test("simulation only inspects private home locations for the five providers", async (t) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "oc-isolated-")));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
+  const bin = join(root, ".local", "bin");
+  await mkdir(bin, { recursive: true });
+  const fake = join(bin, process.platform === "win32" ? "agy.cmd" : "agy");
+  await writeFile(
+    fake,
+    process.platform === "win32" ? "@echo 9.2.1\r\n" : "#!/bin/sh\necho 9.2.1\n",
+    { mode: 0o700 },
+  );
+  const options = setupOptions(
+    {
+      dataDir: root,
+      builtinDir: join(root, "tools"),
+      gitPath: join(root, "git"),
+      adapter: { id: "test", executable: process.execPath, script: join(root, "fake.mjs") },
+      ai: { mode: "simulation" },
+    },
+    new Set(),
+    async () => "imported",
+    new Set(),
+  );
+  assert.equal(options.system.homeDir, root);
+  assert.equal(options.system.path, "");
+  assert.deepEqual(options.system.systemBins, []);
+  const setup = createSetup(options);
+  t.after(() => setup.close());
+  const { agents } = await setup.handlers.refresh({});
+  assert.equal(agents.length, 5);
+  assert.deepEqual(
+    agents.filter((agent) => agent.path).map((agent) => agent.path),
+    [fake],
+  );
+  assert.ok(agents.every((agent) => !agent.version && agent.state !== "ready"));
+});

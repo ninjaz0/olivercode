@@ -14,7 +14,6 @@ function Backup({ id }: { id: string }) {
   const turnId = useApp((s) => s.tasks.get(id)?.turnId);
   const turn = useApp((s) => s.details.get(id)?.turns.findLast((t) => t.turnId === turnId));
   const phase = useApp((s) => s.details.get(id)?.progress?.phase);
-  const backup = useApp((s) => s.details.get(id)?.backup);
   if (phase === "before")
     return (
       <span className="g">
@@ -24,8 +23,8 @@ function Backup({ id }: { id: string }) {
     );
   const value = turn?.undone
     ? text.undone
-    : backup && backup.turnId === turnId
-      ? text.backup(clock(backup.at, settings.clock))
+    : turn?.backedUpAt !== undefined
+      ? text.backup(clock(turn.backedUpAt, settings.clock))
       : turn?.before
         ? text.backed
         : null;

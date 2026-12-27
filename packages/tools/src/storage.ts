@@ -127,6 +127,16 @@ export async function restoreFolder(root: string, undoId: string) {
   };
 }
 
+// Only this toolbox's completed private copies participate in startup recovery.
+export async function listSeeds(userDir: string) {
+  await regularDir(join(userDir, internal));
+  const dir = join(userDir, internal, "seeds");
+  await regularDir(dir);
+  return (await readdir(dir, { withFileTypes: true }))
+    .filter((entry) => entry.isDirectory() && uuid.test(entry.name))
+    .map((entry) => entry.name);
+}
+
 async function seedRoot(userDir: string, seedId: string) {
   checkId(seedId);
   let dir = userDir;

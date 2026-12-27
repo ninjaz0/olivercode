@@ -1,8 +1,9 @@
 import "./requests.css";
 import type { Entry, QueuedMessage, Task } from "@olivercode/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
-import { go, useRoute } from "../../app/route.ts";
+import { useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { useAction } from "../../composer/actions.ts";
@@ -10,11 +11,13 @@ import { AgentMenu, usable } from "../../composer/Choices.tsx";
 import { TrustFolder, trust } from "../../composer/Composer.tsx";
 import { draftFor } from "../../composer/draft.ts";
 import { type Action, baseName, issue, mockScene } from "../../composer/model.ts";
-import { agentName, words } from "../../composer/text.ts";
+import { words } from "../../composer/text.ts";
 import { Button, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import type { IconName } from "../../kit/icons.ts";
 import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
+import { openAgent, useLogins } from "../settings/ai/login.ts";
+import { copy as aiText } from "../settings/ai/text.ts";
 import { Recovery } from "./integrations.tsx";
 import { ApprovalCard, QuestionCard } from "./Requests.tsx";
 import { t } from "./text.ts";
@@ -37,10 +40,10 @@ function Banner({
   return (
     <div className={cx("ln", "oc-banner", tone)} aria-busy={pending}>
       {pending ? <Spinner /> : <Icon name={icon} />}
-      <span className="sp oc-path">
+      <span className="sp">
         <b>{title}</b> <span className="k2">{info}</span>
       </span>
-      {children}
+      <div className="oc-banner-actions">{children}</div>
     </div>
   );
 }
@@ -77,6 +80,89 @@ function QueueItem({ message: m }: { message: QueuedMessage }) {
     </Banner>
   );
 }
+function LoginBanner({
+  task,
+  pending,
+  resume,
+}: {
+  task: Task;
+  pending: boolean;
+  resume: ReactNode;
+}) {
+  const { agentId } = task;
+  const agent = useApp((s) => s.agents.get(agentId)?.status);
+  const { logins, states } = useLogins(useClient().engine);
+  const [anchor, setAnchor] = useState<Anchor>();
+  const name = agentName(agentId);
+  const attempt = states.get(agentId);
+  if (attempt?.state === "pending")
+    return (
+      <Banner
+        icon="info"
+        title={`${name} ${t.loggingIn}`}
+        info={attempt.cancelFailed ? aiText.failedCancelLogin : undefined}
+        pending
+      >
+        <Button disabled={attempt.cancelling} onClick={() => void logins.cancel(agentId)}>
+          {t.cancel}
+        </Button>
+      </Banner>
+    );
+  if (
+    agent?.login === "authenticated" ||
+    (attempt?.state === "done" && agent?.login === "unknown" && !agent.capabilities.authStatus)
+  )
+    return (
+      <Banner icon="check" title={`${name} ${t.signedIn}`} pending={pending}>
+        {resume}
+      </Banner>
+    );
+  const methods = agent?.loginMethods ?? [];
+  const login = (methodId: string) => {
+    setAnchor(undefined);
+    void logins.start(agentId, methodId);
+  };
+  const failure = attempt?.state === "failed" ? attempt.failure : undefined;
+  const missing = failure?.next === "settings" || agent?.installed === false;
+  const timedOut = !attempt && (task.reason === "login_timeout" || task.reason === "timeout");
+  const title = missing
+    ? words.notInstalled
+    : (failure?.message ?? (timedOut ? words.loginTimeout : t.signin));
+  return (
+    <Banner icon="info" title={`${name} ${title}`} tone="w" pending={pending}>
+      <Button
+        kind="primary"
+        disabled={pending}
+        onClick={(e) => {
+          if (missing) openAgent(agentId);
+          else if (attempt?.state === "failed") login(attempt.methodId);
+          else if (!methods.length) openAgent(agentId);
+          else if (methods.length === 1 && methods[0]) login(methods[0].id);
+          else setAnchor(anchorOf(e.currentTarget));
+        }}
+      >
+        {missing
+          ? aiText.openSettings
+          : (failure?.label ?? (timedOut ? aiText.retryLogin : t.login))}
+      </Button>
+      {anchor && (
+        <Popover
+          anchor={anchor}
+          width={240}
+          label={t.chooseLogin}
+          onClose={() => setAnchor(undefined)}
+        >
+          {methods.map((m) => (
+            <button type="button" key={m.id} className="mi" onClick={() => login(m.id)}>
+              {m.name}
+            </button>
+          ))}
+        </Popover>
+      )}
+    </Banner>
+  );
+}
+
 function Status({ task }: { task: Task }) {
   const client = useClient(),
     toast = useToast();
@@ -84,7 +170,6 @@ function Status({ task }: { task: Task }) {
     { taskId, projectDir } = task;
   const route = useRoute();
   const project = useApp((s) => s.projects.get(projectDir));
-  const agent = useApp((s) => s.agents.get(task.agentId)?.status);
   const other = useApp((s) =>
     Array.from(s.agents.values()).some(
       (a) => a.status.agentId !== task.agentId && usable(a.status),
@@ -286,6 +371,29 @@ function Status({ task }: { task: Task }) {
       );
     }
     case "failed":
+      if (task.reason === "login_timeout")
+        return <LoginBanner task={task} pending={pending} resume={resume} />;
+      if (task.reason === "startup_timeout" || task.reason === "not_installed") {
+        const missing = task.reason === "not_installed";
+        return (
+          <Banner
+            icon="info"
+            title={`${name} ${missing ? words.notInstalled : words.startupTimeout}`}
+            tone="e"
+            pending={pending}
+          >
+            <Button
+              kind="primary"
+              disabled={pending}
+              onClick={() =>
+                missing ? openAgent(task.agentId) : send({ type: "continue", taskId })
+              }
+            >
+              {missing ? aiText.openSettings : aiText.tryAgain}
+            </Button>
+          </Banner>
+        );
+      }
       return (
         <Banner icon="info" title={`${name} ${t.crash}`} info={t.kept} tone="e" pending={pending}>
           <Button
@@ -308,47 +416,8 @@ function Status({ task }: { task: Task }) {
           {resume}
         </Banner>
       );
-    case "login_required": {
-      const methods = agent?.loginMethods ?? [];
-      const login = (methodId: string) => {
-        setAnchor(undefined);
-        send({ type: "login", agentId: task.agentId, methodId });
-      };
-      return (
-        <Banner icon="info" title={`${name} ${t.signin}`} tone="w" pending={pending}>
-          {pending ? (
-            <span>{t.loggingIn}</span>
-          ) : agent?.login === "authenticated" ? (
-            resume
-          ) : (
-            <Button
-              kind="primary"
-              onClick={(e) => {
-                if (!methods.length) go({ page: "settings", section: "ai" });
-                else if (methods.length === 1 && methods[0]) login(methods[0].id);
-                else setAnchor(anchorOf(e.currentTarget));
-              }}
-            >
-              {t.login}
-            </Button>
-          )}
-          {anchor && (
-            <Popover
-              anchor={anchor}
-              width={240}
-              label={t.chooseLogin}
-              onClose={() => setAnchor(undefined)}
-            >
-              {methods.map((m) => (
-                <button type="button" key={m.id} className="mi" onClick={() => login(m.id)}>
-                  {m.name}
-                </button>
-              ))}
-            </Popover>
-          )}
-        </Banner>
-      );
-    }
+    case "login_required":
+      return <LoginBanner task={task} pending={pending} resume={resume} />;
     default:
       return null;
   }

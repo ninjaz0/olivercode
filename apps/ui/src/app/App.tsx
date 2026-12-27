@@ -265,7 +265,9 @@ function Workspace({
         else returnTask();
       } else go({ page: event.to });
     } else if (event.type === "quit_requested") {
-      if (!busy) setQuit(true);
+      if (busy || closing.current || quit) return;
+      if (!ready || syncError || [...store.get().tasks.values()].some(isBusy)) setQuit(true);
+      else confirmQuit();
     } else if (event.type === "window" && event.focused) void store.refresh();
     else {
       const notice = noticeOf(event);
@@ -410,6 +412,7 @@ function Workspace({
       {quit && (
         <Dialog
           icon="logo"
+          quit
           title={text.quitTitle}
           body={
             !ready || syncError ? text.offline : unfinished ? text.quitBody(unfinished) : undefined
@@ -424,7 +427,7 @@ function Workspace({
       {undo && (
         <div className="ly">
           <div className="toast oc-undo" role="status">
-            {undo.message}
+            <span className="el">{undo.message}</span>
             <button type="button" onClick={undoNow}>
               {text.undo}
             </button>

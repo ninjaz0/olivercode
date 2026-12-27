@@ -69,12 +69,12 @@ export const visibleText = (value: string) =>
   );
 
 export function approvalWarning(a: Approval, cwd: string) {
-  if (a.rawInputTruncated) return a.detailsMissing ? `${t.vague}，${t.truncated}` : t.truncated;
   const path = a.paths.some((p) => p.trim()) || a.diffs.some((d) => d.path.trim());
   const kind = a.toolKind?.toLowerCase();
   if (
     a.detailsMissing ||
     !cwd.trim() ||
+    (a.command !== undefined && !a.command.trim()) ||
     (!a.command?.trim() && !path) ||
     (kind === "execute" && !a.command?.trim()) ||
     (kind === "edit" && !a.diffs.length) ||
@@ -82,7 +82,8 @@ export function approvalWarning(a: Approval, cwd: string) {
     a.paths.some((p) => !p.trim()) ||
     a.diffs.some((d) => !d.path.trim())
   )
-    return t.vague;
+    return a.rawInputTruncated ? `${t.vague}，${t.truncated}` : t.vague;
+  if (a.rawInputTruncated) return t.truncated;
   const values = [
     cwd,
     a.title,
@@ -95,6 +96,12 @@ export function approvalWarning(a: Approval, cwd: string) {
   return values.some((v) => v && visibleText(v) !== v) ? t.unusual : undefined;
 }
 
+export function approvalSummary(a: Approval, cwd: string) {
+  const warning = approvalWarning(a, cwd);
+  const paths = [...new Set([...a.paths, ...a.diffs.map((d) => d.path)])];
+  return { paths, warning, command: !paths.length || warning ? a.command : undefined };
+}
+
 export function singleOption(approval: Approval, kind: "allow_once" | "reject_once") {
   const options = approval.options.filter((o) => o.kind === kind);
   const option = options[0];
@@ -104,10 +111,4 @@ export function singleOption(approval: Approval, kind: "allow_once" | "reject_on
     approval.options.filter((o) => o.optionId === option.optionId).length === 1
   )
     return option;
-}
-
-export function codeTail(text: string) {
-  const lines = text.slice(-4096).split(/\r\n?|\n/);
-  if (lines.at(-1) === "") lines.pop();
-  return lines.slice(-6).join("\n");
 }

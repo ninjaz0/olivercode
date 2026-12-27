@@ -1,39 +1,82 @@
 import type { Approval, Entry, Task } from "@olivercode/contracts";
-import { memo, type RefObject, useLayoutEffect, useRef, useState } from "react";
+import {
+  createContext,
+  type Dispatch,
+  memo,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { go } from "../../app/route.ts";
 import { Button, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, Sheet } from "../../kit/overlay.tsx";
 import { shared } from "../settings/text.ts";
-import { approvalWarning, singleOption, visibleText } from "./model.ts";
+import { approvalSummary, approvalWarning, singleOption, visibleText } from "./model.ts";
 import { t } from "./text.ts";
 import { useReply } from "./useRequest.ts";
 
 type ApprovalEntry = Extract<Entry, { kind: "approval" }>;
 type DetailsRef = RefObject<HTMLElement | null>;
 
+// A summary can only offer direct approval while this exact request is fully
+// visible in its cell. A replacement with the same request ID needs a fresh view.
+type VisibleCells = Map<Approval, HTMLElement>;
+const Cells = createContext<[VisibleCells, Dispatch<SetStateAction<VisibleCells>>] | null>(null);
+
+export function ApprovalProvider({ children }: { children: ReactNode }) {
+  const cells = useState<VisibleCells>(() => new Map());
+  return <Cells value={cells}>{children}</Cells>;
+}
+
+interface DetailsProps {
+  approval: Approval;
+  cwd: string;
+  box: DetailsRef;
+}
+
+export function ApprovalSummary({ approval, cwd, box }: DetailsProps) {
+  const { paths, warning, command } = approvalSummary(approval, cwd);
+  return (
+    <article ref={box} className="board-approval board-summary need">
+      <h4>{visibleText(approval.title) || t.waitApproval}</h4>
+      {warning && <strong className="rd">{warning}</strong>}
+      {paths.map((path) => (
+        <bdi key={path} dir="ltr" className="k2">
+          {visibleText(path)}
+        </bdi>
+      ))}
+      {command && (
+        <pre dir="ltr" className="m" title={t.command}>
+          {visibleText(command)}
+        </pre>
+      )}
+    </article>
+  );
+}
+
 export const ApprovalDetails = memo(function ApprovalDetails({
   approval: a,
   cwd,
   box,
-}: {
-  approval: Approval;
-  cwd: string;
-  box?: DetailsRef;
-}) {
+}: DetailsProps) {
   const warning = approvalWarning(a, cwd);
   return (
     <article ref={box} className="board-approval need">
       <h4>
         <Icon name="shield" size="s" />
         <span>{visibleText(a.title) || t.waitApproval}</span>
+        <span className="board-folder k2">
+          {a.toolKind && <span>{t.toolNames.get(a.toolKind) ?? visibleText(a.toolKind)} · </span>}
+          <bdi dir="ltr" className="m">
+            {visibleText(cwd)}
+          </bdi>
+        </span>
       </h4>
       {warning && <strong className="rd">{warning}</strong>}
-      <div className="k2">
-        {a.toolKind && <span>{t.toolNames.get(a.toolKind) ?? visibleText(a.toolKind)} · </span>}
-        <bdi dir="ltr" className="m">
-          {visibleText(cwd)}
-        </bdi>
-      </div>
       {[...new Set(a.paths)].map((p) => (
         <div className="board-path" key={p}>
           <Icon name="file" size="s" />
@@ -210,6 +253,21 @@ export function ApprovalActions({
   const [review, setReview] = useState<ApprovalEntry>();
   const approval = entry.approval;
   const visible = useVisible(box, approval);
+  const cells = useContext(Cells);
+  const full = cells?.[0].get(approval);
+  const update = cells?.[1];
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!compact || !update || !visible || !el) return;
+    update((prev) => new Map(prev).set(approval, el));
+    return () => {
+      update((prev) => {
+        const next = new Map(prev);
+        next.delete(approval);
+        return next;
+      });
+    };
+  }, [approval, box, compact, update, visible]);
   const reject = singleOption(approval, "reject_once");
   const allow = singleOption(approval, "allow_once");
   const warning = approvalWarning(approval, task.workDir);
@@ -217,7 +275,8 @@ export function ApprovalActions({
   function accept() {
     if (!allow || warning || hasLayer()) return;
     // Layout may have changed before the intersection observer delivered its callback.
-    if (!fullyVisible(box.current)) return setReview(entry);
+    if (!fullyVisible(box.current) || (!compact && !fullyVisible(full ?? null)))
+      return setReview(entry);
     void send({ type: "approve", optionId: allow.optionId });
   }
   return (
@@ -242,7 +301,7 @@ export function ApprovalActions({
         <Button size="sm" kind="outline" onClick={() => go({ page: "task", taskId: task.taskId })}>
           {t.open}
         </Button>
-      ) : visible ? (
+      ) : visible && (compact || full) ? (
         <Button
           key="allow"
           disabled={busy}

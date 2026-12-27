@@ -1,12 +1,25 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 
 export const Runtime = z.strictObject({
   dataDir: z.string().refine(isAbsolute),
   gitPath: z.string().refine(isAbsolute),
+  builtinDir: z.string().refine(isAbsolute),
+  ai: z.discriminatedUnion("mode", [
+    z.strictObject({ mode: z.literal("simulation") }),
+    z.strictObject({
+      mode: z.literal("external"),
+      homeDir: z.string().refine(isAbsolute),
+      env: z.record(z.string(), z.string()),
+      adapters: z.strictObject({
+        codex: z.string().refine(isAbsolute),
+        claude: z.string().refine(isAbsolute),
+      }),
+    }),
+  ]),
   adapter: z.strictObject({
     id: z.literal("test"),
     executable: z.string().refine(isAbsolute),
@@ -19,13 +32,15 @@ export function devDirectory(codeDir: string, profile = process.env.OLIVERCODE_D
   const hash = createHash("sha256").update(codeDir).digest("hex").slice(0, 16);
   const name = profile ?? hash;
   if (!/^[a-zA-Z0-9-]{1,64}$/.test(name)) throw new Error("invalid_profile");
-  const base = realpathSync(tmpdir());
+  // Windows often reports TEMP with a short name such as ZHANGS~1. Every later check compares
+  // against the native long form, so start from it.
+  const base = realpathSync.native(tmpdir());
   const path = join(base, `olivercode-dev-${name}`);
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const info = lstatSync(path);
   if (
     !info.isDirectory() ||
-    realpathSync(path) !== path ||
+    realpathSync.native(path) !== path ||
     (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o077) !== 0))
   )
     throw new Error("unsafe_profile");
@@ -35,7 +50,7 @@ export function devDirectory(codeDir: string, profile = process.env.OLIVERCODE_D
 function executable(path: string) {
   if (!isAbsolute(path) || !statSync(path).isFile()) throw new Error("invalid_executable");
   accessSync(path, constants.X_OK);
-  return realpathSync(path);
+  return realpathSync.native(path);
 }
 function systemGit() {
   if (process.env.OLIVERCODE_GIT) return executable(process.env.OLIVERCODE_GIT);
@@ -51,6 +66,50 @@ function systemGit() {
   throw new Error("git_missing");
 }
 
+// Explicit opt-in at the launcher and at the main process. Never copy the
+// parent's complete environment, especially authentication or injection flags.
+export function aiEnvironment(home: string, source: NodeJS.ProcessEnv = process.env) {
+  const env: Record<string, string> = { HOME: home, USERPROFILE: home, PATH: source.PATH ?? "" };
+  for (const key of [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "PROGRAMDATA",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "SystemRoot",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "XDG_CONFIG_HOME",
+    "NPM_CONFIG_PREFIX",
+  ]) {
+    if (source[key]) env[key] = source[key];
+  }
+  env.XDG_CONFIG_HOME ??= join(home, ".config");
+  return env;
+}
+export function aiConfig(codeDir: string): Runtime["ai"] {
+  if (process.env.OLIVERCODE_REAL_AI !== "1") return { mode: "simulation" };
+  const homeDir = homedir();
+  const program = (name: string) =>
+    realpathSync.native(
+      join(codeDir, "adapters", "node_modules", "@agentclientprotocol", name, "dist", "index.js"),
+    );
+  return {
+    mode: "external",
+    homeDir,
+    env: aiEnvironment(homeDir),
+    adapters: { codex: program("codex-acp"), claude: program("claude-agent-acp") },
+  };
+}
+
 // Supplied by the host, never by settings, a project or an IPC message from the page.
 export function runtime(dataDir: string, codeDir: string): Runtime {
   const script = resolve(codeDir, "fake.mjs");
@@ -58,6 +117,8 @@ export function runtime(dataDir: string, codeDir: string): Runtime {
   return Runtime.parse({
     dataDir,
     gitPath: systemGit(),
+    builtinDir: join(codeDir, "tools"),
+    ai: aiConfig(codeDir),
     adapter: {
       id: "test",
       executable: executable(process.env.OLIVERCODE_ADAPTER_NODE ?? process.execPath),

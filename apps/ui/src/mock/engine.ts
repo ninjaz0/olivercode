@@ -141,6 +141,30 @@ function plan(labels: string[], index: number): Step[] {
     status: i < index ? "completed" : i === index ? "in_progress" : "pending",
   }));
 }
+function demoEnd(now: number, seconds: number) {
+  const start = new Date(now);
+  start.setHours(10, 19, 0, 0);
+  if (+start + seconds * 1000 > now) start.setDate(start.getDate() - 1);
+  return +start + seconds * 1000;
+}
+type DemoStep = [label: string, seconds?: number];
+function seededPlan(values: DemoStep[], start: number) {
+  const steps = plan(
+    values.map(([label]) => label),
+    values.filter(([, s]) => s != null).length,
+  );
+  let at = start;
+  for (const [i, step] of steps.entries()) {
+    if (step.status === "pending") continue;
+    step.startedAt = at;
+    const seconds = values[i]?.[1];
+    if (seconds !== undefined) {
+      at += seconds * 1000;
+      step.endedAt = at;
+    }
+  }
+  return steps;
+}
 function summary(files: FileDiff[]) {
   return files.reduce(
     (s, { change: c }) => ({
@@ -259,9 +283,24 @@ export class MockEngine implements EnginePort {
   private readonly files = new Map<string, FileDiff[]>();
   private readonly redos = new Map<string, string[][]>();
   private readonly jobs = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingLogins = new Map<string, () => void>();
+  private readonly slowLogin: boolean;
+  private loginError?: string;
   readonly scene: string;
-  constructor(scene = "", mac = false, still = false) {
+  constructor(
+    scene = "",
+    mac = false,
+    still = false,
+    options: { slow?: boolean; failure?: string | null } = {},
+  ) {
     this.scene = scene;
+    this.slowLogin = !!options.slow;
+    const failure = options.failure;
+    if (
+      scene !== "failed" &&
+      (failure === "timeout" || failure === "startup_timeout" || failure === "not_installed")
+    )
+      this.loginError = failure;
     const limited = scene === "limit" || scene === "popswap";
     for (const a of [
       agent("codex", ["GPT-6.3 Astra", "GPT-6.1 Sol"], limited ? 0 : 62, 81),
@@ -270,6 +309,10 @@ export class MockEngine implements EnginePort {
     ])
       this.agents.set(a.status.agentId, a);
     if (scene === "signin") this.agent("anti").status.login = "unauthenticated";
+    if ((this.slowLogin || this.loginError) && ["welcome", "sai", "saic"].includes(scene)) {
+      this.agent("codex").status.login = "unauthenticated";
+      if (scene === "welcome") this.agent("claude").status.login = "unauthenticated";
+    }
     if (["empty", "boardempty", "welcome"].includes(scene)) return;
     const now = Date.now();
     const folder = (name: string) => (mac ? `/文稿/${name}` : `D:\\${name}`);
@@ -283,15 +326,20 @@ export class MockEngine implements EnginePort {
       title: string,
       state: TaskState,
       seconds: number,
-      steps: Step[],
+      demoSteps: DemoStep[],
       log: object[],
       files: FileDiff[] = [],
       extra: Partial<Task> = {},
       percent?: number,
     ) => {
       const a = this.agent(agentId);
-      const end = busy(state) ? undefined : now - (taskId === "done" ? 240 : 1) * minute;
+      const end = busy(state)
+        ? undefined
+        : taskId === "done"
+          ? demoEnd(now, seconds)
+          : now - minute;
       const startedAt = (end ?? now) - seconds * 1000;
+      const steps = seededPlan(demoSteps, startedAt);
       const task = Task.parse({
         taskId,
         projectDir,
@@ -328,6 +376,7 @@ export class MockEngine implements EnginePort {
             : `before-${turn.turnId}`,
         after: end ? `after-${turn.turnId}` : undefined,
       });
+      if (turn.before) turn.backedUpAt = startedAt;
       if (steps.length) log.splice(1, 0, { kind: "plan", steps });
       if (turn.usage) log.push({ kind: "usage", usage: turn.usage });
       const entries = log.map((data, i) => {
@@ -418,7 +467,12 @@ export class MockEngine implements EnginePort {
       "整理 11 月的发票",
       "awaiting_approval",
       240,
-      plan(["读出每张发票的抬头和金额", "按公司分到文件夹", "删掉重复的", "写一张汇总表"], 2),
+      [
+        ["读出每张发票的抬头和金额", 31],
+        ["按公司分到文件夹", 72],
+        ["删掉重复的"],
+        ["写一张汇总表"],
+      ],
       [
         note("把 11 月的发票按公司分好文件夹，重复的删掉，最后给我一张汇总表", "user"),
         operation("read", "46 张发票", 31000),
@@ -433,7 +487,7 @@ export class MockEngine implements EnginePort {
         { kind: "approval", approval },
       ],
       invoiceFiles,
-      { pending: approval.title },
+      { pending: approval.title, pendingUnclear: vague ? "command" : undefined },
     );
     const question = {
       requestId: "ppt-q",
@@ -461,7 +515,7 @@ export class MockEngine implements EnginePort {
       "把周报做成演示文稿",
       "awaiting_answer",
       180,
-      plan(["看完周报和数据", "定风格", "做 8 页内容", "检查一遍"], 1),
+      [["看完周报和数据", 9], ["定风格"], ["做 8 页内容"], ["检查一遍"]],
       [
         note("把这周的周报做成演示文稿，周五开会用", "user"),
         operation("read", "周报.docx", 300, ["周报.docx"]),
@@ -491,16 +545,13 @@ export class MockEngine implements EnginePort {
       backup ? 3 : 134,
       backup
         ? []
-        : plan(
-            [
-              "看懂首页现在的结构",
-              "加日期和人数两个选项",
-              "写提交和检查",
-              "适配手机屏幕",
-              "打开网页检查一遍",
-            ],
-            2,
-          ),
+        : [
+            ["看懂首页现在的结构", 12],
+            ["加日期和人数两个选项", 48],
+            ["写提交和检查"],
+            ["适配手机屏幕"],
+            ["打开网页检查一遍"],
+          ],
       [
         note("给首页加一个预约表单，要能选日期和人数，手机上也要好看", "user"),
         note("我先看一下首页现在的结构，再把表单放在价目下面。"),
@@ -515,6 +566,11 @@ export class MockEngine implements EnginePort {
       ].slice(0, backup ? 1 : undefined),
       backup ? [] : [html, partial],
       {
+        backingUp: backup || undefined,
+        reason:
+          scene === "failed" && (failure === "startup_timeout" || failure === "not_installed")
+            ? failure
+            : undefined,
         folderMissing: scene === "lost",
         resetsAt: limited ? new Date(now + 150 * minute).toISOString() : undefined,
       },
@@ -537,7 +593,14 @@ export class MockEngine implements EnginePort {
       "写一个记账小工具",
       scene === "paused" ? "interrupted" : scene === "signin" ? "login_required" : "running",
       400,
-      plan(["定页面和数据怎么存", "记一笔", "列表和删除", "按月统计", "导出表格", "检查一遍"], 3),
+      [
+        ["定页面和数据怎么存", 20],
+        ["记一笔", 100],
+        ["列表和删除", 125],
+        ["按月统计"],
+        ["导出表格"],
+        ["检查一遍"],
+      ],
       [
         note("帮我写一个记账的小工具，能按月看花了多少钱", "user"),
         ...book.map((f, i) => edit(f, [6200, 9800, 4000][i])),
@@ -570,7 +633,12 @@ export class MockEngine implements EnginePort {
       "把价目表换成新版",
       "completed",
       312,
-      plan(["认出图片里的价格", "把价目写进网页", "改成手机也能看", "打开网页检查一遍"], 4),
+      [
+        ["认出图片里的价格", 24],
+        ["把价目写进网页", 110],
+        ["改成手机也能看", 126],
+        ["打开网页检查一遍", 52],
+      ],
       [
         {
           ...note("把价目表换成新版，图在附件里", "user"),
@@ -601,7 +669,7 @@ export class MockEngine implements EnginePort {
       "换掉图库里过期的图片",
       "interrupted",
       120,
-      plan(["找出过期的图", "换上新图"], 1),
+      [["找出过期的图", 12], ["换上新图"]],
       [note("把图库里过期的活动图换掉，新图明天给你", "user"), note("找到 14 张过期的，等新图。")],
       [],
       { box: "snoozed", wakeAt: now + 1440 * minute },
@@ -613,7 +681,10 @@ export class MockEngine implements EnginePort {
       "整理会议录音文字",
       "completed",
       96,
-      plan(["读录音文字", "写成纪要"], 2),
+      [
+        ["读录音文字", 8],
+        ["写成纪要", 88],
+      ],
       [
         note("把录音文字整理成会议纪要", "user"),
         note("整理好了，分成「决定的事」「谁来做」「下次再议」三部分。"),
@@ -691,7 +762,13 @@ export class MockEngine implements EnginePort {
   }
   private move(c: Conversation, state: TaskState) {
     current(c).state = state;
-    this.task(c, { state, pending: undefined, waitingFor: undefined });
+    this.task(c, {
+      state,
+      pending: undefined,
+      pendingUnclear: undefined,
+      backingUp: state === "running" && !current(c).before ? true : undefined,
+      waitingFor: undefined,
+    });
     this.turn(c);
   }
   private entry(c: Conversation, data: object) {
@@ -811,6 +888,14 @@ export class MockEngine implements EnginePort {
   private savePlan(c: Conversation, steps: Step[]) {
     const turn = current(c);
     const old = c.entries.findLast((e) => e.turnId === turn.turnId && e.kind === "plan");
+    const now = Date.now();
+    for (const [i, step] of steps.entries()) {
+      if (step.status === "pending") continue;
+      const oldStep = turn.steps?.[i];
+      const previous = oldStep?.content === step.content ? oldStep : undefined;
+      step.startedAt = previous?.startedAt ?? now;
+      if (step.status === "completed") step.endedAt = previous?.endedAt ?? now;
+    }
     turn.steps = steps;
     this.task(c, { progress: progress(steps) });
     this.entry(c, { ...old, kind: "plan", steps });
@@ -895,10 +980,11 @@ export class MockEngine implements EnginePort {
       yield 750;
       this.snapshot(c, "before", true);
       turn.before = `before-${turn.turnId}`;
+      turn.backedUpAt = Date.now();
       this.turn(c);
       const a = this.agent(c.task.agentId);
       this.publish({ type: "agent", ...a });
-      this.task(c, { quota: a.quota, commands });
+      this.task(c, { backingUp: undefined, quota: a.quota, commands });
       if (this.intents.get(turn.turnId)?.type === "compact") {
         const usage = c.turns.at(-2)?.usage;
         if (usage) {
@@ -1220,6 +1306,8 @@ export class MockEngine implements EnginePort {
         autoResume: false,
         resetsAt: undefined,
         pending: undefined,
+        pendingUnclear: undefined,
+        backingUp: undefined,
         unread: false,
       });
     } else {
@@ -1248,7 +1336,32 @@ export class MockEngine implements EnginePort {
     return this.receipt(cmd);
   }
 
-  private execute(cmd: Command): Receipt {
+  private login(cmd: Extract<Command, { type: "login" }>): Promise<Receipt> {
+    const agent = this.agent(cmd.agentId);
+    this.receipt(cmd, "accepted");
+    const finish = () => {
+      this.pendingLogins.delete(cmd.commandId);
+      if (this.loginError) {
+        const error = this.loginError;
+        this.loginError = undefined;
+        return this.receipt(cmd, "failed", { error });
+      }
+      agent.status.login = "authenticated";
+      this.publish({ type: "agent", ...agent });
+      return this.receipt(cmd);
+    };
+    if (!this.slowLogin) return Promise.resolve(finish());
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(finish()), 15000);
+      this.pendingLogins.set(cmd.commandId, () => {
+        clearTimeout(timer);
+        this.pendingLogins.delete(cmd.commandId);
+        resolve(this.receipt(cmd, "interrupted", { error: "cancelled" }));
+      });
+    });
+  }
+
+  private execute(cmd: Exclude<Command, { type: "login" }>): Receipt {
     switch (cmd.type) {
       case "create":
       case "send":
@@ -1293,16 +1406,17 @@ export class MockEngine implements EnginePort {
         return this.receipt(cmd);
       }
       case "inspect":
-      case "login":
       case "logout":
       case "refresh_quota": {
         const a = this.agent(cmd.agentId);
         this.receipt(cmd, "accepted");
-        if (cmd.type === "login") a.status.login = "authenticated";
         if (cmd.type === "logout") a.status.login = "unauthenticated";
         this.publish({ type: "agent", ...a });
         return this.receipt(cmd);
       }
+      case "cancel_login":
+        this.pendingLogins.get(cmd.loginCommandId)?.();
+        return this.receipt(cmd);
       case "cleanup":
         this.receipt(cmd, "accepted");
         return this.receipt(cmd);
@@ -1445,6 +1559,7 @@ export class MockEngine implements EnginePort {
         if (this.project(task.workDir).recoveryPending) throw new Error("recovery_pending");
         if (cmd.type === "clear_context" && busy(task.state)) throw new Error("task_busy");
         const switching = cmd.type === "switch_agent";
+        const permissionReset = switching && task.permission !== "ask" ? true : undefined;
         const a = switching ? this.agent(cmd.agentId) : undefined;
         this.receipt(cmd, "accepted");
         this.pause(c);
@@ -1461,6 +1576,7 @@ export class MockEngine implements EnginePort {
         this.entry(c, {
           kind: "divider",
           divider: switching ? "agent_changed" : "context_cleared",
+          permissionReset,
           agentId: switching ? cmd.agentId : undefined,
           modelId: switching ? cmd.modelId : undefined,
         });
@@ -1481,7 +1597,9 @@ export class MockEngine implements EnginePort {
     const prior = this.receipts.get(cmd.commandId);
     if (prior && JSON.stringify(prior.command) !== JSON.stringify(cmd))
       throw new Error("command_id_reused");
-    return structuredClone(prior?.receipt ?? this.execute(cmd));
+    return structuredClone(
+      prior?.receipt ?? (cmd.type === "login" ? await this.login(cmd) : this.execute(cmd)),
+    );
   }
 }
 function progress(steps: Step[]) {

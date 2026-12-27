@@ -150,7 +150,7 @@ export default function ToolsPage() {
   const [draft, setDraft] = useState<Draft>();
   const [menu, setMenu] = useState<Anchor>();
   const [dialog, setDialog] = useState<"import" | "demo" | "remove" | "export">();
-  const [leave, setLeave] = useState<() => void>();
+  const [leave, setLeave] = useState<{ quit: boolean; proceed: () => void }>();
   const [expanded, setExpanded] = useState<string>();
   const [narrow, setNarrow] = useState(false);
   const search = useRef<HTMLInputElement>(null);
@@ -180,7 +180,7 @@ export default function ToolsPage() {
         setNarrow(false);
         action();
       };
-      if (dirty) setLeave((pending) => pending ?? next);
+      if (dirty) setLeave((pending) => pending ?? { quit: false, proceed: next });
       else next();
     },
     [busy, dirty],
@@ -188,22 +188,21 @@ export default function ToolsPage() {
   useLayoutEffect(() => {
     if (!dirty) return;
     return registerLeaveGuard((next, proceed) => {
-      if (busy) return;
       if (next === "quit") {
-        // If the desktop cannot quit, the editor must still contain the draft.
-        setLeave(
-          (pending) =>
-            pending ??
-            (() => {
-              setLeave(undefined);
-              proceed();
-            }),
-        );
+        // Send the decision before the sheet disappears. A failed quit
+        // must leave the draft in place.
+        setLeave({
+          quit: true,
+          proceed: () => {
+            proceed();
+            setLeave(undefined);
+          },
+        });
       } else if (next.page !== "tools" || next.toolId || taskForRoute(next)) {
         leaveEditor(proceed);
       }
     });
-  }, [dirty, busy, leaveEditor]);
+  }, [dirty, leaveEditor]);
   useLayoutEffect(() => {
     if (!items || route.page !== "tools" || session.route === route) return;
     const task = taskForRoute(route);
@@ -309,6 +308,7 @@ export default function ToolsPage() {
     <>
       <aside
         className={cx("side pn tools-scope tools-side", narrow && "tools-open")}
+        data-oc-dirty={dirty ? "" : undefined}
         aria-label={t.category}
         style={{ fontSize: 13 * scale }}
       >
@@ -552,11 +552,16 @@ export default function ToolsPage() {
         </Popover>
       )}
       {leave && (
-        <Sheet label={t.confirmLeave} className="tools-sheet" onClose={() => setLeave(undefined)}>
+        <Sheet
+          quit={leave.quit}
+          label={t.confirmLeave}
+          className="tools-sheet"
+          onClose={() => setLeave(undefined)}
+        >
           <h3>{t.confirmLeave}</h3>
           <div className="bs">
             <Button onClick={() => setLeave(undefined)}>{t.continueEditing}</Button>
-            <Button kind="danger" onClick={leave}>
+            <Button kind="danger" disabled={busy} onClick={leave.proceed}>
               {t.discard}
             </Button>
           </div>

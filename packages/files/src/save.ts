@@ -13,7 +13,7 @@ async function replace(target: Target, hash: string, data: Buffer, verify: () =>
   const { parent } = target;
   if (!same(metadata(cwd), parent)) unsafe();
   const child = fork(
-    new URL("./replace.ts", import.meta.url),
+    new URL(import.meta.url.endsWith(".ts") ? "./replace.ts" : "./replace.mjs", import.meta.url),
     [basename(target.file), String(parent.dev), String(parent.ino), stamp(target.before), hash],
     {
       cwd,

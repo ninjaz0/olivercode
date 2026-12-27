@@ -53,6 +53,8 @@ export function truncate(ledger: Ledger, c: Rewind) {
   task.progress = undefined;
   task.summary = last?.summary;
   task.pending = undefined;
+  task.pendingUnclear = undefined;
+  task.backingUp = undefined;
   task.unread = false;
   ledger.saveTask(task);
   return ledger.receipt(c, "done");
