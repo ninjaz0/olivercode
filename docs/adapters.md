@@ -150,21 +150,28 @@ Claude 的 `auth/status` 在已知身份时可以先返回缓存，再后台探�
 | Codex | `CODEX_PATH` 指定 CLI，否则可用随包程序。ACP 启动另一个 `codex app-server` 子进程，Windows 使用 cross-spawn，普通 ACP 路径不经过 `--cli` 的 shell。可选 CODEX_CONFIG、DEFAULT_AUTH_REQUEST、MODEL_PROVIDER。C 28813–28855、39513–39519、61113–61122、62143–62180。 | 配置路径和 INITIAL_AGENT_MODE，未主动设置另外三个可选值。父进程环境会被继承。不要通过环境预置默认登录来做测试。CLI 还可能启动执行工具和 MCP 子进程。 |
 | Claude | `CLAUDE_CODE_EXECUTABLE` 指定程序。Windows 传批处理时只有 `claude.cmd` 会尝试在 npm 两种安装布局下找到并核对 `@anthropic-ai/claude-code/bin/claude.exe` 的 MZ 头，找不到则报错。其他批处理不支持。`claude-cli.js` 22–55。认证探测和 SDK 可分别启动 CLI，SDK 还可运行工具。V 520、8282、8421–8424、8462–8469、8645，`@anthropic-ai/claude-agent-sdk@0.3.355/sdk.mjs` 第 264、272 行。 | Windows 优先让安装服务提供原生 exe。外层支持 cmd 不代表内层 CLI 支持任意 cmd。协议选择 CLAUDE_AGENT_ACP_PROTOCOL 默认为 auto，v1 客户端不要强制 v2。见 `serve.js` 11–34、52–59。 |
 | 标准输出 | Codex ACP 入口按行输出 JSON，app-server 单独接管道。可选 APP_SERVER_LOGS。C 28599–28638、28735–28743、28813–28853、62152–62159、62180。Claude ACP 把常用 console 方法改到 stderr，CLAUDE_AGENT_LOGS 可另写日志。终端透传和版本命令是独立入口。`index.js` 12–98，`serve.js` 19–34。 | 正常 v1 路径未见主动混写普通文本。第三方包装脚本仍可能污染 stdout。[传输层](../packages/agents/src/transport.ts)按坏行处理。调试日志可能带请求或认证配置，试跑不启用、不收集。 |
-| 停止 | Codex 有 app-server 监督进程逻辑，可在后续请求时重启。输入关闭时尝试关子进程，先结束 stdin，再发 SIGTERM，超时后也可能只关闭管道。C 50327–50335、50917、51001–51006、51149–51169、62177–62179。Claude 中断当前查询并支持 close。V 5834–5847、6098–6116、6212。 | [客户端](../packages/agents/src/acp.ts)先取消未决请求，再发 `session/cancel`，默认等 1.5 秒。[进程管理](../packages/agents/src/process.ts)在 POSIX 清理自己启动的进程组，在 Windows 对仍存活的根 PID 调用系统 `taskkill.exe /PID … /T /F`。根进程先退、脱离进程组、跨权限或另开独立进程都有残留风险。当前没有 Windows Job Object。未在原生 Windows 验证。 |
+| 停止 | Codex 有 app-server 监督进程逻辑，可在后续请求时重启。输入关闭时尝试关子进程，先结束 stdin，再发 SIGTERM，超时后也可能只关闭管道。C 50327–50335、50917、51001–51006、51149–51169、62177–62179。Claude 中断当前查询并支持 close。V 5834–5847、6098–6116、6212。 | [客户端](../packages/agents/src/acp.ts)先取消未决请求，再发 `session/cancel`，默认等 1.5 秒。[进程管理](../packages/agents/src/process.ts)在 POSIX 清理自己启动的进程组，在 Windows 打包版由独立启动器收尾，版本探测、安装脚本、终端和登录窗口也使用它。 |
 
-### Windows 在根进程先退时怎样收尾（待决定，未实现）
+### Windows 作业的生命周期
 
-现状有两条路径。[ACP](../packages/agents/src/process.ts)通过 Node 子进程启动，[终端](../packages/terminal/src/tree.ts)通过 node-pty 的 ConPTY 启动。两者都可以用当前进程句柄或已知的退出事件判断根进程是否还活着。根进程仍在时，按本次启动的 PID 用 taskkill 清理。根进程已经退出时，不能仅靠以前记下的 PID 去结束一个可能完全无关的程序。终端登录沿用此限制。
+[启动器](../packages/launcher/launch.c)是 Node 或 node-pty 的直接子进程。每次启动只管一棵树。调用格式为 `oc-launch.exe <引擎PID> <桌面PID或0> <事件名> -- 程序 参数…`。由[调用端](../packages/launcher/job.ts)生成随机的本机会话事件名，程序和参数从分隔符后按原始 UTF-16 命令行交给 Windows。批处理仍由 `launchPlan` 生成 `cmd.exe` 参数。启动器不读写标准流、不输出命令或错误文本，以退出码报告结果。管道直接交给子进程，ConPTY 沿用原控制台。启动器只用[自己的控制处理函数](https://learn.microsoft.com/en-us/windows/console/setconsolectrlhandler)接住 Ctrl+C 和 Ctrl+Break，避免把忽略 Ctrl+C 的标志传给子进程。
 
-| 方案 | 做法 | 代价和保证 |
-| --- | --- | --- |
-| 纯 Node 加系统 PowerShell / WMI | 先通过 [Win32_ProcessStartTrace](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/krnlprov/win32-processstarttrace) 和退出事件开始订阅，再启动程序。仅在内存中记属于这次启动的 PID、父 PID、创建时间和会话。关闭时结合进程快照按后代优先核实身份。未能证实归属时保留并报告，不能按程序名清理。 | 无需发布新的二进制。要维护常驻订阅或为每次启动付出 PowerShell 冷启动时间。组策略可能禁用运行环境。事件存在延迟、遗漏与跨权限读取失败的可能。[父 PID 会被复用](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process#properties)。单凭事后查询无法补齐短命中间进程。主程序崩溃后也没有自动清理保证。 |
-| PowerShell 加 Win32 调用 | 通过 PowerShell 的 Add-Type 或系统已有的 .NET 运行时调用下列 Job Object API。要让辅助进程从一开始就负责创建子进程和持有作业句柄，并在父进程或控制管道退出时关闭它。 | 可以不在 npm 中加入原生模块，但实际仍依赖 Win32 调用。动态编译、受限语言模式、企业策略、启动耗时、终端句柄转交和异常路径都会增加部署与调试成本。仅在启动后按 PID 补绑作业仍有竞态。 |
-| 随软件发布小型 Windows 启动器，推荐 | 每次启动单独建一个不允许句柄继承的匿名 Job Object，打开 [JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)。优先用 [PROC_THREAD_ATTRIBUTE_JOB_LIST](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) 在创建子进程时加入作业。备用路径用 [CREATE_SUSPENDED](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags) 创建，再 [AssignProcessToJobObject](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)，成功后才恢复主线程。绑定失败时结束尚未运行的子进程并报告。 | 需要 Windows x64、arm64 构建、签名、打包和原生测试。独立 exe 不依赖 Node ABI。用现有 stdin、stdout、stderr 或伪终端，不改写协议。控制通道须独立，避免把认证信息送入控制日志。父进程崩溃时由启动器监测父进程句柄或专用管道关闭后释放作业。 |
+1. 启动器独占不可继承的匿名 [Job Object](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) 句柄，设置 `KILL_ON_JOB_CLOSE`，不允许脱离。先用 [PROC_THREAD_ATTRIBUTE_JOB_LIST](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute) 在创建时加入作业。遇到不支持的接口或参数才改用挂起创建，[绑定作业](https://learn.microsoft.com/en-us/windows/win32/api/jobapi2/nf-jobapi2-assignprocesstojobobject)成功再恢复线程。绑定或恢复失败就终止尚未运行的进程并返回失败。子进程继承工作目录后，启动器切到系统目录，释放对项目或登录临时目录的占用。
+2. 正常停止保留上面的 ACP 取消和等待。需要收尾时，`oc-launch.exe --stop 启动器PID 事件名` 唤醒本次作业，独立于用户的输入输出。即使停止早于启动器初始化，停止方也会短暂持有已触发的事件。PID 仅用于等待，不按映像名或历史 PID 终止进程。
+3. 启动器等待根进程、停止事件、引擎进程及桌面宿主（如有）。打开宿主句柄时核对创建时间，打不开或已退出时不运行目标。根先退出就保留退出码，终止作业余下成员并返回该码。收到停止或宿主消失也结束整组。启动器异常退出时，最后一个作业句柄由系统关闭。
+4. [终端和登录](../packages/terminal/src/index.ts)各自持有独立作业。[安装脚本](../packages/setup/src/install.ts)和版本探测经 [runProgram](../packages/setup/src/runtime.ts) 共用启动与停止逻辑。系统服务、WMI 或其他作业外代理创建的程序可能不属于这棵树。上层作业不允许[嵌套](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)时会启动失败。
 
-**建议实施边界。** 先保留协议取消和限时收尾。由启动器作为 Node 或 node-pty 的直接子进程，真正的 CLI、转接器和批处理宿主都在同一个作业内。启动器本身在作业外，独占最后一个作业句柄，等待根进程退出、正常关闭请求或父进程消失。最终关闭句柄，结清同一作业的其余进程，同时把根进程退出码传回。如果改为直接补丁，node-pty 1.1.0 的 `src/win/conpty.cc` 第 383–426 行现在只设置 PSEUDOCONSOLE 属性，需增加作业属性并重新编译两种架构的预构建文件，且仍要另行处理普通 Node 子进程。
+### Windows 构建与验证
 
-**不能过度承诺。** 按 [Windows 作业继承规则](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)创建的普通后代通常随作业退出。不要开启允许脱离的标志。对已有上层作业、显式脱离、由系统服务或 WMI 代启动的进程、权限变化以及另行打开的系统浏览器要单独判断。不能扫描并关闭用户原有的浏览器。验收应覆盖根进程立即退出但孙进程还在、窗口取消、超时、主进程异常退出、嵌套作业和权限失败、并行两个登录不会互相影响，以及外部同名程序保持运行。上述方案都尚未接入，本轮没有增加 Windows 原生依赖。
+- 在仓库根目录执行 `node packages/launcher/build.ts`。需要 Visual Studio Build Tools 的「使用 C++ 的桌面开发」和 Windows SDK。MSVC 用 `/MT` 静态链接运行时，输出到 `packages/launcher/dist/<架构>/oc-launch.exe`。x64 主机加 `--arm64` 可在装有交叉工具链时同时构建 ARM64。CI 检查 PE 架构，x64 执行打包测试，ARM64 只交叉编译。二进制不入库。
+- [桌面构建](../apps/desktop/build.ts)将对应架构的程序放在 worker 同目录。[打包](../apps/desktop/local/pack.ts)缺少它就失败。开发环境未编译时沿用 `taskkill.exe /PID … /T /F`，只能依赖仍存活的根 PID，无法保证清除根先退出时的后代。安装器还需检查安装路径，已有 Windows 实测显示超过 260 个字符的应用路径可能无法启动。
+- [原生测试](../packages/launcher/test/launcher.test.ts)覆盖二进制流、空参数、中文、空格、引号、反斜杠、24,000 字符参数、退出码和嵌套作业。[打包测试](../apps/desktop/e2e/windows-jobs.ts)在临时副本中给模拟转接器加心跳，检查停止、退出、根先退、关终端、强制结束引擎或主进程、双任务双终端和外部同名程序。检查原 PID 和本地服务器端口，测试进程自行超时算失败。
+- [Windows x64 专项验证](https://github.com/ninjaz0/olivercode/actions/runs/52159653271)用打包版启动器和全屏探针，检查 Ctrl+C、Ctrl+Break、窗口缩放、备用屏幕切换和退出码。直接启动和经过启动器各测 7 次，首屏中位数分别为 47.89 和 54.17 毫秒。短进程从启动到退出各测 31 次，中位数分别为 19.58 和 26.12 毫秒。模拟作业列表不可用时，真实挂起绑定路径通过。再模拟绑定失败时，子程序没有执行。
+
+### 浏览器和资源管理器
+
+- [本地网页心跳实验](https://github.com/ninjaz0/olivercode/actions/runs/52160853220)在一次性 Windows 主机上先用 PowerShell `start` 打开默认浏览器，再用 `cmd /c start` 打开第二页。关闭终端后两页都停止心跳。先在作业外打开默认浏览器，再从终端打开链接，两页的心跳均保留。两次打开文件夹都由作业外的资源管理器接手，窗口保留。另一次实验确认直接启动独立配置的 Edge 会进入作业，随终端关闭。
+- **建议登录前先在软件外打开默认浏览器。**需要手动打开登录链接时，点击[登录窗口的链接](../apps/ui/src/panels/TerminalPanel/Console.tsx)，由[桌面主进程](../apps/desktop/src/bridge.ts)调用 `shell.openExternal`。CLI 自动拉起全新浏览器时，先完成授权再关闭登录窗口。浏览器可能复用已在作业内的进程，仅凭 URL 无法保证窗口独立。这里没有启用全局脱离，也没有拦截命令、按窗口名或进程名清理程序。真实账号、其他浏览器和企业策略仍需另测。
 
 ## 仍需真实账号确认的项目和试跑预算
 
