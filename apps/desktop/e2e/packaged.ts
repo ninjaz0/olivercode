@@ -12,8 +12,7 @@ import { childEnvironment } from "../src/config.ts";
 
 const release = resolve(import.meta.dirname, "../../../release");
 const mac = process.platform === "darwin";
-const base =
-  process.env.OC_PACK_ROOT ?? join(release, mac ? "OliverCode.app/Contents" : "OliverCode");
+const base = join(release, mac ? "OliverCode.app/Contents" : "OliverCode");
 const executablePath = join(base, mac ? "MacOS/OliverCode" : "OliverCode.exe");
 const code = join(base, mac ? "Resources" : "resources", "app");
 let root: string;
@@ -38,8 +37,6 @@ test.beforeEach(async () => {
   // name inside the app. macOS /var and /private/var also exercise this.
   home = await mkdtemp(join(tmpdir(), "oc-app-"));
   root = await realpath(home);
-  for (const dir of ["AppData/Roaming", "AppData/Local"])
-    await mkdir(join(root, dir), { recursive: true });
   data = join(root, mac ? "Library/Application Support" : "AppData/Roaming", "OliverCode");
   project = join(root, "活动准备");
   await mkdir(project);
@@ -68,27 +65,7 @@ function launchOptions() {
   };
 }
 async function launch() {
-  console.log("OC-launching", executablePath.length);
-  const timer = setInterval(async () => {
-    const logs = join(data, "logs");
-    const files = await readdir(logs).catch(() => []);
-    const events = await Promise.all(
-      files.map((name) => readFile(join(logs, name), "utf8").catch(() => "")),
-    );
-    console.log("OC-startup", {
-      data: existsSync(data),
-      chromium: existsSync(join(root, "Chromium")),
-      port: existsSync(join(data, "DevToolsActivePort")),
-      events: events
-        .join("")
-        .replaceAll(/\d{4}-[^ ]+ /g, "")
-        .replaceAll("\n", ","),
-    });
-  }, 4500);
-  timer.unref();
   desktop = await _electron.launch(launchOptions());
-  clearInterval(timer);
-  console.log("OC-launch-done");
   const identity = await desktop.evaluate(({ app, dialog, Notification }, project) => {
     const changes: boolean[] = [];
     Reflect.set(globalThis, "loginChanges", changes);
@@ -119,9 +96,7 @@ async function launch() {
     };
   }, project);
   expect(identity).toEqual({ packaged: true, name: "OliverCode", data, code });
-  console.log("OC-identity", identity.packaged);
   page = await desktop.firstWindow();
-  console.log("OC-firstWindow");
   page.on("pageerror", (e) => errors.push(e.message));
   await expect(page.getByRole("banner").getByText("模拟", { exact: true })).toBeVisible();
   return desktop;
@@ -134,7 +109,6 @@ async function quit(app: ElectronApplication, force = false) {
   else await app.evaluate(({ app }) => app.quit());
   await expect.poll(() => app.evaluate(() => Reflect.get(globalThis, "stopped"))).toBe(true);
   await app.close();
-  console.log("OC-stopped");
   desktop = undefined;
 }
 test.afterEach(async () => {
@@ -171,10 +145,8 @@ test("首次打开、关窗、第二次启动唤回、开机启动、退出再�
   await expect.poll(visible).toBe(0);
   const { args, cwd, env } = launchOptions();
   const second = spawn(executablePath, args, { cwd, env, stdio: "ignore", windowsHide: true });
-  console.log("OC-second-spawn");
   try {
     const [code] = await once(second, "exit");
-    console.log("OC-second-exit", code);
     expect(code).toBe(0);
     await expect.poll(visible).toBe(1);
   } finally {

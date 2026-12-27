@@ -4,8 +4,12 @@ permissions:
   contents: read
 jobs:
   check:
-    runs-on: windows-latest
-    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -16,13 +20,19 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm install --frozen-lockfile
-      - name: Prepare Electron from the locked dependency
-        run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
-      - run: pnpm app:local
-      - name: Verify Windows shell launch, metadata and package sizes
-        run: ./apps/desktop/e2e/windows-app.ps1
-      - name: Trace packaged launch on Windows
+      - run: pnpm typecheck
+      - run: pnpm lint
+      # A lint failure must not hide what the tests would have found.
+      - run: pnpm test
         if: ${{ !cancelled() }}
-        env:
-          DEBUG: pw:api
-        run: pnpm --filter @olivercode/desktop test:app --grep "首次打开"
+      - run: pnpm dev:cli
+        if: ${{ !cancelled() }}
+      - name: Prepare Electron from the locked dependency
+        if: ${{ !cancelled() }}
+        run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
+      - name: Build the UI and desktop, then test the real Electron window
+        if: ${{ !cancelled() }}
+        run: pnpm test:desktop
+      - name: Build and exercise the local application without signing or publishing
+        if: ${{ !cancelled() }}
+        run: pnpm test:app
