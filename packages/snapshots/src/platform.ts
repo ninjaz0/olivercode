@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm, symlink, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { promisify } from "node:util";
 
 export function platformSettings(platform: NodeJS.Platform = process.platform) {
   const windows = platform === "win32";
@@ -14,6 +16,55 @@ export function platformSettings(platform: NodeJS.Platform = process.platform) {
   };
 }
 export const host = platformSettings();
+// libuv reports f_type=0 for statfs on Windows. Confirm the drive type
+// separately: even a normal drive letter may be a mapped network share.
+async function windowsVolume(drive: string) {
+  const system = process.env.SystemRoot ?? "C:\\Windows";
+  const shell = win32.join(system, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "$volume = [System.IO.DriveInfo]::new($env:OLIVERCODE_DRIVE)",
+    "$volume.DriveType.ToString()",
+    "if ($volume.DriveType -in 'Fixed','Removable') { $volume.DriveFormat }",
+  ].join("; ");
+  const { stdout } = await promisify(execFile)(
+    shell,
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+    {
+      cwd: system,
+      env: { ...process.env, OLIVERCODE_DRIVE: drive },
+      windowsHide: true,
+      timeout: 5000,
+      encoding: "utf8",
+    },
+  );
+  const [type, format] = stdout.trim().split(/\r?\n/);
+  if (!type || !format) return;
+  return { type, format, dev: (await lstat(drive, { bigint: true })).dev };
+}
+export async function localNtfsDevice(
+  root: string,
+  platform: NodeJS.Platform = process.platform,
+  probe: (
+    drive: string,
+  ) => Promise<{ type: string; format: string; dev: bigint } | undefined> = windowsVolume,
+) {
+  if (platform !== "win32") return;
+  const drive = win32.parse(win32.normalize(root).replace(/^\\\\\?\\/, "")).root;
+  if (!/^[A-Za-z]:\\$/.test(drive)) return; // Includes UNC and device paths.
+  try {
+    const volume = await probe(drive);
+    if (
+      volume &&
+      ["Fixed", "Removable"].includes(volume.type) &&
+      volume.format.toUpperCase() === "NTFS" &&
+      volume.dev > 0n
+    )
+      return volume.dev;
+  } catch {
+    // Unavailable PowerShell, an offline drive or an unknown volume: read bytes.
+  }
+}
 export async function canCreateLinks(
   directory: string,
   platform: NodeJS.Platform = process.platform,

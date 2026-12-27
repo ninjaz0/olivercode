@@ -21,7 +21,14 @@ import { type TestContext, test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Snapshots } from "../src/index.ts";
-import { fileMode, native, platformSettings, retry, validPath } from "../src/platform.ts";
+import {
+  fileMode,
+  localNtfsDevice,
+  native,
+  platformSettings,
+  retry,
+  validPath,
+} from "../src/platform.ts";
 import { reusable } from "../src/scan.ts";
 
 const win = process.platform === "win32";
@@ -372,7 +379,7 @@ test("progress, cancellation during import and byte-exact loose objects", async 
   await snapshots.restore(before.id, after.id);
   assert.deepEqual(readFileSync(path("a")), bytes);
 });
-test("reopen cache rejects recent files, unreliable Windows ctime, and same-size edits with restored mtime", async (t) => {
+test("reopen cache rejects recent files and same-size edits with restored mtime", async (t) => {
   const { snapshots, write, path, opts } = await fixture(t);
   write("a", "1234");
   const when = new Date(Date.now() - 10000);
@@ -382,10 +389,25 @@ test("reopen cache rejects recent files, unreliable Windows ctime, and same-size
   const first = a.files[0];
   assert.ok(first);
   assert.equal(reusable(info, first, Date.now(), "darwin"), false);
-  assert.equal(
-    reusable(info, { ...first, sampled: Date.now() + 3000 }, Date.now() + 5000, "win32"),
-    false,
-  );
+  const oldSample = { ...first, sampled: Date.now() + 3000 };
+  const later = Date.now() + 5000;
+  assert.equal(reusable(info, oldSample, later, "win32", info.dev), true);
+  assert.equal(reusable(info, oldSample, later, "win32"), false);
+  assert.equal(reusable(info, oldSample, later, "win32", info.dev + 1n), false);
+  for (const missing of [{ ino: 0n }, { ctimeNs: 0n }, { ctimeNs: -11644473600000000000n }]) {
+    // Even an exact fingerprint match cannot make missing metadata trustworthy.
+    const fake = Object.assign(Object.create(Object.getPrototypeOf(info)), info, missing);
+    const stamp = [
+      fake.dev,
+      fake.ino,
+      fake.size,
+      fake.mtimeNs,
+      fake.ctimeNs,
+      fake.mode,
+      fake.nlink,
+    ].join(":");
+    assert.equal(reusable(fake, { ...oldSample, stamp }, later, "win32", info.dev), false);
+  }
   await delay(1200);
   const other = await Snapshots.open(opts);
   let hits = -1;
@@ -493,3 +515,71 @@ test("retention protects recent, referenced and recovery snapshots", async (t) =
   await store.cleanup(new Set([expected.id]), Infinity);
   assert.equal((await store.take()).files.length, 1);
 });
+
+test("only verified local NTFS drives permit Windows cache hits", async () => {
+  let calls = 0;
+  const fixed = async (drive: string) => {
+    calls++;
+    assert.equal(drive, "C:\\");
+    return { dev: 71n, type: "Fixed", format: "NTFS" };
+  };
+  assert.equal(await localNtfsDevice("C:/project", "win32", fixed), 71n);
+  assert.equal(await localNtfsDevice("\\\\?\\C:\\long", "win32", fixed), 71n);
+  for (const path of ["\\\\server\\share\\p", "\\\\?\\UNC\\server\\share\\p", "\\\\.\\disk"]) {
+    assert.equal(await localNtfsDevice(path, "win32", fixed), undefined);
+  }
+  assert.equal(calls, 2);
+  for (const volume of [
+    { dev: 1n, type: "Network", format: "NTFS" },
+    { dev: 1n, type: "Removable", format: "exFAT" },
+    { dev: 1n, type: "Fixed", format: "FAT32" },
+    { dev: 1n, type: "Unknown", format: "NTFS" },
+    { dev: 0n, type: "Fixed", format: "NTFS" },
+  ])
+    assert.equal(await localNtfsDevice("Z:\\project", "win32", async () => volume), undefined);
+  assert.equal(
+    await localNtfsDevice("Z:\\project", "win32", async () => {
+      throw new Error("no probe");
+    }),
+    undefined,
+  );
+});
+
+// GitHub's Windows job must run this test even if its Node binary is misconfigured.
+// Never skip on an unrecognized drive: a failed probe or a cache miss must fail CI.
+if (win || process.env.RUNNER_OS === "Windows") {
+  test("Windows NTFS cache detects same-size changes after resetting mtime", async (t) => {
+    assert.equal(process.platform, "win32");
+    const { snapshots, write, path } = await fixture(t);
+    const file = path("cache.txt");
+    const mtime = new Date(Date.UTC(2020, 0, 1));
+    const stat = () => lstatSync(file, { bigint: true });
+    write("cache.txt", "before");
+    utimesSync(file, mtime, mtime);
+    const initial = stat();
+    assert.ok(initial.ctimeNs > 0n && initial.ino !== 0n);
+    // Both samples must be outside the freshness window. This exercises the
+    // ChangeTime comparison, not just the recent-write fallback.
+    await delay(2100);
+    const before = await snapshots.take();
+    let hits = -1;
+    const onProgress = (p: { cached: number }) => {
+      hits = p.cached;
+    };
+    assert.equal((await snapshots.take({ onProgress })).id, before.id);
+    assert.equal(hits, 1, "expected a real NTFS cache hit");
+    write("cache.txt", "edited");
+    utimesSync(file, mtime, mtime);
+    const edited = stat();
+    assert.equal(edited.size, initial.size);
+    assert.equal(edited.ino, initial.ino);
+    assert.equal(edited.mtimeNs, initial.mtimeNs);
+    assert.notEqual(edited.ctimeNs, initial.ctimeNs);
+    await delay(2100);
+    const after = await snapshots.take({ onProgress });
+    assert.equal(hits, 0);
+    const diff = await snapshots.diff(before.id, after.id, "cache.txt");
+    assert.equal(diff.before, "before");
+    assert.equal(diff.after, "edited");
+  });
+}

@@ -10,6 +10,7 @@ import {
   canonical,
   host,
   keyForRoot,
+  localNtfsDevice,
   native,
   prepareDataDir,
   retry,
@@ -147,6 +148,7 @@ export class Snapshots {
   private readonly max: number;
   private busy = false;
   private links = true;
+  private ntfsDevice?: bigint;
   private constructor(root: string, data: string, options: SnapshotOptions) {
     this.root = root;
     this.directory = data;
@@ -162,6 +164,7 @@ export class Snapshots {
     const snapshots = new Snapshots(root, join(data, key), options);
     await snapshots.store.init();
     snapshots.links = await canCreateLinks(snapshots.directory);
+    snapshots.ntfsDevice = await localNtfsDevice(root);
     return snapshots;
   }
   private async exclusive<T>(fn: () => Promise<T>) {
@@ -200,7 +203,7 @@ export class Snapshots {
     if (await this.pending()) throw new Error("recovery_pending");
     const base = await this.base();
     const next: Snapshot = { id: randomUUID(), files: [], skipped: [] };
-    const stream = scan(this.root, this.max, next, this.links, options, base);
+    const stream = scan(this.root, this.max, next, this.links, options, base, this.ntfsDevice);
     const first = await stream.next();
     let progress = first.done ? first.value : undefined;
     async function* inputs() {
@@ -276,6 +279,7 @@ export class Snapshots {
         this.links,
         {},
         await this.base(),
+        this.ntfsDevice,
       )) {
       }
       const done = new Set(undonePaths);

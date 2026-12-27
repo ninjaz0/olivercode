@@ -59,19 +59,21 @@ function fingerprint(s: BigIntStats) {
   return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join(":");
 }
 // A write in the same timestamp bucket as a prior read might leave identical
-// metadata. Reject both recent files and readings made in that bucket. Windows
-// ctime can denote creation; a matching mtime there is not proof of identity.
+// metadata. Reject both recent files and readings made in that bucket.
+// Node 24/libuv exposes Windows ChangeTime as ctime, distinct from birthtime.
+// A missing FILETIME (0 ticks since 1601) may become negative Unix time.
 export function reusable(
   s: BigIntStats,
   previous: Item | undefined,
   now: number,
   platform: NodeJS.Platform = process.platform,
+  ntfsDevice?: bigint,
 ) {
   if (
-    platform === "win32" ||
+    (platform === "win32" && (!ntfsDevice || ntfsDevice !== s.dev)) ||
     !previous?.sampled ||
     !s.ino ||
-    !s.ctimeNs ||
+    s.ctimeNs <= 0n ||
     !s.mtimeNs ||
     !s.isFile() ||
     previous.stamp !== fingerprint(s)
@@ -80,7 +82,13 @@ export function reusable(
   let latest = s.ctimeNs;
   if (s.mtimeNs > latest) latest = s.mtimeNs;
   const bucket =
-    latest % 1000000000n === 0n ? 2000000000n : latest % 1000000n === 0n ? 1000000n : 1000n;
+    latest % 1000000000n === 0n
+      ? 2000000000n
+      : platform === "win32"
+        ? 1000000000n
+        : latest % 1000000n === 0n
+          ? 1000000n
+          : 1000n;
   return (
     latest + 1000000000n < BigInt(now) * 1000000n &&
     latest + bucket < BigInt(previous.sampled) * 1000000n
@@ -156,6 +164,7 @@ export async function* scan(
   links: boolean,
   options: CaptureOptions = {},
   base?: Snapshot,
+  ntfsDevice?: bigint,
 ) {
   const progress: SnapshotProgress = {
     phase: options.phase ?? "before",
@@ -243,7 +252,7 @@ export async function* scan(
             continue;
           }
           const prior = old.get(path);
-          if (prior && reusable(info, prior, Date.now())) {
+          if (prior && reusable(info, prior, Date.now(), process.platform, ntfsDevice)) {
             snapshot.files.push(prior);
             progress.cached++;
           } else {
