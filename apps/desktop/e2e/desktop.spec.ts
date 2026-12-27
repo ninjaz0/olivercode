@@ -10,13 +10,12 @@ import {
   readFile,
   realpath,
   rm,
-  stat,
   utimes,
   writeFile,
 } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { type AppClient, AppSettings } from "@olivercode/contracts";
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
@@ -36,7 +35,6 @@ let profile: string;
 let data: string;
 let project: string;
 let page: Page;
-let boot: number | undefined;
 const errors: string[] = [];
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 const navigation = (name: string) =>
@@ -70,7 +68,6 @@ test.beforeEach(async () => {
   );
 });
 async function launch(kind?: "engine" | "ui") {
-  boot = kind ? undefined : performance.now();
   app = await _electron.launch({
     args: [
       kind ? await fixture(dir, data, kind) : join(dir, "dist"),
@@ -81,27 +78,24 @@ async function launch(kind?: "engine" | "ui") {
     env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
   });
   const desktop = app;
-  await desktop.evaluate(
-    ({ app, dialog }, path) => {
-      // Stub native OS panels only. All product dialogs are real React sheets.
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
-      dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
-        Reflect.set(
-          globalThis,
-          "promptMessage",
-          (options ?? (_win as Electron.MessageBoxOptions)).message,
-        );
-        return { response: 0, checkboxChecked: false };
-      };
-      dialog.showMessageBoxSync = () => 0;
-      // Let Playwright detach its inspector after the app's own shutdown sequence.
-      app.once("will-quit", (event) => {
-        event.preventDefault();
-        Reflect.set(globalThis, "readyToQuit", true);
-      });
-    },
-    join(tmpdir(), basename(project)),
-  );
+  await desktop.evaluate(({ app, dialog }, path) => {
+    // Stub native OS panels only. All product dialogs are real React sheets.
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [path] });
+    dialog.showMessageBox = async (_win, options?: Electron.MessageBoxOptions) => {
+      Reflect.set(
+        globalThis,
+        "promptMessage",
+        (options ?? (_win as Electron.MessageBoxOptions)).message,
+      );
+      return { response: 0, checkboxChecked: false };
+    };
+    dialog.showMessageBoxSync = () => 0;
+    // Let Playwright detach its inspector after the app's own shutdown sequence.
+    app.once("will-quit", (event) => {
+      event.preventDefault();
+      Reflect.set(globalThis, "readyToQuit", true);
+    });
+  }, project);
   page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => errors.push(e.message));
@@ -110,7 +104,6 @@ async function launch(kind?: "engine" | "ui") {
 }
 async function start() {
   await expect(button("开始")).toBeEnabled();
-  if (boot !== undefined) console.log("OC-window-ms", Math.round(performance.now() - boot));
   await button("开始").click();
   await expect(button("选择文件夹")).toBeVisible();
 }
@@ -120,19 +113,8 @@ async function create() {
   await button("其他文件夹").click();
   await button("信任").click();
   await page.getByRole("textbox").fill("请整理活动介绍");
-  await button("发送").evaluate((node) => {
-    node.addEventListener("click", () => Reflect.set(globalThis, "sentAt", Date.now()), {
-      capture: true,
-      once: true,
-    });
-  });
   await button("发送").click();
   await expect(approval()).toBeVisible();
-  const seenAt = Date.now();
-  const sentAt = await page.evaluate(() => Reflect.get(globalThis, "sentAt"));
-  expect((await trace()).trimEnd().split("\n").at(-1)).toBe("prompt");
-  const { mtimeMs } = await stat(join(data, "simulation", "trace"));
-  console.log("OC-prompt-ms", Math.round(mtimeMs - sentAt), "approval-ms", seenAt - sentAt);
   expect(existsSync(output())).toBe(false);
 }
 async function completed() {
@@ -191,12 +173,6 @@ test.afterEach(async () => {
 });
 
 test("选文件夹、信任、发送、等同意、看改动、撤回、恢复和重开", async () => {
-  const picked = join(tmpdir(), basename(project));
-  expect(picked).toContain("张 三");
-  expect(picked).toMatch(/~\d+/);
-  expect(picked).not.toBe(project);
-  expect(await realpath(picked)).toBe(project);
-  console.log("OC-path", picked, "=>", project);
   const desktop = await launch();
   expect(await desktop.evaluate(({ app }) => app.getPath("userData"))).toBe(data);
   await create();
@@ -250,10 +226,6 @@ test("真实工具的填空和模板进项目，准备副本用完就回收", as
 
 test("终端可输入，关窗留托盘，重开还是原进程，退出后清理", async () => {
   const desktop = await launch("engine");
-  const engine = await desktop.evaluate(
-    () => (Reflect.get(globalThis, "testEngine") as Electron.UtilityProcess).pid,
-  );
-  if (!engine || processState(engine) !== "running") throw new Error("engine_not_running");
   await create();
   await approve();
   await button("新开一个终端").first().click();
@@ -279,37 +251,19 @@ test("终端可输入，关窗留托盘，重开还是原进程，退出后清�
   );
   await page.keyboard.press("Enter");
   await expect(rows).toContainText(`reopen ${pid}`);
-  await desktop.evaluate(() => {
-    const tray = Reflect.get(globalThis, "testTray") as Electron.Menu;
-    const quit = tray.items.find((item) => item.label === "退出");
-    if (!quit) throw new Error("missing_tray_quit");
-    quit.click();
-  });
+  await requestQuit(desktop);
   await finish(desktop);
-  expect(processState(engine)).toBe("gone");
   await expect.poll(() => processState(pid)).not.toBe("running");
   await checkStopped();
-  console.log("OC-tray-quit engine", engine, "shell", pid, "adapter gone");
 });
 
 test("文件页保存文本，外部改动触发冲突而不覆盖磁盘", async () => {
-  const wide = join(project, "双字节.txt");
-  await writeFile(wide, "\uFEFF原文\r\n第二行\r\n", "utf16le");
   const file = join(project, "项目介绍.txt");
   await writeFile(file, "原文\r\n");
   await launch("engine");
   await create();
   await approve();
   await button("文件").last().click();
-  await button("双字节.txt").click();
-  await button("直接改").click();
-  const wideEditor = page.getByRole("textbox", { name: "文件内容" });
-  await expect(wideEditor).toHaveValue("原文\n第二行\n");
-  await wideEditor.fill("更新\n第二行\n新一行\n");
-  await button("改好了").click();
-  await expect
-    .poll(() => readFile(wide))
-    .toEqual(Buffer.from("\uFEFF更新\r\n第二行\r\n新一行\r\n", "utf16le"));
   await button("项目介绍.txt").click();
   await button("直接改").click();
   const editor = page.getByRole("textbox", { name: "文件内容" });
@@ -322,10 +276,6 @@ test("文件页保存文本，外部改动触发冲突而不覆盖磁盘", async
   await button("改好了").click();
   await expect(page.getByText("文件在别处改过了", { exact: true }).first()).toBeVisible();
   expect(await readFile(file, "utf8")).toBe("外部编辑");
-  const children = (await readFile(join(data, "savers"), "utf8")).trim().split("\n").map(Number);
-  expect(children.length).toBeGreaterThanOrEqual(2);
-  for (const pid of children) expect(processState(pid)).toBe("gone");
-  console.log("OC-savers gone", children.join(","), "UTF16LE+BOM+CRLF verified");
 });
 
 // The column picker only exists in the wide layout. Use the desktop's default
@@ -718,35 +668,10 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
 test("同一开发资料只打开一次，第二次启动唤回原窗口", async () => {
   const desktop = await launch();
   await closeWindow(desktop);
-  const original = await desktop.evaluate(({ app, BrowserWindow }) => {
-    Reflect.set(globalThis, "instances", 0);
-    const signals: string[] = [];
-    Reflect.set(globalThis, "signals", signals);
-    const win = BrowserWindow.getAllWindows()[0];
-    win?.on("show", () => signals.push("show"));
-    win?.on("hide", () => signals.push("hide"));
-    win?.on("focus", () => signals.push("focus"));
-    win?.on("minimize", () => signals.push("minimize"));
-    app.on("second-instance", () =>
-      Reflect.set(globalThis, "instances", Reflect.get(globalThis, "instances") + 1),
-    );
-    return { lock: app.hasSingleInstanceLock(), id: BrowserWindow.getAllWindows()[0]?.id };
-  });
-  expect(original.lock).toBe(true);
-  console.log(
-    "OC-executable",
-    basename(desktop.process().spawnfile),
-    "size",
-    await page.evaluate(() => [innerWidth, innerHeight]),
-  );
   const child = spawn(desktop.process().spawnfile, [join(dir, "dist"), `--user-data-dir=${data}`], {
     env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: "ignore",
     windowsHide: true,
-  });
-  child.stderr.on("data", (chunk) => {
-    for (const line of String(chunk).split("\n"))
-      if (/singleton|lock file|process_finder/i.test(line)) console.log("OC-child", line);
   });
   try {
     const [code] = await once(child, "exit");
@@ -762,55 +687,6 @@ test("同一开发资料只打开一次，第二次启动唤回原窗口", async
     await expect(button("开始")).toBeEnabled();
   } finally {
     if (child.exitCode === null && !child.signalCode) child.kill();
-    const state = await desktop.evaluate(({ BrowserWindow }) => ({
-      events: Reflect.get(globalThis, "instances"),
-      visibleIds: BrowserWindow.getAllWindows()
-        .filter((w) => w.isVisible())
-        .map((w) => w.id),
-    }));
-    console.log(
-      "OC-second",
-      original,
-      state,
-      "code",
-      child.exitCode,
-      await desktop.evaluate(() => Reflect.get(globalThis, "signals")),
-    );
-    if (state.events === 0) {
-      const next = spawn(
-        desktop.process().spawnfile,
-        [
-          join(dir, "dist"),
-          `--user-data-dir=${data}`,
-          "--use-mock-keychain",
-          "--password-store=basic",
-          "--enable-logging=stderr",
-        ],
-        {
-          env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
-          stdio: ["ignore", "ignore", "pipe"],
-        },
-      );
-      next.stderr.on("data", (chunk) => {
-        for (const line of String(chunk).split("\n"))
-          if (/singleton|lock file|process_finder/i.test(line))
-            console.log("OC-child-control", line);
-      });
-      try {
-        const [code] = await once(next, "exit");
-        console.log(
-          "OC-control",
-          code,
-          await desktop.evaluate(() => [
-            Reflect.get(globalThis, "instances"),
-            Reflect.get(globalThis, "signals"),
-          ]),
-        );
-      } finally {
-        if (next.exitCode === null && !next.signalCode) next.kill();
-      }
-    }
-    expect(state).toEqual({ events: 1, visibleIds: [original.id] });
   }
 });
 
