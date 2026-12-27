@@ -1,0 +1,256 @@
+import { randomUUID } from "node:crypto";
+import type { AgentEvent } from "@olivercode/agents";
+import {
+  type Command,
+  Entry,
+  type Receipt,
+  Task,
+  type TaskState,
+  Turn,
+} from "@olivercode/contracts";
+import { pathKey } from "./paths.ts";
+import { active, transition } from "./state.ts";
+import type { Project, Status, Store, TurnRecord } from "./store.ts";
+
+export function requireValue<T>(value: T | null | undefined, code = "not_found"): T {
+  if (value === undefined || value === null) throw new Error(code);
+  return value;
+}
+export function entryBase(task: Task) {
+  return { taskId: task.taskId, turnId: task.turnId, entryId: randomUUID(), at: Date.now() };
+}
+export type InputCommand = Extract<Command, { type: "approve" | "answer" }>;
+export function outstanding(entries: Entry[]) {
+  return entries.filter(
+    (e) =>
+      (e.kind === "approval" && e.approval.status === "pending") ||
+      (e.kind === "question" && e.question.status === "pending"),
+  );
+}
+export function answerEntry(source: Entry[], input: InputCommand): Entry {
+  for (const entry of outstanding(source)) {
+    if (
+      input.type === "approve" &&
+      entry.kind === "approval" &&
+      entry.approval.requestId === input.requestId
+    ) {
+      if (!entry.approval.options.some((o) => o.optionId === input.optionId))
+        throw new Error("unknown_option");
+      return {
+        ...entry,
+        approval: { ...entry.approval, status: "answered", selected: input.optionId },
+      };
+    }
+    if (
+      input.type === "answer" &&
+      entry.kind === "question" &&
+      entry.question.requestId === input.requestId
+    ) {
+      return {
+        ...entry,
+        question: { ...entry.question, status: "answered", answer: input.answer ?? undefined },
+      };
+    }
+  }
+  throw new Error("stale_request");
+}
+function cancelEntry(entry: Entry, id?: string): Entry | undefined {
+  if (
+    !id &&
+    entry.kind === "tool" &&
+    (entry.status === "pending" || entry.status === "in_progress")
+  )
+    return { ...entry, status: "cancelled" };
+  if (
+    entry.kind === "approval" &&
+    entry.approval.status === "pending" &&
+    (!id || entry.approval.requestId === id)
+  )
+    return { ...entry, approval: { ...entry.approval, status: "cancelled" } };
+  if (
+    entry.kind === "question" &&
+    entry.question.status === "pending" &&
+    (!id || entry.question.requestId === id)
+  )
+    return { ...entry, question: { ...entry.question, status: "cancelled" } };
+}
+
+export class Ledger {
+  readonly db: Store;
+  constructor(db: Store) {
+    this.db = db;
+  }
+  task(id: string) {
+    return requireValue(this.db.get("tasks", id));
+  }
+  turn(taskId: string, id: string) {
+    const row = requireValue(this.db.get("turns", id));
+    if (row.turn.taskId !== taskId) throw new Error("not_found");
+    return row;
+  }
+  project(projectDir: string): Project {
+    return (
+      this.db.get("projects", pathKey(projectDir)) ?? {
+        projectDir,
+        trusted: false,
+        recoveryPending: false,
+      }
+    );
+  }
+  saveProject(project: Project) {
+    this.db.put("projects", pathKey(project.projectDir), project);
+    this.db.publish({ type: "project", ...project });
+  }
+  saveAgent(agent: Status) {
+    this.db.put("agents", agent.status.agentId, agent);
+    this.db.publish({ type: "agent", ...agent });
+  }
+  saveTask(task: Task) {
+    task.updatedAt = Date.now();
+    this.db.put("tasks", task.taskId, Task.parse(task));
+    this.db.publish({ type: "task", task });
+  }
+  saveTurn(row: TurnRecord) {
+    Turn.parse(row.turn);
+    this.db.put("turns", row.turn.turnId, row, row.turn.taskId);
+    this.db.publish({ type: "turn", turn: row.turn });
+  }
+  saveEntry(entry: Entry) {
+    this.db.put("entries", entry.entryId, Entry.parse(entry), entry.taskId);
+    this.db.publish({ type: "entry", entry });
+  }
+  receipt(command: Command, status: Receipt["status"], details: Partial<Receipt> = {}): Receipt {
+    const receipt: Receipt = {
+      type: "receipt",
+      commandId: command.commandId,
+      status,
+      taskId:
+        command.type === "fork"
+          ? command.newTaskId
+          : "taskId" in command
+            ? command.taskId
+            : undefined,
+      ...details,
+    };
+    this.db.put("commands", command.commandId, { command, receipt });
+    this.db.publish({ type: "receipt", receipt });
+    return receipt;
+  }
+  move(task: Task, row: TurnRecord, to: TaskState) {
+    task.state = transition(task.state, to);
+    row.turn.state = task.state;
+    this.saveTask(task);
+    this.saveTurn(row);
+  }
+  refreshWaiting(task: Task) {
+    const first = outstanding(this.db.all("entries", task.taskId))[0];
+    const state =
+      first?.kind === "approval" ? "awaiting_approval" : first ? "awaiting_answer" : "running";
+    if (task.state !== state) this.move(task, this.turn(task.taskId, task.turnId), state);
+  }
+  finish(task: Task, to: TaskState, reason: string, resetsAt?: string) {
+    const row = this.turn(task.taskId, task.turnId);
+    for (const e of this.db.all("entries", task.taskId)) {
+      const cancelled = cancelEntry(e);
+      if (cancelled) this.saveEntry(cancelled);
+    }
+    task.reason = reason;
+    task.resetsAt = resetsAt;
+    Object.assign(row.turn, { endedAt: Date.now(), reason, resetsAt });
+    this.move(task, row, to);
+    const intent = requireValue(this.db.get("commands", row.plan.commandId));
+    this.receipt(
+      intent.command,
+      to === "interrupted" ? "interrupted" : to === "failed" ? "failed" : "done",
+      to === "failed" ? { error: reason } : {},
+    );
+  }
+  interrupt() {
+    this.db.transaction(() => {
+      for (const task of this.db.all("tasks"))
+        if (active(task.state) || task.state === "queued")
+          this.finish(task, "interrupted", "interrupted");
+      for (const intent of this.db.all("commands"))
+        if (intent.receipt.status === "accepted") this.receipt(intent.command, "interrupted");
+    });
+  }
+  agentEvent(taskId: string, turnId: string, event: AgentEvent) {
+    const task = this.task(taskId);
+    if (!active(task.state) || task.turnId !== turnId) return;
+    const base = entryBase(task);
+    this.db.transaction(() => {
+      switch (event.type) {
+        case "message":
+          this.saveEntry({
+            ...base,
+            kind: "message",
+            role: event.role,
+            text: event.text,
+            messageId: event.messageId,
+          });
+          break;
+        case "file":
+          this.saveEntry({ ...base, kind: "file", path: event.path });
+          break;
+        case "cursor": {
+          const previous = this.db
+            .all("entries", taskId)
+            .find(
+              (e) =>
+                e.turnId === turnId &&
+                e.kind === "cursor" &&
+                e.cursor.cursorId === event.cursor.cursorId,
+            );
+          this.saveEntry({ ...(previous ?? base), kind: "cursor", cursor: event.cursor });
+          break;
+        }
+        case "tool": {
+          const previous = this.db
+            .all("entries", taskId)
+            .find(
+              (e) => e.turnId === turnId && e.kind === "tool" && e.toolCallId === event.toolCallId,
+            );
+          const tool = previous?.kind === "tool" ? previous : undefined;
+          this.saveEntry({
+            ...(tool ?? base),
+            kind: "tool",
+            title: event.title ?? tool?.title ?? "",
+            toolCallId: event.toolCallId,
+            status: event.status ?? tool?.status ?? "pending",
+            paths: event.paths ?? tool?.paths ?? [],
+          });
+          break;
+        }
+        case "approval":
+          this.saveEntry({ ...base, kind: "approval", approval: event.approval });
+          this.refreshWaiting(task);
+          break;
+        case "question":
+          this.saveEntry({ ...base, kind: "question", question: event.question });
+          this.refreshWaiting(task);
+          break;
+        case "cancel_request": {
+          for (const entry of this.db.all("entries", taskId)) {
+            const cancelled = cancelEntry(entry, event.requestId);
+            if (cancelled) this.saveEntry(cancelled);
+          }
+          this.refreshWaiting(task);
+          break;
+        }
+        case "quota":
+        case "login": {
+          const agent = this.db.get("agents", task.agentId);
+          if (event.type === "quota") {
+            task.quota = event.quota;
+            this.saveTask(task);
+            if (agent) agent.quota = event.quota;
+          } else if (agent) agent.status.login = event.login;
+          if (agent) this.saveAgent(agent);
+          break;
+        }
+        case "end":
+          break; // Completion is published after process cleanup and the final snapshot.
+      }
+    });
+  }
+}

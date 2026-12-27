@@ -1,0 +1,26 @@
+import { join } from "node:path";
+import { testingAgent } from "@olivercode/testing-agent";
+import { openEngine } from "../src/index.ts";
+
+const [root = "", gitPath = ""] = process.argv.slice(2);
+const projectDir = join(root, "project");
+const factory = testingAgent(join(root, "agent"), {
+  turns: [[{ op: "tool" }, { op: "permission" }], [{ op: "text", text: "resumed" }]],
+});
+const engine = await openEngine({
+  dataDir: join(root, "data"),
+  gitPath,
+  agents: new Map([["test", factory]]),
+});
+await engine.request({ type: "trust", projectDir, commandId: "trust" });
+engine.subscribe((event) => {
+  if (event.type === "task" && event.task.state === "awaiting_approval") process.exit(73);
+});
+await engine.request({
+  type: "create",
+  commandId: "create",
+  agentId: "test",
+  taskId: "t",
+  projectDir,
+  text: "start",
+});

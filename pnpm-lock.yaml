@@ -36,6 +36,22 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/engine:
+    dependencies:
+      '@olivercode/agents':
+        specifier: workspace:*
+        version: link:../agents
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@olivercode/snapshots':
+        specifier: workspace:*
+        version: link:../snapshots
+    devDependencies:
+      '@olivercode/testing-agent':
+        specifier: workspace:*
+        version: link:../testing-agent
+
   packages/snapshots:
     dependencies:
       '@olivercode/contracts':

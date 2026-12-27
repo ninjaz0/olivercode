@@ -1,0 +1,14 @@
+{
+  "name": "@olivercode/engine",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@olivercode/agents": "workspace:*",
+    "@olivercode/contracts": "workspace:*",
+    "@olivercode/snapshots": "workspace:*"
+  },
+  "devDependencies": {
+    "@olivercode/testing-agent": "workspace:*"
+  }
+}
