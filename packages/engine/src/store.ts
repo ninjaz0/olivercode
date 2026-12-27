@@ -70,6 +70,12 @@ const migrations = [
    UPDATE records SET body=json_remove(json_set(body, '$.undoStack', json_array(json_extract(body,'$.undo')), '$.turn.canRedo',json('true')), '$.undo')
    WHERE bucket='turns' AND json_extract(body,'$.turn.undone')=1 AND json_type(body,'$.undo')='object';`,
 ];
+export function firstSentence(text: string) {
+  const trimmed = text.trim();
+  return Array.from(trimmed.split(/[。！？!?\r\n]|\.(?=\s|$)/u, 1)[0] || trimmed)
+    .slice(0, 80)
+    .join("");
+}
 export function digest(command: Command) {
   const json = JSON.stringify(command, (_key, v) =>
     v && typeof v === "object" && !Array.isArray(v)
@@ -128,10 +134,16 @@ export function sqlite(
       });
       if (version < 3) {
         const update = db.prepare("UPDATE records SET body=? WHERE bucket=? AND id=?");
+        const firstUser = db.prepare(`SELECT json_extract(body,'$.text') AS text FROM records
+          WHERE bucket='entries' AND owner=? AND json_extract(body,'$.role')='user' ORDER BY rowid LIMIT 1`);
         for (const row of db
           .prepare("SELECT bucket,id,body FROM records WHERE bucket IN ('tasks','turns')")
           .all()) {
           const old = decode(row);
+          if (row.bucket === "tasks" && !old.title) {
+            const text = firstUser.get(String(row.id))?.text;
+            if (typeof text === "string") old.title = firstSentence(text);
+          }
           const next =
             row.bucket === "tasks" ? Task.parse(old) : { ...old, turn: Turn.parse(old.turn) };
           update.run(JSON.stringify(next), String(row.bucket), String(row.id));

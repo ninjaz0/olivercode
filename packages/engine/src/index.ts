@@ -18,7 +18,7 @@ import { answerEntry, entryBase, Ledger, requireValue } from "./ledger.ts";
 import { overlaps, pathKey } from "./paths.ts";
 import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
 import { active, transition } from "./state.ts";
-import { digest, type Plan, sqlite } from "./store.ts";
+import { digest, firstSentence, type Plan, sqlite } from "./store.ts";
 
 export interface EngineOptions {
   dataDir: string;
@@ -237,11 +237,19 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (!project.trusted) throw new Error("untrusted_project");
       if (db.all("projects").some((p) => p.recoveryPending && overlaps(p.projectDir, projectDir)))
         throw new Error("recovery_pending");
-      const text =
-        c.text ??
-        (old && !old.sessionId
-          ? ledger.turn(old.taskId, old.turnId).plan.text
-          : "请从上次中断的地方继续，先检查已完成的工作。");
+      const prior = old && ledger.turn(old.taskId, old.turnId);
+      // Only retry the original message when no session was ever established.
+      // An undo also clears task.sessionId, but must never replay discarded work.
+      const retry =
+        c.type === "continue" &&
+        !c.text &&
+        prior &&
+        !prior.turn.sessionId &&
+        !prior.turn.undone &&
+        !prior.turn.undonePaths.length
+          ? prior.plan
+          : undefined;
+      const text = c.text ?? retry?.text ?? "请从上次中断的地方继续，先检查已完成的工作。";
       let plan: Plan = { commandId: c.commandId, text };
       if (old) {
         if (old.state === "queued" || active(old.state)) throw new Error("invalid_transition");
@@ -259,12 +267,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           plan = { commandId: c.commandId, ...continuation(ledger, old, text) };
         }
       }
-      plan.attachments = "attachments" in c ? c.attachments : undefined;
-      if (c.type === "continue" && old && !old.sessionId && !c.text) {
-        const original = ledger.turn(old.taskId, old.turnId);
-        if (!original.turn.undone && !original.turn.undonePaths.length)
-          plan.attachments = original.plan.attachments;
-      }
+      plan.attachments = "attachments" in c ? c.attachments : retry?.attachments;
       if (
         !fresh &&
         old &&
@@ -276,13 +279,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         plan.rebuilt = true;
       const settings = { ...old?.settings, ...("settings" in c ? c.settings : undefined) };
       const title =
-        c.type === "create" && c.title
-          ? c.title.trim()
-          : fresh
-            ? Array.from(text.trim().split(/[。！？!?\r\n]|\.(?=\s|$)/u, 1)[0] || text.trim())
-                .slice(0, 80)
-                .join("")
-            : old?.title;
+        c.type === "create" && c.title ? c.title.trim() : fresh ? firstSentence(text) : old?.title;
       const now = Date.now(),
         turnId = randomUUID();
       const task = Task.parse({

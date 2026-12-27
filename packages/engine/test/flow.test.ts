@@ -924,3 +924,52 @@ for (const idle of [undefined, 30000, 150]) {
     for (const child of starts()) assert.notEqual(processState(child), "running");
   });
 }
+
+test("continue after partial undo of an interrupted task never resubmits discarded instructions", async (t) => {
+  const { send, trust, wait, projectDir } = await fixture(t, {
+    turns: [
+      [
+        { op: "write", name: "a", text: "A" },
+        { op: "write", name: "b", text: "B" },
+        { op: "permission" },
+      ],
+      [{ op: "echo" }],
+    ],
+  });
+  await trust();
+  await send({
+    type: "create",
+    commandId: "create",
+    taskId: "t",
+    projectDir,
+    agentId: "test",
+    text: "discarded request",
+  });
+  await wait("awaiting_approval");
+  await send({ type: "stop", taskId: "t", commandId: "stop" });
+  const { task } = await wait("stopped");
+  await send({ type: "undo", paths: ["a"], taskId: "t", commandId: "undo", turnId: task.turnId });
+  await send({ type: "continue", taskId: "t", commandId: "continue" });
+  const result = await wait("completed");
+  const echo = result.entries.findLast((e) => e.kind === "message" && e.role === "assistant");
+  assert.ok(echo?.kind === "message");
+  assert.doesNotMatch(echo.text, /discarded request/);
+  assert.notEqual(result.task.sessionId, task.sessionId);
+});
+
+test("unsupported images fail the turn explicitly and never reach the prompt", async (t) => {
+  const { trust, send, projectDir, agentDir, wait } = await fixture(t, { turns: [], basic: true });
+  await trust();
+  await send({
+    type: "create",
+    commandId: "c",
+    agentId: "test",
+    taskId: "t",
+    projectDir,
+    text: "test",
+    attachments: [{ type: "image", data: "AQ==", mimeType: "image/png" }],
+  });
+  const result = await wait("failed");
+  assert.equal(result.task.reason, "unsupported_image");
+  assert.ok(!trace(agentDir).includes("prompt"));
+});

@@ -82,3 +82,72 @@ test("migration, transaction rollback and committed event order", (t) => {
   assert.deepEqual(upgraded.replay(0, 100), []);
   upgraded.close();
 });
+
+test("v2 migration derives old titles, keeps undo backups and assigns command ownership", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "upgrade-"));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const path = join(root, "engine.sqlite");
+  sqlite(path, () => {}).close();
+  const old = new DatabaseSync(path);
+  const save = old.prepare("INSERT INTO records(bucket,id,owner,body) VALUES(?,?,?,?)");
+  const identity = { taskId: "t", turnId: "turn", state: "completed" };
+  save.run(
+    "tasks",
+    "t",
+    null,
+    JSON.stringify({
+      ...identity,
+      agentId: "test",
+      projectDir: root,
+      workDir: root,
+      quota: { kind: "unknown" },
+      createdAt: 1,
+      updatedAt: 2,
+    }),
+  );
+  save.run(
+    "entries",
+    "first",
+    "t",
+    JSON.stringify({
+      ...identity,
+      entryId: "first",
+      at: 1,
+      kind: "message",
+      role: "user",
+      text: "整理图片。然后生成摘要",
+    }),
+  );
+  save.run(
+    "turns",
+    "turn",
+    "t",
+    JSON.stringify({
+      turn: { ...identity, startedAt: 1, undone: true, skipped: [] },
+      plan: { text: "test", commandId: "first" },
+      undo: { id: "j", backup: "saved", paths: ["demo"] },
+    }),
+  );
+  save.run(
+    "commands",
+    "first",
+    null,
+    JSON.stringify({
+      command: { type: "stop", taskId: "t", commandId: "first" },
+      receipt: { taskId: "t", commandId: "first", type: "receipt", status: "done" },
+    }),
+  );
+  old.exec("PRAGMA user_version=2");
+  old.close();
+  const db = sqlite(path, () => {});
+  try {
+    assert.equal(db.get("tasks", "t")?.title, "整理图片");
+    assert.equal(db.get("turns", "turn")?.turn.canRedo, true);
+    assert.equal(db.get("turns", "turn")?.undoStack?.[0]?.backup, "saved");
+    db.transaction(() => db.deleteTask("t"));
+    assert.equal(db.get("commands", "first"), undefined);
+    assert.equal(db.get("retired", "first")?.receipt.status, "done");
+  } finally {
+    db.close();
+  }
+});
