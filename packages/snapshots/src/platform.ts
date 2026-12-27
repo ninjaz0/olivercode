@@ -1,0 +1,88 @@
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
+import { dirname, isAbsolute, relative, sep, win32 } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+export function native(path: string, platform: NodeJS.Platform = process.platform) {
+  return platform === "win32" ? win32.toNamespacedPath(path) : path;
+}
+export function fileMode(mode: number, platform: NodeJS.Platform = process.platform) {
+  return platform !== "win32" && (mode & 0o100) !== 0 ? ("100755" as const) : ("100644" as const);
+}
+export function isGit(name: string) {
+  return /^(?:\.git|git~1)[ .]*(?::.*)?$/i.test(
+    name.normalize("NFC").replace(/[\u200c-\u200f\ufeff]/g, ""),
+  );
+}
+export function validPath(path: string) {
+  return path
+    .split("/")
+    .every(
+      (p) =>
+        p !== "" &&
+        p !== "." &&
+        p !== ".." &&
+        !isGit(p) &&
+        !/[\\\0]/.test(p) &&
+        (process.platform !== "win32" || (!p.includes(":") && !/[ .]$/.test(p))),
+    );
+}
+export function inside(parent: string, child: string) {
+  const rel = relative(parent, child);
+  return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
+}
+export async function canonical(path: string) {
+  if (!isAbsolute(path) || path.split(/[\\/]/).some(isGit)) throw new Error("invalid_root");
+  const root = await realpath(native(path));
+  if (root.split(/[\\/]/).some(isGit) || !(await lstat(native(root))).isDirectory())
+    throw new Error("invalid_root");
+  return root;
+}
+export function code(e: unknown) {
+  return (e as NodeJS.ErrnoException).code;
+}
+export async function stat(path: string) {
+  try {
+    return await lstat(native(path));
+  } catch (e) {
+    if (code(e) === "ENOENT" || code(e) === "ENOTDIR") return;
+    throw e;
+  }
+}
+export async function retry<T>(fn: () => Promise<T>) {
+  for (let i = 0; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= 3 || !["EBUSY", "EPERM", "EACCES"].includes(code(e) ?? "")) throw e;
+      await delay(25 * (i + 1));
+    }
+  }
+}
+export async function syncDir(path: string) {
+  if (process.platform === "win32") return;
+  const dir = await open(path, constants.O_RDONLY);
+  try {
+    await dir.sync();
+  } finally {
+    await dir.close();
+  }
+}
+export async function atomicJson(path: string, data: unknown) {
+  const tmp = `${path}.${randomUUID()}`;
+  await mkdir(dirname(path), { recursive: true });
+  const f = await open(tmp, "wx", 0o600);
+  try {
+    try {
+      await f.writeFile(JSON.stringify(data));
+      await f.sync();
+    } finally {
+      await f.close();
+    }
+    await retry(() => rename(tmp, path));
+    await syncDir(dirname(path));
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}

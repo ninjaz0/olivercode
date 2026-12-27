@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Snapshots } from "../src/index.ts";
+import { fileMode, native, retry, validPath } from "../src/platform.ts";
+
+const win = process.platform === "win32";
+const gitPath =
+  execFileSync(win ? "where.exe" : "which", ["git"], { encoding: "utf8" })
+    .trim()
+    .split(/\r?\n/)[0] ?? "";
+async function fixture(t: TestContext, maxBytes?: number) {
+  const tmp = mkdtempSync(join(tmpdir(), "snapshot-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }));
+  const root = join(tmp, "新 项目");
+  mkdirSync(root);
+  const dataDir = join(tmp, "data");
+  const opts = { root, dataDir, gitPath, maxBytes };
+  const snapshots = await Snapshots.open(opts);
+  const path = (...parts: string[]) => join(root, ...parts);
+  const write = (name: string, data: string | Buffer) => writeFileSync(native(path(name)), data);
+  return { tmp, root, path, write, opts, snapshots };
+}
+
+test("Git isolation, raw bytes, modes, exact renames, binary and empty files, diff and undo of undo", async (t) => {
+  const { tmp, root, path, write, snapshots } = await fixture(t);
+  mkdirSync(path(".git"));
+  write(".git/config", "[broken");
+  write(".git/index", "user index");
+  write(".git/HEAD", "user head");
+  write(".gitattributes", "* text eol=lf filter=evil\n");
+  const config = join(tmp, "config");
+  writeFileSync(
+    config,
+    '[filter "evil"]\n clean = false\n required = true\n[commit]\n gpgSign = true\n[core]\n autocrlf = true\n',
+  );
+  const env = {
+    GIT_DIR: path(".git"),
+    GIT_WORK_TREE: root,
+    GIT_CONFIG_GLOBAL: config,
+    GIT_INDEX_FILE: path(".git/index"),
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "core.hooksPath",
+    GIT_CONFIG_VALUE_0: path(".git"),
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (old === undefined) delete process.env[key];
+      else process.env[key] = old;
+    });
+  }
+  write("中文 文件", "一\r\n二\r\n");
+  write("旧名", "同一个文件");
+  write("empty", "");
+  write("bin", Buffer.from([0xff, 0, 1]));
+  write("run", "x");
+  if (!win) chmodSync(path("run"), 0o755);
+  const before = await snapshots.take();
+  write("中文 文件", "三\r\n");
+  renameSync(path("旧名"), path("新名"));
+  rmSync(path("empty"));
+  write("added", "");
+  write("bin", Buffer.from([0, 2]));
+  if (!win) chmodSync(path("run"), 0o644);
+  const after = await snapshots.take();
+  const changes = await snapshots.changes(before.id, after.id);
+  assert.equal(changes.changes.find((c) => c.path === "新名")?.oldPath, "旧名");
+  assert.equal(changes.changes.find((c) => c.path === "added")?.kind, "renamed");
+  assert.equal((await snapshots.diff(before.id, after.id, "中文 文件")).before, "一\r\n二\r\n");
+  assert.equal(
+    (await snapshots.diff(before.id, after.id, "bin")).before,
+    Buffer.from([255, 0, 1]).toString("base64"),
+  );
+  write("other", "later");
+  const result = await snapshots.restore(before.id, after.id);
+  assert.ok(result.status === "done");
+  assert.deepEqual(readFileSync(path("bin")), Buffer.from([255, 0, 1]));
+  assert.equal(readFileSync(path("中文 文件"), "utf8"), "一\r\n二\r\n");
+  assert.ok(existsSync(path("旧名")) && !existsSync(path("added")));
+  if (!win) assert.ok(lstatSync(path("run")).mode & 0o100);
+  assert.equal(readFileSync(path("other"), "utf8"), "later");
+  await snapshots.restore(result.journal.backup, before.id, { paths: result.journal.paths });
+  assert.ok(existsSync(path("新名")) && existsSync(path("added")));
+  assert.deepEqual(readdirSync(path(".git")).sort(), ["HEAD", "config", "index"]);
+  assert.equal(readFileSync(path(".git/index"), "utf8"), "user index");
+});
+test("nested ignores, large files and default skips cannot become deletions", async (t) => {
+  const { write, path, snapshots } = await fixture(t, 64);
+  mkdirSync(path("nested"));
+  mkdirSync(path("node_modules"));
+  write(".gitignore", "*.tmp\nprivate/\n");
+  write("nested/.gitignore", "!keep.tmp\n");
+  write("nested/keep.tmp", "ok");
+  write("nested/ignored.tmp", "ignored");
+  write("large", "small");
+  const before = await snapshots.take();
+  write("large", "x".repeat(65));
+  write("node_modules/data", "new");
+  write("nested/keep.tmp", "later");
+  const after = await snapshots.take();
+  assert.deepEqual(
+    (await snapshots.changes(before.id, after.id)).changes.map((c) => c.path),
+    ["nested/keep.tmp"],
+  );
+  assert.ok(after.skipped.some((s) => s.path === "large" && s.reason === "too_large"));
+  assert.ok(after.skipped.some((s) => s.path === "node_modules"));
+  await snapshots.restore(before.id, after.id);
+  assert.equal(readFileSync(path("large")).length, 65);
+  assert.equal(readFileSync(path("nested/keep.tmp"), "utf8"), "ok");
+  assert.equal(existsSync(path(".git")), false);
+});
+test("overwriting a conflict requires an explicit path and its backup can be restored", async (t) => {
+  const { write, path, snapshots } = await fixture(t);
+  write("a", "a");
+  write("b", "b");
+  const before = await snapshots.take();
+  write("a", "A");
+  write("b", "B");
+  const after = await snapshots.take();
+  write("a", "manual");
+  write("c", "later");
+  assert.deepEqual(await snapshots.restore(before.id, after.id), {
+    status: "conflict",
+    conflicts: ["a"],
+  });
+  assert.equal(readFileSync(path("b"), "utf8"), "B");
+  const undo = await snapshots.restore(before.id, after.id, { overwrite: ["a"] });
+  assert.ok(undo.status === "done");
+  write("c", "newer");
+  await snapshots.restore(undo.journal.backup, before.id, { paths: undo.journal.paths });
+  assert.equal(readFileSync(path("a"), "utf8"), "manual");
+  assert.equal(readFileSync(path("c"), "utf8"), "newer");
+});
+test("directory links are never traversed, also when a parent is replaced after the turn", async (t) => {
+  const { tmp, path, write, snapshots } = await fixture(t);
+  const outside = join(tmp, "outside");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "a"), "outside");
+  mkdirSync(path("folder"));
+  write("folder/a", "initial");
+  symlinkSync(outside, path("link"), win ? "junction" : "dir");
+  const before = await snapshots.take();
+  assert.equal(
+    before.files.some((f) => f.path.startsWith("link/")),
+    false,
+  );
+  write("folder/a", "now");
+  rmSync(path("link"));
+  const after = await snapshots.take();
+  rmSync(path("folder"), { recursive: true });
+  symlinkSync(outside, path("folder"), win ? "junction" : "dir");
+  assert.equal((await snapshots.restore(before.id, after.id)).status, "conflict");
+  assert.equal(readFileSync(join(outside, "a"), "utf8"), "outside");
+  if (!win) {
+    rmSync(path("folder"));
+    mkdirSync(path("folder"));
+    write("folder/a", "now");
+    assert.equal((await snapshots.restore(before.id, after.id)).status, "done");
+    assert.equal(readlinkSync(path("link")), outside);
+  }
+});
+test("deep paths and file-directory replacement", async (t) => {
+  const { path, write, snapshots } = await fixture(t);
+  const long = Array(9).fill("abcdefghijklmnopqrstuvwxyz0123456789").join("/");
+  mkdirSync(native(path(long)), { recursive: true });
+  write(`${long}/test`, "deep");
+  write("change", "file");
+  const before = await snapshots.take();
+  rmSync(path("change"));
+  mkdirSync(path("change"));
+  write("change/x", "inside");
+  write(`${long}/test`, "changed");
+  const after = await snapshots.take();
+  await snapshots.restore(before.id, after.id);
+  assert.equal(readFileSync(native(path(`${long}/test`)), "utf8"), "deep");
+  assert.equal(readFileSync(path("change"), "utf8"), "file");
+});
+for (const direction of ["finish", "rollback"] as const)
+  test(`abrupt process exit halfway through restore: ${direction}`, async (t) => {
+    const { path, write, opts, snapshots } = await fixture(t);
+    for (const name of ["a", "b", "c"]) write(name, "old");
+    const left = await snapshots.take();
+    for (const name of ["a", "b", "c"]) write(name, "new");
+    const right = await snapshots.take();
+    const crash = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL("./power-loss.ts", import.meta.url)),
+        opts.root,
+        opts.dataDir,
+        gitPath,
+        left.id,
+        right.id,
+      ],
+      { encoding: "utf8", timeout: 15000 },
+    );
+    assert.equal(crash.status, 72, crash.stderr);
+    const reopened = await Snapshots.open(opts);
+    assert.ok(await reopened.pending());
+    await assert.rejects(reopened.take(), /recovery_pending/);
+    await reopened.recover(direction);
+    assert.equal(await reopened.pending(), undefined);
+    for (const name of ["a", "b", "c"])
+      assert.equal(readFileSync(path(name), "utf8"), direction === "finish" ? "old" : "new");
+  });
+test("seeded randomized changes round trip byte for byte", async (t) => {
+  const { path, write, snapshots } = await fixture(t);
+  let seed = 0xceed;
+  const rand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed;
+  };
+  const files = Array.from({ length: 9 }, (_, i) => `文 ${i}`);
+  const read = () => files.map((f) => (existsSync(path(f)) ? readFileSync(path(f)) : undefined));
+  function mutate() {
+    const name = files[rand() % files.length] ?? "";
+    if (rand() % 4 === 0) rmSync(path(name), { force: true });
+    else write(name, Buffer.from(Array.from({ length: rand() % 90 }, () => rand() % 256)));
+  }
+  for (let round = 0; round < 6; round++) {
+    for (let i = 0; i < 12; i++) mutate();
+    const expected = read();
+    const a = await snapshots.take();
+    for (let i = 0; i < 40; i++) mutate();
+    const b = await snapshots.take();
+    assert.equal((await snapshots.restore(a.id, b.id)).status, "done");
+    assert.deepEqual(read(), expected);
+  }
+});
+test("Windows namespacing, invalid paths, file locks and mode handling", async () => {
+  assert.ok(native("C:\\工作\\file", "win32").startsWith("\\\\?\\"));
+  assert.equal(fileMode(0o755, "win32"), "100644");
+  for (const path of ["../file", "C:\\invalid", "a/.Git/config", "a/GIT~1/config", "./x"])
+    assert.equal(validPath(path), false);
+  let tries = 0;
+  const value = await retry(async () => {
+    if (++tries < 3) throw Object.assign(new Error(), { code: "EBUSY" });
+    return true;
+  });
+  assert.ok(value);
+  assert.equal(tries, 3);
+  await assert.rejects(
+    retry(async () => {
+      throw Object.assign(new Error("locked"), { code: "EPERM" });
+    }),
+    /locked/,
+  );
+});

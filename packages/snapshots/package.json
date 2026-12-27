@@ -1,0 +1,11 @@
+{
+  "name": "@olivercode/snapshots",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@olivercode/contracts": "workspace:*",
+    "ignore": "7.0.18",
+    "zod": "4.6.7"
+  }
+}
