@@ -1,11 +1,21 @@
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { open, readdir, readlink } from "node:fs/promises";
+import {
+  type BigIntStats,
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+} from "node:fs";
+import { lstat, open, readdir, readlink } from "node:fs/promises";
 import { join } from "node:path";
-import { Skip } from "@olivercode/contracts";
+import { setImmediate as yieldIO } from "node:timers/promises";
+import { Skip, type SnapshotProgress } from "@olivercode/contracts";
 import ignore, { type Ignore } from "ignore";
 import { z } from "zod";
-import { fileMode, host, isGit, native, retry, stat, validPath } from "./platform.ts";
+import { fileMode, host, isGit, native, retry, validPath } from "./platform.ts";
 
 export const Item = z.object({
   path: z.string().refine(validPath),
@@ -13,10 +23,18 @@ export const Item = z.object({
   oid: z.string().regex(/^[a-f0-9]{40}$/),
   binary: z.boolean(),
   permissions: z.int().min(0).max(0o777).optional(),
+  stamp: z.string().optional(),
+  sampled: z.number().optional(),
 });
 export type Item = z.infer<typeof Item>;
 export const Snapshot = z.object({ id: z.uuid(), files: z.array(Item), skipped: z.array(Skip) });
 export type Snapshot = z.infer<typeof Snapshot>;
+export interface CaptureOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: SnapshotProgress) => void;
+  phase?: SnapshotProgress["phase"];
+}
+export type Payload = { oid: string; path: string; mode: string; data: Buffer };
 type Rule = { prefix: string; matcher: Ignore };
 const defaults = new Set([
   "node_modules",
@@ -35,51 +53,127 @@ export function same(a?: Item, b?: Item) {
   return a?.oid === b?.oid && a?.mode === b?.mode;
 }
 export function blocked(skips: Skip[], path: string) {
-  return skips.some((s) => s.path === "." || path === s.path || path.startsWith(`${s.path}/`));
+  return skips.some((s) => s.path === "." || s.path === path || path.startsWith(`${s.path}/`));
 }
-async function bytes(path: string, max: number) {
-  const before = await stat(path);
-  if (!before?.isFile() || before.size > max || before.nlink > 1) throw new Error("not_regular");
-  const file = await open(native(path), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+function fingerprint(s: BigIntStats) {
+  return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join(":");
+}
+// A write in the same timestamp bucket as a prior read might leave identical
+// metadata. Reject both recent files and readings made in that bucket. Windows
+// ctime can denote creation; a matching mtime there is not proof of identity.
+export function reusable(
+  s: BigIntStats,
+  previous: Item | undefined,
+  now: number,
+  platform: NodeJS.Platform = process.platform,
+) {
+  if (
+    platform === "win32" ||
+    !previous?.sampled ||
+    !s.ino ||
+    !s.ctimeNs ||
+    !s.mtimeNs ||
+    !s.isFile() ||
+    previous.stamp !== fingerprint(s)
+  )
+    return false;
+  let latest = s.ctimeNs;
+  if (s.mtimeNs > latest) latest = s.mtimeNs;
+  const bucket =
+    latest % 1000000000n === 0n ? 2000000000n : latest % 1000000n === 0n ? 1000000n : 1000n;
+  return (
+    latest + 1000000000n < BigInt(now) * 1000000n &&
+    latest + bucket < BigInt(previous.sampled) * 1000000n
+  );
+}
+async function metadata(path: string) {
   try {
-    const check = await file.stat();
-    if (check.dev !== before.dev || check.ino !== before.ino || check.size !== before.size)
-      throw new Error("file_changed");
+    return await lstat(native(path), { bigint: true });
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+    throw error;
+  }
+}
+async function bytes(path: string, before: BigIntStats, max: number) {
+  if (!before.isFile() || before.size > max || before.nlink > 1) throw new Error("not_regular");
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0);
+  if (before.size <= 65536) {
+    const fd = openSync(native(path), flags);
+    try {
+      const stamp = fingerprint(before);
+      if (fingerprint(fstatSync(fd, { bigint: true })) !== stamp) throw new Error("file_changed");
+      const data = readFileSync(fd);
+      if (
+        BigInt(data.length) !== before.size ||
+        fingerprint(fstatSync(fd, { bigint: true })) !== stamp
+      )
+        throw new Error("file_changed");
+      return data;
+    } finally {
+      closeSync(fd);
+    }
+  }
+  const file = await open(native(path), flags);
+  try {
+    const key = fingerprint(before);
+    if (fingerprint(await file.stat({ bigint: true })) !== key) throw new Error("file_changed");
     const data = await file.readFile();
-    const after = await file.stat();
-    if (data.length !== before.size || after.mtimeMs !== before.mtimeMs)
+    if (
+      BigInt(data.length) !== before.size ||
+      fingerprint(await file.stat({ bigint: true })) !== key
+    )
       throw new Error("file_changed");
     return data;
   } finally {
     await file.close();
   }
 }
-export async function inspect(path: string, name: string, max: number) {
-  const info = await retry(() => stat(path));
+export async function inspect(path: string, name: string, max: number, info?: BigIntStats) {
+  info ??= await retry(() => metadata(path));
   if (!info) return;
-  if (!info.isFile() && !info.isSymbolicLink()) throw new Error("unsupported");
+  if ((!info.isFile() && !info.isSymbolicLink()) || info.nlink > 1) throw new Error("unsupported");
   if (info.size > max) throw new Error("too_large");
-  if (info.nlink > 1) throw new Error("unsupported");
+  const sampled = Date.now();
   const data = info.isSymbolicLink()
     ? await readlink(native(path), { encoding: "buffer" })
-    : await retry(() => bytes(path, max));
-  const mode = info.isSymbolicLink() ? "120000" : fileMode(info.mode);
+    : await retry(() => bytes(path, info as BigIntStats, max));
   const item: Item = {
     path: name,
-    mode,
+    mode: info.isSymbolicLink() ? "120000" : fileMode(Number(info.mode)),
+    permissions: Number(info.mode & 0o777n),
     oid: blobId(data),
-    permissions: info.mode & 0o777,
-    binary: data.includes(0) || !Buffer.from(data.toString()).equals(data),
+    binary: data.includes(0) || !isUtf8(data),
+    stamp: fingerprint(info),
+    sampled,
   };
   return { item, data };
 }
 
-export async function* scan(root: string, max: number, snapshot: Snapshot, links = true) {
+export async function* scan(
+  root: string,
+  max: number,
+  snapshot: Snapshot,
+  links: boolean,
+  options: CaptureOptions = {},
+  base?: Snapshot,
+) {
+  const progress: SnapshotProgress = {
+    phase: options.phase ?? "before",
+    files: 0,
+    bytes: 0,
+    cached: 0,
+    done: false,
+  };
+  const old = new Map(base?.files.map((f) => [f.path, f]));
+  const known = new Set(base?.files.map((f) => f.oid));
   const skip = (path: string, reason: Skip["reason"]) => snapshot.skipped.push({ path, reason });
-  async function* visit(
-    prefix: string,
-    parents: Rule[],
-  ): AsyncGenerator<{ path: string; mode: string; data: Buffer }> {
+  const report = () => {
+    options.onProgress?.({ ...progress });
+    options.signal?.throwIfAborted();
+  };
+  let visited = 0,
+    lastReport = 0;
+  async function* visit(prefix: string, parents: Rule[]): AsyncGenerator<Payload> {
     const dir = join(root, prefix);
     let names: string[];
     try {
@@ -92,14 +186,13 @@ export async function* scan(root: string, max: number, snapshot: Snapshot, links
     if (names.includes(".gitignore")) {
       const file = join(dir, ".gitignore");
       try {
-        if ((await stat(file))?.isFile()) {
-          const patterns = await bytes(file, Math.max(max, 1024 * 1024));
+        const meta = await metadata(file);
+        if (meta?.isFile()) {
+          // Rules are control data. Parse them afresh before considering any cached children.
+          const patterns = await bytes(file, meta, Math.max(max, 1024 * 1024));
           rules = [
             ...parents,
-            {
-              prefix,
-              matcher: ignore({ ignorecase: host.ignoreCase }).add(patterns.toString()),
-            },
+            { prefix, matcher: ignore({ ignorecase: host.ignoreCase }).add(patterns.toString()) },
           ];
         }
       } catch {
@@ -108,6 +201,8 @@ export async function* scan(root: string, max: number, snapshot: Snapshot, links
       }
     }
     for (const name of names.sort()) {
+      if (++visited % 128 === 0) await yieldIO();
+      options.signal?.throwIfAborted();
       const path = prefix + name;
       if (isGit(name) || defaults.has(name.toLowerCase())) {
         skip(path, "ignored");
@@ -118,17 +213,21 @@ export async function* scan(root: string, max: number, snapshot: Snapshot, links
         continue;
       }
       const local = join(dir, name);
+      let directory = false;
+      let payload: Payload | undefined;
       try {
-        const info = await retry(() => stat(local));
-        if (!info) {
-          skip(path, "unreadable");
-          continue;
+        // Bound synchronous work to small batches. Avoid a worker round trip per cache hit.
+        let info: BigIntStats;
+        try {
+          info = lstatSync(native(local), { bigint: true });
+        } catch {
+          info = await retry(() => lstat(native(local), { bigint: true }));
         }
         if (info.isSymbolicLink() && !links) {
           skip(path, "unsupported");
           continue;
         }
-        const directory = info.isDirectory() && !info.isSymbolicLink();
+        directory = info.isDirectory() && !info.isSymbolicLink();
         let ignored = false;
         for (const rule of rules) {
           const test = rule.matcher.test(path.slice(rule.prefix.length) + (directory ? "/" : ""));
@@ -138,22 +237,46 @@ export async function* scan(root: string, max: number, snapshot: Snapshot, links
           skip(path, "ignored");
           continue;
         }
-        if (directory) {
-          yield* visit(`${path}/`, rules);
-          continue;
+        if (!directory) {
+          if (info.size > max) {
+            skip(path, "too_large");
+            continue;
+          }
+          const prior = old.get(path);
+          if (prior && reusable(info, prior, Date.now())) {
+            snapshot.files.push(prior);
+            progress.cached++;
+          } else {
+            const file = await inspect(local, path, max, info);
+            if (!file) {
+              skip(path, "unreadable");
+              continue;
+            }
+            snapshot.files.push(file.item);
+            if (!known.has(file.item.oid))
+              payload = { oid: file.item.oid, path, mode: file.item.mode, data: file.data };
+          }
+          progress.bytes += Number(info.size);
+          progress.files++;
         }
-        const file = await inspect(local, path, max);
-        if (!file) {
-          skip(path, "unreadable");
-          continue;
-        }
-        snapshot.files.push(file.item);
-        yield { path, mode: file.item.mode, data: file.data };
-      } catch (e) {
-        const message = e instanceof Error ? e.message : "";
+      } catch (error) {
+        if (error instanceof TypeError || error instanceof RangeError) throw error;
+        const message = error instanceof Error ? error.message : "";
         skip(path, message === "too_large" || message === "unsupported" ? message : "unreadable");
+        continue;
+      }
+      // Never translate cancellation, callback failures or Git errors into skipped files.
+      if (directory) yield* visit(`${path}/`, rules);
+      if (payload) yield payload;
+      const now = Date.now();
+      if (now - lastReport >= 100) {
+        report();
+        lastReport = now;
       }
     }
   }
+  report();
   yield* visit("", []);
+  options.signal?.throwIfAborted();
+  return progress;
 }

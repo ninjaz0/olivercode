@@ -12,14 +12,17 @@ import {
   renameSync,
   rmSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { Snapshots } from "../src/index.ts";
 import { fileMode, native, platformSettings, retry, validPath } from "../src/platform.ts";
+import { reusable } from "../src/scan.ts";
 
 const win = process.platform === "win32";
 const gitPath =
@@ -337,4 +340,156 @@ test("an invalid data directory leaves the work tree untouched, including throug
   );
   await assert.rejects(Snapshots.open({ ...opts, dataDir: path(".git", "data") }), /invalid_root/);
   assert.deepEqual(readdirSync(root), []);
+});
+
+test("progress, cancellation during import and byte-exact loose objects", async (t) => {
+  const { snapshots, write, path } = await fixture(t);
+  const bytes = Buffer.alloc(2 * 1024 * 1024, 13);
+  write("a", bytes);
+  write("b", "next");
+  const controller = new AbortController();
+  await assert.rejects(
+    snapshots.take({
+      signal: controller.signal,
+      onProgress: (p) => {
+        if (p.files) controller.abort();
+      },
+    }),
+    { name: "AbortError" },
+  );
+  assert.ok(!existsSync(join(snapshots.directory, "latest")));
+  const progress: number[] = [];
+  const before = await snapshots.take({
+    onProgress: (p) => {
+      progress.push(p.files);
+      if (p.done) assert.equal(p.bytes, bytes.length + 4);
+    },
+  });
+  assert.equal(progress[0], 0);
+  assert.equal(progress.at(-1), 2);
+  write("a", "small");
+  const after = await snapshots.take();
+  await snapshots.restore(before.id, after.id);
+  assert.deepEqual(readFileSync(path("a")), bytes);
+});
+test("reopen cache rejects recent files, unreliable Windows ctime, and same-size edits with restored mtime", async (t) => {
+  const { snapshots, write, path, opts } = await fixture(t);
+  write("a", "1234");
+  const when = new Date(Date.now() - 10000);
+  utimesSync(path("a"), when, when);
+  const info = lstatSync(path("a"), { bigint: true });
+  const a = await snapshots.take();
+  const first = a.files[0];
+  assert.ok(first);
+  assert.equal(reusable(info, first, Date.now(), "darwin"), false);
+  assert.equal(
+    reusable(info, { ...first, sampled: Date.now() + 3000 }, Date.now() + 5000, "win32"),
+    false,
+  );
+  await delay(1200);
+  const other = await Snapshots.open(opts);
+  let hits = -1;
+  const b = await other.take({
+    onProgress: (p) => {
+      hits = p.cached;
+    },
+  });
+  assert.equal(b.id, a.id);
+  if (
+    !win &&
+    info.ctimeNs % 1000000n !== 0n &&
+    BigInt(first.sampled ?? 0) * 1000000n > info.ctimeNs + 1000n
+  )
+    assert.equal(hits, 1);
+  write("a", "4321");
+  utimesSync(path("a"), when, when);
+  const c = await other.take({
+    onProgress: (p) => {
+      hits = p.cached;
+    },
+  });
+  assert.equal(hits, 0);
+  assert.equal((await other.diff(b.id, c.id, "a")).after, "4321");
+});
+test("numstat, read-only preview, grouped rename and selection revalidation", async (t) => {
+  const { snapshots, write, path } = await fixture(t);
+  write("一 二", "first\r\nold\r\n");
+  write("old", "move");
+  write("delete", "one\ntwo");
+  write("bin", Buffer.from([0, 1]));
+  const before = await snapshots.take();
+  write("一 二", "first\r\nnew\r\nextra\r\n");
+  renameSync(path("old"), path("renamed"));
+  rmSync(path("delete"));
+  write("bin", Buffer.from([0, 2]));
+  write("new", "one\n");
+  const after = await snapshots.take();
+  const changes = await snapshots.changes(before.id, after.id);
+  assert.deepEqual(
+    changes.changes.map((c) => [c.path, c.additions, c.deletions]),
+    [
+      ["bin", undefined, undefined],
+      ["delete", 0, 2],
+      ["new", 1, 0],
+      ["renamed", 0, 0],
+      ["一 二", 2, 1],
+    ],
+  );
+  assert.equal((await snapshots.diff(before.id, after.id, "一 二")).change.additions, 2);
+  write("new", "manual");
+  const files = readdirSync(snapshots.directory);
+  const preview = await snapshots.preview(before.id, after.id);
+  assert.deepEqual(readdirSync(snapshots.directory), files);
+  assert.deepEqual(
+    preview.filter((p) => p.modified).map((p) => p.path),
+    ["new"],
+  );
+  assert.equal(preview.find((p) => p.path === "renamed")?.oldPath, "old");
+  assert.equal(
+    (await snapshots.restore(before.id, after.id, { selection: ["renamed"] })).status,
+    "done",
+  );
+  assert.ok(existsSync(path("old")) && !existsSync(path("renamed")));
+  assert.equal(readFileSync(path("new"), "utf8"), "manual");
+  assert.equal(
+    (await snapshots.preview(before.id, after.id, ["renamed"])).find((p) => p.path === "renamed")
+      ?.canUndo,
+    false,
+  );
+  write("delete", "late");
+  assert.equal(
+    (await snapshots.restore(before.id, after.id, { selection: ["delete"] })).status,
+    "conflict",
+  );
+  await assert.rejects(
+    snapshots.restore(before.id, after.id, { selection: ["bogus"] }),
+    /unknown_change/,
+  );
+});
+test("retention protects recent, referenced and recovery snapshots", async (t) => {
+  const { snapshots, write, opts, path } = await fixture(t);
+  const orphan = await snapshots.take();
+  write("a", "one");
+  const target = await snapshots.take();
+  write("a", "two");
+  const expected = await snapshots.take();
+  write("a", "manual");
+  const interrupted = await Snapshots.open({
+    ...opts,
+    afterFile: () => {
+      throw new Error("interrupt");
+    },
+  });
+  await assert.rejects(
+    interrupted.restore(target.id, expected.id, { overwrite: ["a"] }),
+    /interrupt/,
+  );
+  const store = await Snapshots.open(opts);
+  assert.deepEqual(await store.cleanup(new Set(), 0), []);
+  assert.deepEqual(await store.cleanup(new Set([expected.id]), Infinity), [orphan.id]);
+  await store.recover("rollback");
+  assert.equal(readFileSync(path("a"), "utf8"), "manual");
+  await assert.rejects(store.get(orphan.id), { code: "ENOENT" });
+  await store.cleanup(new Set([expected.id]), Infinity);
+  assert.equal((await store.take()).files.length, 1);
 });
