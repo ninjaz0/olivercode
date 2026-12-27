@@ -1,5 +1,5 @@
 import "./feedback.css";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../../app/client.tsx";
 import { useSettings } from "../../app/settings.tsx";
 import { useToast } from "../../kit/overlay.tsx";
@@ -32,4 +32,26 @@ export function usePreferences() {
     [run, update],
   );
   return { settings, save, saving: busy };
+}
+
+export function useRead<T>(query: () => Promise<T>, active = true) {
+  const [result, setResult] = useState<T | null>();
+  const generation = useRef(0);
+  const retry = useCallback(async () => {
+    const id = ++generation.current;
+    setResult(undefined);
+    try {
+      const data = await query();
+      if (id === generation.current) setResult(data);
+    } catch {
+      if (id === generation.current) setResult(null);
+    }
+  }, [query]);
+  useEffect(() => {
+    if (active) void retry();
+    return () => {
+      generation.current++;
+    };
+  }, [active, retry]);
+  return { result, retry };
 }

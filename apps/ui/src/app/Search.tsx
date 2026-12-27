@@ -136,7 +136,7 @@ export function Search({
   mac: boolean;
   dark: boolean;
   close: () => void;
-  onImport?: () => void;
+  onImport: () => void;
 }) {
   const [value, setValue] = useState("");
   const [attempt, retry] = useState(0);
@@ -212,7 +212,7 @@ export function Search({
   action(text.newTask, "plus", () => go({ page: "new" }), "new");
   action(text.openBoard, "c2", () => go({ page: "board" }), "board");
   action(text.tools, "spark", () => go({ page: "tools" }), "tools");
-  action(text.import, "ext", onImport ?? (() => go({ page: "welcome" })));
+  action(text.import, "ext", onImport);
   action(text.settings, "gear", () => go({ page: "settings" }), "settings");
   action(
     dark ? text.light : text.dark,

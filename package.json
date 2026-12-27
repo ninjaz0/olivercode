@@ -11,7 +11,10 @@
     "lint": "biome check .",
     "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\" \"apps/ui/src/**/*.test.ts\" \"apps/ui/src/**/*.test.mjs\"",
     "dev:cli": "pnpm --filter @olivercode/dev-cli start",
-    "dev:ui": "pnpm --filter @olivercode/ui dev"
+    "dev:ui": "pnpm --filter @olivercode/ui dev",
+    "build:desktop": "pnpm --filter @olivercode/ui build && pnpm --filter @olivercode/desktop build",
+    "dev:desktop": "pnpm build:desktop && pnpm --filter @olivercode/desktop start",
+    "test:desktop": "pnpm build:desktop && pnpm --filter @olivercode/desktop test:e2e"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.12",

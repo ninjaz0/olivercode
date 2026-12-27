@@ -17,6 +17,10 @@ export const services = {
   shell: ShellApi,
 } as const;
 export type ServiceName = keyof typeof services;
-export type AppClient = { engine: EnginePort } & {
+export type AppClient = {
+  engine: EnginePort;
+  // Desktop only. Pass the actual File from the drop event, never a path string.
+  shell: { pathForFile?(file: File): Promise<string> };
+} & {
   [K in ServiceName]: Client<(typeof services)[K]>;
 };

@@ -1,16 +1,18 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Approval, Task } from "@olivercode/contracts";
+import { once } from "../../composer/model.ts";
 import { issue, operationFor } from "../settings/operations.ts";
 import {
   approvalWarning,
   boardGroups,
   codeTail,
   pendingEntry,
+  replyOnce,
   singleOption,
   visibleText,
 } from "./model.ts";
-import { answerOf, fieldsOf } from "./questions.ts";
+import { answerOf, fieldsOf, formValues } from "./questions.ts";
 import { t } from "./text.ts";
 
 const cwd = "D:\\资料";
@@ -96,6 +98,29 @@ test("格子与右栏共用请求，回执早于事件到达也只发一次，�
   assert.equal(sent, 1);
   assert.equal(operationFor({ ...item }).pending(), false);
 });
+test("任务页和指挥台共用同一个请求锁，跳过的操作不冒充成功，失败后可以重试", async () => {
+  const key = JSON.stringify(["t", "q"]);
+  const reply = { type: "approve", taskId: "t", requestId: "q", optionId: "ok" };
+  const calls = [];
+  const engine = {
+    async request(command) {
+      calls.push(command);
+      return { type: "receipt", commandId: command.commandId, status: "done" };
+    },
+  };
+  await once(engine, key, async () => {
+    await assert.rejects(replyOnce(engine, reply), /reply_pending/);
+    assert.equal(calls.length, 0);
+  });
+  await Promise.all([
+    replyOnce(engine, reply),
+    once(engine, key, async () => assert.fail("请求已由指挥台提交")),
+  ]);
+  assert.equal(calls.length, 1);
+  await replyOnce(engine, { type: "answer", taskId: "t", requestId: "other", answer: null });
+  assert.equal(calls.length, 2);
+});
+
 test("拒绝错误命令号、失败、冲突和不相干的回复", async () => {
   for (const response of [
     { type: "tasks" },
@@ -136,6 +161,26 @@ test("只取最后六行写入内容，兼容 Windows 换行和超长行", () =>
   assert.equal(codeTail("1\r\n2\r\n3\r\n4\r\n5\r\n6\r\n7\r\n"), "2\n3\n4\n5\n6\n7");
   assert.equal(codeTail("x".repeat(1000000)).length, 4096);
 });
+test("带说明的选择题显示标题，提交选项原值，保留布尔和数字默认值", () => {
+  const inputs = fieldsOf({
+    type: "object",
+    required: ["style"],
+    properties: {
+      style: { type: "string", oneOf: [{ const: "plain", title: "简洁", description: "白底" }] },
+      agree: { type: "boolean", default: false },
+      copies: { type: "integer", default: 0 },
+    },
+  });
+  assert.deepEqual(inputs[0].choices[0], { value: "plain", title: "简洁", description: "白底" });
+  const values = formValues(inputs);
+  assert.equal(answerOf(inputs, values.set("style", "简洁")), undefined);
+  assert.deepEqual(answerOf(inputs, values.set("style", "plain")), {
+    style: "plain",
+    agree: false,
+    copies: 0,
+  });
+});
+
 test("按字段类型回答，检查必填、数字范围、单选、多选和不支持的表单", () => {
   const fields = fieldsOf({
     type: "object",

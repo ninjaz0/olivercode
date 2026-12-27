@@ -1,0 +1,136 @@
+.oc-composer {
+  margin: 0;
+  border: 0;
+  min-width: 0;
+  position: relative;
+  container: composer / inline-size;
+}
+.oc-composer textarea {
+  height: auto;
+  min-height: 42px;
+  max-height: 140px;
+  field-sizing: content;
+}
+.oc-composer.big textarea {
+  height: auto;
+  min-height: 92px;
+}
+.oc-composer .atts {
+  max-height: 90px;
+  overflow: auto;
+}
+.oc-toolbar {
+  gap: 2px;
+  flex-wrap: wrap;
+}
+.oc-toolbar > .pl {
+  max-width: 100%;
+}
+.oc-toolbar .pl.g {
+  max-width: 26%;
+}
+.oc-toolbar > .oc-model {
+  max-width: 44%;
+}
+.oc-composer .send,
+.oc-composer .ib,
+.oc-composer .btn {
+  transition-property: transform, opacity;
+}
+.oc-composer .send:focus-visible,
+.oc-composer .btn:focus-visible,
+.oc-composer .ib:focus-visible {
+  transition: none;
+}
+.oc-editing {
+  color: var(--ink2);
+  gap: 6px;
+  padding: 4px 6px;
+}
+.oc-drag {
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+.oc-drop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  background: var(--bluebg);
+  color: var(--blueink);
+  display: grid;
+  place-items: center;
+  z-index: 1;
+}
+.oc-choices {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.oc-agents {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.oc-agents > div + div {
+  border-left: 1px solid var(--line2);
+  padding-left: 6px;
+}
+.oc-agents .seg {
+  margin: 0 6px 6px;
+}
+.oc-agents small,
+.oc-agent-list small,
+.oc-permission small {
+  display: block;
+  line-height: 1.3;
+}
+.oc-choices .mi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oc-choices .mi:focus-visible,
+.oc-suggestions .mi:focus-visible {
+  outline-offset: -2px;
+}
+.oc-context {
+  padding: 8px 9px 4px;
+}
+.oc-context .bar {
+  margin-top: 8px;
+}
+.oc-context .bar i {
+  background: var(--blue);
+  transition: none;
+}
+.oc-path {
+  overflow-wrap: anywhere;
+}
+.oc-suggestions {
+  width: 380px;
+  max-height: min(310px, 46vh);
+  overflow: auto;
+  animation: none;
+}
+.oc-suggestions b {
+  flex: none;
+  max-width: 60%;
+}
+@container composer (max-width: 510px) {
+  .oc-toolbar .pl {
+    padding: 0 6px;
+    gap: 4px;
+  }
+  .oc-toolbar .oc-model {
+    max-width: 37%;
+  }
+}
+@container composer (max-width: 400px) {
+  .oc-toolbar .oc-model {
+    max-width: 29%;
+  }
+  .oc-toolbar .oc-model .k3 {
+    display: none;
+  }
+}

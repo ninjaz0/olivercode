@@ -12,9 +12,44 @@ export type Route =
 let route: Route = { page: "new" };
 const listeners = new Set<() => void>();
 export const currentRoute = () => route;
+
+type Destination = Route | "quit";
+type LeaveGuard = (next: Destination, proceed: () => void) => void;
+let active: { check: LeaveGuard } | undefined;
+export const hasLeaveGuard = () => active !== undefined;
+
+// The current page owns the confirmation UI. Dropping proceed cancels the
+// navigation without unmounting the editor or publishing a transient route.
+export function registerLeaveGuard(check: LeaveGuard) {
+  const owner = { check };
+  active = owner;
+  return () => {
+    if (active === owner) active = undefined;
+  };
+}
+
+function beforeLeave(next: Destination, action: () => void) {
+  const owner = active;
+  if (!owner) return action();
+  const from = route;
+  let used = false;
+  owner.check(next, () => {
+    if (used || owner !== active || from !== route) return;
+    used = true;
+    action();
+  });
+}
+
+export function requestQuit(quit: () => void) {
+  beforeLeave("quit", quit);
+}
+
 export function go(next: Route) {
-  route = next;
-  for (const l of listeners) l();
+  if (next === route) return;
+  beforeLeave(next, () => {
+    route = next;
+    for (const l of listeners) l();
+  });
 }
 const subscribe = (l: () => void) => {
   listeners.add(l);

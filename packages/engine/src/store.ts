@@ -22,12 +22,14 @@ export interface Status {
   quota: Quota;
 }
 export interface Plan {
-  commandId: string;
+  // Imported history never has an executable command.
+  commandId?: string;
   text: string;
   sessionId?: string;
   cursor?: Cursor;
   attachments?: Attachment[];
   seedId?: string;
+  seedFolder?: string;
   compact?: boolean;
   rebuilt?: boolean;
   automatic?: boolean;
@@ -44,6 +46,9 @@ export interface TurnRecord {
   lastApplied?: { id: string; previous?: Journal };
 }
 interface Records {
+  imports: true;
+  seedClaims: { taskId: string; seedId: string };
+  seedReleases: { seedId: string };
   rewinds: { commandId: string; direction: "finish" | "rollback" };
   contexts: "clear" | "history";
   queues: QueuedMessage[];

@@ -1,5 +1,7 @@
-import type { Approval, Entry, Task } from "@olivercode/contracts";
+import type { Approval, EnginePort, Entry, Task } from "@olivercode/contracts";
 import { isWaiting } from "../../app/status.ts";
+import { type Action, once } from "../../composer/model.ts";
+import { issue } from "../settings/operations.ts";
 import { t } from "./text.ts";
 
 export type PendingEntry = Extract<Entry, { kind: "approval" | "question" }>;
@@ -18,14 +20,28 @@ export function pendingEntry(task: Task, entries: readonly Entry[]) {
   );
 }
 
+// Use the task page's key while a reply is in flight, including across navigation.
+// A skipped reply must not be counted as a successful send on this board.
+export async function replyOnce(
+  engine: EnginePort,
+  reply: Extract<Action, { type: "approve" | "answer" }>,
+) {
+  let sent = false;
+  await once(engine, JSON.stringify([reply.taskId, reply.requestId]), async () => {
+    await issue(engine, reply);
+    sent = true;
+  });
+  if (!sent) throw new Error("reply_pending");
+}
+
 export function boardGroups(
   tasks: ReadonlyMap<string, Task>,
   selection: readonly string[],
-  empty: boolean,
+  arranged: boolean,
 ) {
   const active = [...tasks.values()].filter((task) => task.box === "active");
   const ids =
-    selection.length || empty
+    selection.length || arranged
       ? [...new Set(selection)]
       : active.slice(0, 4).map((task) => task.taskId);
   const shown = ids.flatMap((id) => {
@@ -88,30 +104,6 @@ export function singleOption(approval: Approval, kind: "allow_once" | "reject_on
     approval.options.filter((o) => o.optionId === option.optionId).length === 1
   )
     return option;
-}
-
-export function timeOf(time: number, clock: "12" | "24") {
-  const date = new Date(time);
-  const hour = date.getHours();
-  return (
-    (clock === "12" ? hour % 12 || 12 : String(hour).padStart(2, "0")) +
-    ":" +
-    String(date.getMinutes()).padStart(2, "0") +
-    (clock === "12" ? (hour < 12 ? " AM" : " PM") : "")
-  );
-}
-
-export function age(task: Task, now: number) {
-  const running = task.state === "running";
-  const seconds = Math.max(
-    0,
-    Math.floor((now - (running ? (task.startedAt ?? task.createdAt) : task.updatedAt)) / 1000),
-  );
-  if (running) return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-  if (seconds < 60) return t.justNow;
-  if (seconds < 3600) return t.minutes(Math.floor(seconds / 60));
-  if (seconds < 86400) return t.hours(Math.floor(seconds / 3600));
-  return new Date(task.updatedAt).toLocaleDateString("zh-CN");
 }
 
 export function codeTail(text: string) {

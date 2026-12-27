@@ -117,7 +117,7 @@ test("a temporary executable runs through the native launcher with a literal ver
   await put(
     join(bin, win ? "codex.cmd" : "codex"),
     win
-      ? '@echo off\r\nif "%1"=="--version" echo codex 0.170.0\r\n'
+      ? '@echo off\r\nif "%~1"=="--version" echo codex 0.170.0\r\n'
       : '#!/bin/sh\n[ "$1" = "--version" ] && echo "codex 0.170.0"\n',
   );
   options.run = runProgram;

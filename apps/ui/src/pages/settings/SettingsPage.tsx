@@ -1,16 +1,18 @@
 import { Fragment, useState } from "react";
+import { useClient } from "../../app/client.tsx";
 import { go, useRoute } from "../../app/route.ts";
 import { useApp } from "../../app/store.ts";
+import { mockScene } from "../../composer/model.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
-import AiSettings from "./ai";
+import { useAiResults } from "./AiSearch.tsx";
+import { AiSettings, ImportDialog } from "./ai";
 import { Confirm, type Confirmation } from "./Confirm.tsx";
-import { group, item } from "./Controls.tsx";
 import { type Catalog, navigation, type SettingRow, search, sectionOf } from "./catalog.ts";
 import { useManagement } from "./Management.tsx";
 import { type Ask, usePreferenceGroups } from "./Preferences.tsx";
 import { useProjectGroups } from "./Projects.tsx";
-import { agentName, type Section, sections, shared, words as w } from "./text.ts";
+import { sections, shared, words as w } from "./text.ts";
 import { usePreferences } from "./useAction.ts";
 import "./settings.css";
 
@@ -26,9 +28,21 @@ function Rows({ rows }: { rows: SettingRow[] }) {
 
 export default function SettingsPage() {
   const route = useRoute();
-  const section = route.page === "settings" ? route.section : undefined;
+  const scene = mockScene(useClient());
+  const [initial] = useState(route);
+  const requested = route.page === "settings" ? route.section : undefined;
+  const section =
+    route === initial && requested === "ai" && (scene === "saic" || scene === "addai")
+      ? scene
+      : requested;
   const key = sectionOf(section);
-  const [input, setInput] = useState("");
+  const [searchBox, setSearchBox] = useState(() => ({
+    route,
+    value: section === "sfind" || (section === "find" && scene === "sfind") ? w.sampleQuery : "",
+  }));
+  const input = searchBox.route === route ? searchBox.value : "";
+  const setInput = (value: string) => setSearchBox({ route, value });
+  const [importing, setImporting] = useState(false);
   const query = input.trim();
   const [confirm, setConfirm] = useState<{ info: Confirmation; apply: () => Promise<boolean> }>();
   const ask: Ask = (info, apply) => setConfirm({ info, apply });
@@ -36,27 +50,24 @@ export default function SettingsPage() {
   const tasks = useApp((s) => s.tasks);
   const agents = useApp((s) => s.agents);
   const preferences = usePreferences();
-  const { saving, settings } = preferences;
+  const { saving } = preferences;
   const management = useManagement(
     preferences,
     ask,
     tasks,
     !!query || key === "back" || key === "mnt",
   );
-  const projects = useProjectGroups(ask, tasks, query, () => {
-    setInput("");
-    go({ page: "settings", section: "ai/import" });
-  });
+  const projects = useProjectGroups(ask, tasks, query, () => setImporting(true));
   const groups = usePreferenceGroups({
     ...preferences,
     ask,
     agents: [...agents.values()].map((a) => a.status),
-    mod: management.mod,
+    mac: management.mac,
     space: management.space,
     trusted: projects.trusted,
   });
   const busy = saving || management.busy;
-  const open = (section: Section) => {
+  const open = (section: string) => {
     setInput("");
     go({ page: "settings", section });
   };
@@ -66,24 +77,15 @@ export default function SettingsPage() {
     arc: management.arc,
     mnt: management.mnt,
     about: management.about,
-    ai: [
-      group(
-        "",
-        item(
-          shared.agent,
-          <button type="button" className="sr" onClick={() => open("ai")}>
-            <span>{shared.agent}</span>
-            <span className="v">
-              <Icon name="cr" />
-            </span>
-          </button>,
-          ...[...agents.keys()].map(agentName),
-        ),
-      ),
-    ],
+    ai: useAiResults(!!query, open),
   };
   const matches = query ? search(catalog, query) : [];
-  const zoom = { small: 0.93, normal: 1, large: 1.1 }[settings.textSize];
+  const agentId =
+    section === "saic"
+      ? "codex"
+      : section?.startsWith("ai/agent/")
+        ? section.slice("ai/agent/".length)
+        : undefined;
   const back = () => go({ page: "new" });
 
   return (
@@ -110,7 +112,9 @@ export default function SettingsPage() {
                   e.stopPropagation();
                   setInput("");
                 }
-                if (e.key === "Enter" && matches.length === 1 && matches[0]) open(matches[0].key);
+                const match = matches.length === 1 && matches[0];
+                if (e.key === "Enter" && match)
+                  open((match.rows.length === 1 && match.rows[0]?.target) || match.key);
               }}
             />
             {input && (
@@ -118,7 +122,7 @@ export default function SettingsPage() {
             )}
           </div>
         </div>
-        <nav className="lst" style={{ zoom }}>
+        <nav className="lst">
           {navigation.map(({ group, items }) => (
             <Fragment key={group}>
               <div className="gh">{group}</div>
@@ -141,9 +145,9 @@ export default function SettingsPage() {
           ))}
         </nav>
       </aside>
-      <main className="mid pn settings-main" data-motion={settings.motion}>
+      <main className="mid pn settings-main">
         <div className="scr" key={query ? "search" : key}>
-          <div className="set" style={{ zoom }}>
+          <div className="set">
             {busy && (
               <div className="settings-busy k2" role="status">
                 <Spinner />
@@ -153,7 +157,7 @@ export default function SettingsPage() {
             {!ready ? (
               <Empty>{shared.loading}</Empty>
             ) : key === "ai" && !query ? (
-              <AiSettings openImport={section === "ai/import"} />
+              <AiSettings key={section} initialAgentId={agentId} initialAdd={section === "addai"} />
             ) : (
               <fieldset
                 className="settings-content"
@@ -196,6 +200,14 @@ export default function SettingsPage() {
           </div>
         </div>
       </main>
+      {(importing || section === "ai/import") && (
+        <ImportDialog
+          onClose={() => {
+            setImporting(false);
+            if (section === "ai/import") open("proj");
+          }}
+        />
+      )}
       {projects.dialog}
       {management.dialog}
       {confirm && (

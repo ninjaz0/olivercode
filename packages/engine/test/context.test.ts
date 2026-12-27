@@ -65,8 +65,12 @@ test("switch stops first, bounds history and never passes a session, permission 
   assert.equal(saved.task.state, "stopped");
   assert.equal(saved.task.permission, "ask");
   assert.equal(saved.task.sessionId, undefined);
-  assert.equal(saved.entries.at(-1)?.kind, "divider");
+  const changed = saved.entries.at(-1);
+  assert.ok(
+    changed?.kind === "divider" && changed.divider === "agent_changed" && changed.permissionReset,
+  );
   await reopen();
+  assert.deepEqual((await conversation()).entries.at(-1), changed);
   await send({ type: "send", taskId: "t", text: "新任务", commandId: "n" });
   const result = await wait("completed");
   const echo = result.entries.findLast((e) => e.kind === "message" && e.role === "assistant");

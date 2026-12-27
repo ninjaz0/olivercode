@@ -12,6 +12,7 @@ import {
   Turn,
 } from "@olivercode/contracts";
 import { pathKey } from "./paths.ts";
+import { type SeedHooks, SeedStorage } from "./seeds.ts";
 import { active, transition } from "./state.ts";
 import type { Status, Store, TurnRecord } from "./store.ts";
 
@@ -90,8 +91,10 @@ export function summarize(row: TurnRecord) {
 }
 export class Ledger {
   readonly db: Store;
-  constructor(db: Store) {
+  readonly seeds: SeedStorage;
+  constructor(db: Store, hooks: SeedHooks = {}) {
     this.db = db;
+    this.seeds = new SeedStorage(db, hooks);
   }
   task(id: string) {
     return requireValue(this.db.get("tasks", id));
@@ -114,23 +117,24 @@ export class Ledger {
   folder(root: string, missing: boolean) {
     const project = this.project(root);
     if (project.missing === missing) return;
-    this.db.transaction(() => {
-      this.saveProject({ ...project, missing });
-      for (const task of this.db.all("tasks"))
-        if (pathKey(task.projectDir) === pathKey(root))
-          this.saveTask({ ...task, folderMissing: missing });
-    });
+    this.db.transaction(() => this.saveProject({ ...project, missing }));
   }
   saveProject(project: Project) {
-    this.db.put("projects", pathKey(project.projectDir), project);
+    const key = pathKey(project.projectDir);
+    const previous = this.db.get("projects", key);
+    if (previous && previous.missing !== project.missing)
+      for (const task of this.db.all("tasks"))
+        if (pathKey(task.projectDir) === key)
+          this.saveTask({ ...task, folderMissing: project.missing });
+    this.db.put("projects", key, project);
     this.db.publish({ type: "project", ...project });
   }
   saveAgent(agent: Status) {
     this.db.put("agents", agent.status.agentId, agent);
     this.db.publish({ type: "agent", ...agent });
   }
-  saveTask(task: Task) {
-    task.updatedAt = Date.now();
+  saveTask(task: Task, updatedAt = Date.now()) {
+    task.updatedAt = updatedAt;
     this.db.put("tasks", task.taskId, Task.parse(task));
     this.db.publish({ type: "task", task });
   }
@@ -212,7 +216,7 @@ export class Ledger {
     if (row.plan.compact && to === "completed")
       this.saveEntry({ ...entryBase(task), kind: "divider", divider: "context_compacted" });
     this.move(task, row, to);
-    const intent = requireValue(this.db.get("commands", row.plan.commandId));
+    const intent = requireValue(this.db.get("commands", requireValue(row.plan.commandId)));
     this.receipt(
       intent.command,
       to === "interrupted" ? "interrupted" : to === "failed" ? "failed" : "done",
@@ -235,7 +239,7 @@ export class Ledger {
         this.db.publish({ type: "snapshot_progress", taskId, turnId, progress }),
       );
   }
-  agentEvent(taskId: string, turnId: string, event: AgentEvent) {
+  agentEvent(taskId: string, turnId: string, event: AgentEvent, registered = true) {
     const task = this.task(taskId);
     if (!active(task.state) || task.turnId !== turnId) return;
     const base = entryBase(task);
@@ -289,7 +293,7 @@ export class Ledger {
         case "commands": {
           task.commands = event.commands;
           this.saveTask(task);
-          const agent = this.db.get("agents", task.agentId);
+          const agent = registered ? this.db.get("agents", task.agentId) : undefined;
           if (agent) {
             agent.status.capabilities.compact = task.commands.some((c) => c.name === "compact");
             this.saveAgent(agent);
@@ -299,7 +303,7 @@ export class Ledger {
         case "config": {
           task.configOptions = event.configOptions;
           this.saveTask(task);
-          const agent = this.db.get("agents", task.agentId);
+          const agent = registered ? this.db.get("agents", task.agentId) : undefined;
           if (agent) {
             agent.status.configOptions = event.configOptions;
             this.saveAgent(agent);
@@ -355,7 +359,7 @@ export class Ledger {
         }
         case "quota":
         case "login": {
-          const agent = this.db.get("agents", task.agentId);
+          const agent = registered ? this.db.get("agents", task.agentId) : undefined;
           if (event.type === "quota") {
             task.quota = event.quota;
             this.saveTask(task);

@@ -1,13 +1,6 @@
-/* ToastHost is a sibling of .win in the shared shell. Keep its feedback in the
-   status bar so it cannot cover a command or intercept typing in the dispatch bar. */
-.app:has(.board, .settings-main) > .ly > .toast {
-  --ink: CanvasText;
-  --bg: Canvas;
-  color-scheme: light;
+/* Leave the dispatch bar usable while a save error is visible. */
+.win[data-page="board"] > .ly > .toast {
   bottom: 3px;
   height: 24px;
-  font-size: 12px;
-}
-.app:has(.win[data-theme="dark"] :is(.board, .settings-main)) > .ly > .toast {
-  color-scheme: dark;
+  font-size: calc(12px * var(--scale));
 }

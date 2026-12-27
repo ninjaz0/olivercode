@@ -40,6 +40,7 @@ test("the native Windows lookup unifies 8.3 and long roots before trust, queuein
   ]) {
     assert.equal(await editRelative(b, external, "win32", lookup), undefined);
   }
+  assert.equal(await editRelative(b, "C:/Users/.claude/project/out", "win32", lookup), undefined);
   await assert.rejects(
     physicalPath(short, "win32", async () => win32.join(long, ".git", "objects")),
     /invalid_root/,

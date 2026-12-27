@@ -121,11 +121,7 @@ fieldset.seg {
   }
 }
 
-.hd {
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-.hd button {
+.hd :is(button, nav, fieldset) {
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }

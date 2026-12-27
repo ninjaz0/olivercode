@@ -25,7 +25,7 @@ type SetupClient = Client<typeof SetupApi>;
 
 // The browser demo retains variable names only, even while editing a fake install.
 export function setupMock(): SetupClient {
-  const query = new URLSearchParams(location.search);
+  const query = new URLSearchParams(globalThis.location?.search);
   const mac = query.get("os") === "mac";
   const welcome = query.get("scene") === "welcome";
   const file = (id: string) =>

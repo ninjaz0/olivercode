@@ -1,8 +1,9 @@
 import type { AppClient, Response, Task } from "@olivercode/contracts";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useStore } from "../../app/store.ts";
+import { text as appText } from "../../app/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { Sheet, useToast } from "../../kit/overlay.tsx";
 import { group, item, row, toggle } from "./Controls.tsx";
@@ -10,32 +11,11 @@ import { bytes } from "./catalog.ts";
 import { baseName, issue } from "./operations.ts";
 import type { Ask } from "./Preferences.tsx";
 import { shared, words as w } from "./text.ts";
-import { useAction, type usePreferences } from "./useAction.ts";
+import { useAction, type usePreferences, useRead } from "./useAction.ts";
 
 type Storage = Extract<Response, { type: "storage" }>;
 type Info = Awaited<ReturnType<AppClient["shell"]["info"]>>;
 
-function useRead<T>(query: () => Promise<T>, active = true) {
-  const [result, setResult] = useState<T | null>();
-  const generation = useRef(0);
-  const retry = useCallback(async () => {
-    const id = ++generation.current;
-    setResult(undefined);
-    try {
-      const data = await query();
-      if (id === generation.current) setResult(data);
-    } catch {
-      if (id === generation.current) setResult(null);
-    }
-  }, [query]);
-  useEffect(() => {
-    if (active) void retry();
-    return () => {
-      generation.current++;
-    };
-  }, [active, retry]);
-  return { result, retry };
-}
 function retry(label: string, onClick: () => void) {
   return (
     <>
@@ -151,11 +131,7 @@ export function useManagement(
         <span>
           {title}
           <small>
-            {baseName(projectDir)}，
-            {new Date(task.updatedAt).toLocaleDateString("zh-CN", {
-              month: "long",
-              day: "numeric",
-            })}
+            {baseName(projectDir)}，{appText.monthDay(new Date(task.updatedAt))}
           </small>
         </span>
         <span className="v">
@@ -189,7 +165,7 @@ export function useManagement(
     });
   return {
     busy: shellAction.busy || archive.busy,
-    mod: info.result?.platform === "darwin" ? w.mac : w.windows,
+    mac: info.result?.platform === "darwin",
     space,
     arc: [
       group(

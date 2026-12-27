@@ -1,0 +1,243 @@
+import type { Task } from "@olivercode/contracts";
+import {
+  type KeyboardEvent,
+  type RefObject,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
+import { createPortal } from "react-dom";
+import { useClient } from "../app/client.tsx";
+import { go } from "../app/route.ts";
+import { useApp } from "../app/store.ts";
+import { Icon } from "../kit/basic.tsx";
+import type { IconName } from "../kit/icons.ts";
+import { attachment, type DraftStore } from "./draft.ts";
+import { agentIcon, baseName, triggerAt } from "./model.ts";
+import { words } from "./text.ts";
+
+interface Item {
+  id: string;
+  name: string;
+  info: string;
+  icon: IconName;
+  choose: () => void;
+}
+interface Args {
+  draft: DraftStore;
+  task?: Task;
+  dir?: string;
+  compact: boolean;
+  clear: boolean;
+  enabled: boolean;
+  input: RefObject<HTMLTextAreaElement | null>;
+  context: (action: "compact" | "clear_context") => void;
+  dismiss: () => void;
+}
+export function useSuggestions({
+  draft,
+  task,
+  dir,
+  compact,
+  clear,
+  enabled,
+  input,
+  context,
+  dismiss,
+}: Args) {
+  const id = useId();
+  const client = useClient();
+  const state = draft.get();
+  const trigger =
+    enabled && state.start === state.end ? triggerAt(state.text, state.start) : undefined;
+  const symbol = trigger?.symbol,
+    query = trigger?.query ?? "";
+  const tasks = useApp((s) => (symbol === "@" ? s.tasks : undefined));
+  const [response, setResponse] = useState<{ items: Item[]; retry?: () => void }>();
+  const [active, setActive] = useState(0);
+  const [position, setPosition] = useState<{ left: number; top?: number; bottom?: number }>();
+
+  const match = useMemo(
+    () => (text: string) => text.toLowerCase().includes(query.toLowerCase()),
+    [query],
+  );
+  useEffect(() => {
+    setActive(0);
+    setResponse(undefined);
+    if (!symbol) return;
+    let live = true;
+    async function load() {
+      const items: Item[] = [];
+      if (symbol === "/") {
+        const { tools } = await client.tools.list({});
+        for (const t of tools)
+          if (match(t.manifest.name + t.manifest.description))
+            items.push({
+              id: `tool-${t.toolId}`,
+              name: t.manifest.name,
+              info: t.manifest.description,
+              icon: "spark",
+              choose: () => go({ page: "tools", toolId: t.toolId }),
+            });
+      } else if (dir) {
+        const { paths } = await client.files.find({ projectDir: dir, query, limit: 8 });
+        for (const path of paths)
+          items.push({
+            id: `file-${path}`,
+            name: baseName(path),
+            info: path,
+            icon: "file",
+            choose: () => draft.add(attachment({ type: "file", path })),
+          });
+      }
+      if (live) setResponse({ items });
+    }
+    function retry() {
+      setResponse(undefined);
+      void load().catch(() => {
+        if (live) setResponse({ items: [], retry });
+      });
+    }
+    retry();
+    return () => {
+      live = false;
+    };
+  }, [client, draft, symbol, match, query, dir]);
+  const first = response?.items ?? [];
+  const extra: Item[] = [];
+  if (symbol === "@") {
+    for (const t of tasks?.values() ?? [])
+      if (t.taskId !== task?.taskId && match(t.title)) {
+        extra.push({
+          id: `task-${t.taskId}`,
+          name: t.title,
+          icon: agentIcon(t.agentId),
+          info: words.task,
+          choose: () =>
+            draft.add({ id: crypto.randomUUID(), label: t.title, reference: words.title(t.title) }),
+        });
+        if (extra.length === 5) break;
+      }
+  } else if (symbol === "/") {
+    for (const c of task?.commands ?? []) {
+      const name = `/${c.name.replace(/^\//, "")}`;
+      if (match(name + c.description))
+        extra.push({
+          id: `command-${name}`,
+          name,
+          info: c.description,
+          icon: "term",
+          choose: () => draft.insert(`${name} `),
+        });
+    }
+    if (task && compact && match(words.compact))
+      extra.push({
+        id: "compact",
+        name: words.compact,
+        info: words.compactHint,
+        icon: "box",
+        choose: () => context("compact"),
+      });
+    if (task && clear && match(words.clear))
+      extra.push({
+        id: "reset",
+        name: words.clear,
+        info: words.clearHint,
+        icon: "reload",
+        choose: () => context("clear_context"),
+      });
+  }
+  const items = [
+    ...first.slice(0, extra.length && !query ? Math.max(4, 8 - extra.length) : 8),
+    ...extra,
+  ].slice(0, 8);
+  const index = Math.min(active, items.length - 1);
+  const open = !!trigger;
+  useLayoutEffect(() => {
+    if (!open) return;
+    const wrapper = input.current?.closest(".comp");
+    if (!wrapper) return;
+    const update = () => {
+      const b = wrapper.getBoundingClientRect();
+      const up = b.top > 330;
+      setPosition({
+        left: Math.max(8, Math.min(b.left, innerWidth - 388)),
+        bottom: up ? innerHeight - b.top + 6 : undefined,
+        top: up ? undefined : b.bottom + 6,
+      });
+    };
+    update();
+    const resize = new ResizeObserver(update);
+    resize.observe(wrapper);
+    window.addEventListener("resize", update);
+    return () => {
+      resize.disconnect();
+      window.removeEventListener("resize", update);
+    };
+  }, [open, input]);
+  function pick(i: number) {
+    const item = items[i];
+    if (!trigger || !item) return;
+    dismiss();
+    draft.insert("", trigger.from, trigger.to);
+    item.choose();
+  }
+  function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (!open) return false;
+    if (e.key === "Escape") dismiss();
+    else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && items.length)
+      setActive((index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
+    else if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && items.length) pick(index);
+    else if (e.key !== "Enter" || response) return false;
+    e.stopPropagation();
+    e.preventDefault();
+    return true;
+  }
+  return {
+    onKey,
+    open,
+    activeId: open && index >= 0 ? id + index : undefined,
+    body:
+      open &&
+      position &&
+      createPortal(
+        <div className="ly">
+          <div className="pop oc-suggestions" style={position}>
+            {!response && <div className="lab">{words.loading}</div>}
+            {items.map((item, i) => (
+              <button
+                type="button"
+                key={item.id}
+                id={id + i}
+                aria-pressed={i === index}
+                className={i === index ? "mi hot" : "mi"}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => pick(i)}
+              >
+                <Icon name={item.icon} />
+                <b className="el">{item.name}</b>
+                <span className="k3 t12 el">{item.info}</span>
+              </button>
+            ))}
+            {response && !items.length && !response.retry && (
+              <div className="lab">{words.noMatch}</div>
+            )}
+            {response?.retry && (
+              <button
+                type="button"
+                className="mi"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={response.retry}
+              >
+                <Icon name="reload" />
+                {words.readError}
+              </button>
+            )}
+          </div>
+        </div>,
+        document.querySelector(".win") ?? document.body,
+      ),
+  };
+}

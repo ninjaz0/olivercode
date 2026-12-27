@@ -1,18 +1,21 @@
 import type { Task } from "@olivercode/contracts";
 import { memo, useRef, useState } from "react";
 import { go } from "../../app/route.ts";
+import { TaskTime } from "../../app/shared.tsx";
 import { Button, Empty, IconButton, LineCount } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../../kit/overlay.tsx";
+import { RecoveryBanner, useRestoreStatus } from "../../panels/ChangesPanel.tsx";
 import { shared } from "../settings/text.ts";
 import { ApprovalActions, ApprovalDetails } from "./Approval.tsx";
 import { type boardGroups, pendingEntry } from "./model.ts";
 import { QuestionActions } from "./Question.tsx";
-import { Badge, Elapsed, Reading } from "./TaskCell.tsx";
+import { Badge, Reading } from "./TaskCell.tsx";
 import { t } from "./text.ts";
 import { useConversation } from "./useRequest.ts";
 
 const Todo = memo(function Todo({ task }: { task: Task }) {
   const { detail, failed, retry } = useConversation(task.taskId);
+  const { blocked } = useRestoreStatus(task.projectDir);
   const entry = detail && pendingEntry(task, detail.entries);
   const box = useRef<HTMLElement>(null);
   const open = () => go({ page: "task", taskId: task.taskId });
@@ -21,7 +24,9 @@ const Todo = memo(function Todo({ task }: { task: Task }) {
       <button type="button" className="k2 t12 el" title={task.title} onClick={open}>
         {task.title || shared.untitled}
       </button>
-      {!detail ? (
+      {blocked ? (
+        <RecoveryBanner projectDir={task.projectDir} />
+      ) : !detail ? (
         <Reading failed={failed} retry={retry} />
       ) : entry?.kind === "approval" ? (
         <>
@@ -78,7 +83,7 @@ export function WaitingList({
         ) : task.state === "completed" && task.summary ? (
           <LineCount added={task.summary.additions} removed={task.summary.deletions} />
         ) : (
-          <Elapsed task={task} />
+          <TaskTime task={task} />
         )}
       </div>
     );

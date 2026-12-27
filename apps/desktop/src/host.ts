@@ -1,0 +1,180 @@
+import { join } from "node:path";
+import { type EngineEvent, type Response, ServiceError } from "@olivercode/contracts";
+import { utilityProcess } from "electron";
+import { engineEnvironment, type Runtime } from "./config.ts";
+import { type Grants, HostMessage, WorkerMessage } from "./transport.ts";
+import { type Call, type Push, parseCall, parseEvent, parseResult, type Reply } from "./wire.ts";
+
+type Snapshot = Extract<WorkerMessage, { type: "ready" }>;
+interface Hooks {
+  ready(snapshot: Snapshot): void;
+  push(event: Push): void;
+  reset(): void;
+  exit(code: number): void;
+  crashed(): void;
+}
+
+function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">) {
+  const child = utilityProcess.fork(join(__dirname, "worker.mjs"), [JSON.stringify(config)], {
+    serviceName: "OliverCode Engine",
+    cwd: config.dataDir,
+    stdio: "ignore",
+    env: engineEnvironment(config.dataDir),
+  });
+  const ready = Promise.withResolvers<Snapshot>();
+  const exited = Promise.withResolvers<number>();
+  const pending = new Map<number, PromiseWithResolvers<Reply>>();
+  let id = 0;
+  let started = false;
+  let stopping = false;
+  let stopped = false;
+  child.on("message", (raw: unknown) => {
+    try {
+      const message = WorkerMessage.parse(raw);
+      switch (message.type) {
+        case "ready":
+          started = true;
+          ready.resolve(message);
+          break;
+        case "reply":
+          pending.get(message.id)?.resolve(message.reply);
+          pending.delete(message.id);
+          break;
+        case "push":
+          hooks.push(parseEvent(message.push));
+          break;
+        case "closed":
+          stopped = true;
+          break;
+      }
+    } catch {
+      // A malformed child must not leave an RPC waiting indefinitely.
+      child.kill();
+    }
+  });
+  child.once("exit", (code) => {
+    const error = new ServiceError("engine_unavailable");
+    ready.reject(error);
+    for (const job of pending.values()) job.reject(error);
+    pending.clear();
+    exited.resolve(code);
+    hooks.exit(code);
+    if (!stopping && started) hooks.crashed();
+  });
+  return {
+    ready: ready.promise,
+    async call(raw: Call, grants: Grants = {}) {
+      if (!started || stopping || !child.pid) throw new ServiceError("engine_unavailable");
+      if (pending.size >= 256) throw new ServiceError("busy");
+      const call = parseCall(raw);
+      const key = ++id;
+      const job = Promise.withResolvers<Reply>();
+      pending.set(key, job);
+      try {
+        child.postMessage(HostMessage.parse({ type: "call", id: key, call, grants }));
+        return parseResult(call, await job.promise);
+      } finally {
+        pending.delete(key);
+      }
+    },
+    async close() {
+      if (!stopping) {
+        stopping = true;
+        child.postMessage({ type: "close" });
+      }
+      if ((await exited.promise) !== 0 || !stopped) throw new ServiceError("close_failed");
+    },
+  };
+}
+
+export class Host {
+  private readonly config: Runtime;
+  private readonly hooks: Hooks;
+  private worker?: ReturnType<typeof launch>;
+  private opening?: Promise<void>;
+  private seq?: number;
+  constructor(config: Runtime, hooks: Hooks) {
+    this.config = config;
+    this.hooks = hooks;
+  }
+
+  start() {
+    if (this.opening) return this.opening;
+    const opening = this.connect().catch((error) => {
+      if (this.opening === opening) this.opening = undefined;
+      throw error;
+    });
+    this.opening = opening;
+    return opening;
+  }
+  private async connect() {
+    let buffer: Push[] | undefined = [];
+    const worker = launch(this.config, {
+      push: (push) => {
+        if (this.worker !== worker) return;
+        if (buffer) buffer.push(push);
+        else this.update(push);
+      },
+      exit: this.hooks.exit,
+      crashed: () => {
+        if (this.worker !== worker) return;
+        this.worker = undefined;
+        this.opening = undefined;
+        this.hooks.crashed();
+      },
+    });
+    this.worker = worker;
+    try {
+      const snapshot = await worker.ready;
+      if (this.worker !== worker) return;
+      this.hooks.ready(snapshot);
+      // Rebuild the UI's projection with committed events only. Never resend a command.
+      this.seq ??= snapshot.seq;
+      while (this.seq !== snapshot.seq) {
+        const page = (await worker.call({
+          service: "engine",
+          method: "request",
+          input: { type: "events", after: this.seq, limit: 500 },
+        })) as Response;
+        if (page.type !== "events" || page.resetRequired || !page.events.length) {
+          this.seq = snapshot.seq;
+          this.hooks.reset();
+          break;
+        }
+        for (const event of page.events) this.update({ service: "engine", event });
+        if (this.seq >= snapshot.seq) break;
+      }
+      for (const push of buffer) this.update(push);
+      buffer = undefined;
+    } catch (error) {
+      if (this.worker === worker) {
+        this.worker = undefined;
+        this.opening = undefined;
+        await worker.close().catch(() => {});
+      }
+      throw error;
+    }
+  }
+  private update(push: Push) {
+    if (push.service === "engine") {
+      const event = push.event as EngineEvent;
+      if (this.seq !== undefined && event.seq <= this.seq) return;
+      this.seq = event.seq;
+    }
+    this.hooks.push(push);
+  }
+  async call(call: Call, grants?: Grants) {
+    const worker = this.worker;
+    if (!worker) throw new ServiceError("engine_unavailable");
+    await this.opening;
+    if (this.worker !== worker) throw new ServiceError("engine_unavailable");
+    return worker.call(call, grants);
+  }
+  async close() {
+    const worker = this.worker;
+    if (!worker) return;
+    this.worker = undefined;
+    this.opening = undefined;
+    await worker.close();
+  }
+}

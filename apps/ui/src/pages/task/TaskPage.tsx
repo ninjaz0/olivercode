@@ -1,11 +1,220 @@
-import { useTaskDetail } from "../../app/store.ts";
-import { Empty } from "../../kit/basic.tsx";
+import type { Task } from "@olivercode/contracts";
+import { useEffect, useState } from "react";
+import { useClient } from "../../app/client.tsx";
+import { go, type Panel, useRoute } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
+import { useApp, useStore } from "../../app/store.ts";
+import { useAction } from "../../composer/actions.ts";
+import { Composer } from "../../composer/Composer.tsx";
+import { baseName, isComposing, issue, mockScene } from "../../composer/model.ts";
+import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
+import { hasLayer, useToast } from "../../kit/overlay.tsx";
+import { Conversation } from "./Conversation.tsx";
+import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
+import { Needs } from "./Needs.tsx";
+import { Right, useChanges } from "./Overview.tsx";
+import { Rewind } from "./Rewind.tsx";
+import { visible } from "./schema.ts";
+import { t } from "./text.ts";
+import { type Message, projectPath } from "./timeline.ts";
 
-export default function TaskPage({ taskId }: { taskId: string }) {
-  const detail = useTaskDetail(taskId);
+function EmptyPage({ children }: { children: React.ReactNode }) {
   return (
     <main className="mid pn">
-      <Empty>{detail ? `${detail.entries.length} 条记录，页面还没做` : "正在读"}</Empty>
+      <Empty>{children}</Empty>
     </main>
+  );
+}
+export default function TaskPage({ taskId }: { taskId: string }) {
+  const store = useStore();
+  const ready = useApp((s) => s.ready);
+  const task = useApp((s) => s.tasks.get(taskId));
+  const loaded = useApp((s) => s.details.has(taskId));
+  const [failed, setFailed] = useState(false);
+  const exists = !!task;
+  useEffect(() => {
+    if (!ready || !exists || loaded || failed) return;
+    let live = true;
+
+    void store.open(taskId).then(
+      () => {
+        if (live && !store.get().details.has(taskId)) setFailed(true);
+      },
+      () => {
+        if (live) setFailed(true);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [ready, exists, loaded, taskId, store, failed]);
+  if (!ready) return <EmptyPage>{t.loading}</EmptyPage>;
+  if (!task)
+    return (
+      <EmptyPage>
+        {t.missing} <Button onClick={() => go({ page: "new" })}>{t.create}</Button>
+      </EmptyPage>
+    );
+  if (!loaded)
+    return (
+      <EmptyPage>
+        {failed ? (
+          <>
+            {t.unavailable} <Button onClick={() => setFailed(false)}>{t.retry}</Button>
+          </>
+        ) : (
+          <>
+            <Spinner />
+            {t.loading}
+          </>
+        )}
+      </EmptyPage>
+    );
+  return <Workspace key={taskId} task={task} />;
+}
+
+function Workspace({ task }: { task: Task }) {
+  const { taskId } = task;
+  const client = useClient();
+  const { settings } = useSettings();
+  const toast = useToast();
+  const store = useStore();
+  const { run, pending } = useAction();
+  const scene = taskId === "done" ? mockScene(client) : undefined;
+  const route = useRoute();
+  const panel = route.page === "task" && settings.sidebar.rightOpen ? route.panel : undefined;
+  const path = route.page === "task" ? route.path : undefined;
+  const turn = useApp((s) =>
+    s.details.get(taskId)?.turns.findLast((x) => x.turnId === task.turnId),
+  );
+  const summary = useChanges(task, turn);
+  const count = task.summary?.files ?? summary.changes.length;
+  const hasPreview = useApp((s) =>
+    s.projects.get(task.projectDir)?.actions.some((a) => a.openPreview),
+  );
+  const web = summary.changes.some((c) => /\.html?$/i.test(c.path)) || !!hasPreview;
+  const [requested, find] = useState(0);
+  const [inline, setInline] = useState<{ panel: Panel; path: string }>();
+  const [rewind, setRewind] = useState<Message | undefined>(() =>
+    scene === "rewind"
+      ? store
+          .get()
+          .details.get(taskId)
+          ?.entries.find((e): e is Message => e.kind === "message" && e.role === "user")
+      : undefined,
+  );
+  const [redo, setRedo] = useState<boolean | undefined>(() =>
+    scene === "undo" ? false : undefined,
+  );
+
+  const busy =
+    task.state === "running" ||
+    task.state === "awaiting_approval" ||
+    task.state === "awaiting_answer";
+  const stop = () => void run(() => issue(client.engine, { type: "stop", taskId }));
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (e.defaultPrevented || hasLayer() || isComposing(e) || e.repeat) return;
+      if (
+        e.key === "Escape" &&
+        busy &&
+        !panel &&
+        !document.querySelector(".oc-find") &&
+        !(e.target instanceof HTMLElement && e.target.closest("input,select,.xterm,.oc-editing"))
+      ) {
+        e.preventDefault();
+        stop();
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  const actions = {
+    open: (target: Panel, raw: string) => {
+      const path = projectPath(task.workDir, raw);
+      if (!path) {
+        toast(t.outside);
+        return;
+      }
+      if (settings.openFilesIn === "dialog") setInline({ panel: target, path });
+      else openPanel(taskId, target, path);
+    },
+    rewind: (entry: Message) => {
+      if (busy || task.state === "queued") toast(t.firstStop);
+      else setRewind(entry);
+    },
+    restore: setRedo,
+    save: () => {
+      const entry = store
+        .get()
+        .details.get(taskId)
+        ?.entries.find((e): e is Message => e.kind === "message" && e.role === "user");
+      if (!entry || !saveAsTool(task, entry.text)) toast(t.toolFailed);
+    },
+  };
+  return (
+    <>
+      <main className="mid pn oc-task">
+        <div className="ph oc-task-head">
+          <span className="k3" title={visible(task.workDir)}>
+            <Icon name="folder" size="s" />
+          </span>
+          <span className="k2 hn el oc-folder" title={visible(task.workDir)}>
+            {visible(baseName(task.workDir))}
+          </span>
+          <span className="k3 hn">/</span>
+          <b className="el" title={visible(task.title)}>
+            {visible(task.title)}
+          </b>
+          <More task={task} save={actions.save} />
+          <span className="sp" />
+          <IconButton icon="search" size="sm" label={t.search} onClick={() => find((n) => n + 1)} />
+          {!panel && (
+            <>
+              {web && (
+                <Button size="sm" kind="outline" onClick={() => openPanel(taskId, "web")}>
+                  <Icon name="web" size="s" />
+                  {t.preview}
+                </Button>
+              )}
+              <Button
+                size="sm"
+                kind="outline"
+                className="hn"
+                onClick={() => openPanel(taskId, "files")}
+              >
+                <Icon name="folder" size="s" />
+                {t.files}
+              </Button>
+            </>
+          )}
+          {busy ? (
+            <Button size="sm" disabled={pending} onClick={stop}>
+              {pending ? <Spinner /> : <Icon name="stop" size="s" />}
+              {t.stop}
+            </Button>
+          ) : (
+            !!turn?.after &&
+            !turn.undone &&
+            count > 0 &&
+            !panel && (
+              <Button size="sm" onClick={() => setRedo(false)}>
+                <Icon name="undo" size="s" />
+                {t.undo}
+              </Button>
+            )
+          )}
+        </div>
+        <Conversation {...{ task, turn, panel, count, web, actions, requested }} />
+        <div className="dock oc-dock">
+          <Needs task={task} />
+          <Composer taskId={taskId} projectDir={task.projectDir} />
+        </div>
+      </main>
+      {settings.sidebar.rightOpen && <Right {...{ task, turn, summary, panel, path }} />}
+      {inline && <InlinePanel {...inline} task={task} close={() => setInline(undefined)} />}
+      {rewind && <Rewind task={task} entry={rewind} close={() => setRewind(undefined)} />}
+      {redo !== undefined && <Restore task={task} redo={redo} close={() => setRedo(undefined)} />}
+    </>
   );
 }

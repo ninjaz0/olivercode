@@ -1,14 +1,7 @@
-.board-cols {
-  margin-left: 14px;
-  -webkit-app-region: no-drag;
-}
 .board .cells[data-columns="3"] {
   --c: 3;
 }
 @media (width < 1260px) {
-  .board-cols {
-    display: none;
-  }
   .board .cells[data-columns="3"] {
     --c: 2;
   }
@@ -25,6 +18,23 @@
 .board-mini + .n,
 .board .ch .n {
   white-space: nowrap;
+}
+.board .cell > :is(.oc-recovery, .oc-reading) {
+  flex: none;
+  margin: 0 8px 6px;
+  max-height: 48%;
+  overflow: auto;
+}
+.board .oc-recovery {
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+}
+.board .oc-recovery .oc-path {
+  flex: 1 1 calc(100% - 28px);
+}
+.board .oc-recovery bdi {
+  user-select: text;
 }
 .board-reading {
   display: flex;
@@ -49,11 +59,12 @@
   user-select: text;
 }
 .board .log .m,
+.board-approval pre.m,
 .board-code code {
   font-family: var(--board-code-font, ui-monospace), "Cascadia Mono", Consolas, monospace;
 }
 .board-log-row > :first-child {
-  font-size: 11px;
+  font-size: calc(11px * var(--scale));
 }
 .board-clock12 .board-log-row {
   grid-template-columns: 64px 16px minmax(0, 1fr) auto;
@@ -80,7 +91,7 @@
   min-height: 20px;
 }
 .board-code code .board-line-number {
-  font-size: 11px;
+  font-size: calc(11px * var(--scale));
   text-align: right;
   user-select: none;
 }
@@ -127,14 +138,19 @@
   flex: 1;
   height: 100%;
 }
-.board-approval {
+.board-approval.need {
+  background: none;
+  box-shadow: none;
+  border-radius: 0;
+  margin-bottom: 0;
+  overflow: visible;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
-  font-size: 12px;
+  font-size: calc(12px * var(--scale));
 }
 .board-approval h4,
 .board-path {
@@ -150,15 +166,14 @@
 .board-approval h4,
 .todo .board-approval h4 {
   font-weight: 600;
-  font-size: 14px;
+  font-size: calc(14px * var(--scale));
   margin: 1px 0 0;
 }
 .board .log .board-approval h4 {
-  font-size: 12px;
+  font-size: calc(12px * var(--scale));
   color: var(--amberink);
 }
-.board-approval pre,
-.log .board-approval pre {
+.board-approval.need pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
@@ -166,10 +181,6 @@
   padding: 6px 10px;
   border-radius: 9px;
   line-height: 1.6;
-}
-:is(.board-waiting, .board-review) .board-approval pre {
-  background: var(--bg3);
-  color: var(--ink);
 }
 .board-approval-buttons {
   gap: 7px;
@@ -194,7 +205,7 @@
   overflow-wrap: anywhere;
 }
 .board-review .board-approval {
-  font-size: 13px;
+  font-size: calc(13px * var(--scale));
 }
 .board-form .fg {
   margin: 12px 0;
@@ -225,18 +236,7 @@
 }
 .board-option small {
   display: block;
-  font-size: 12px;
-}
-.board :is(.btn, .ib, .seg button),
-.board-cols .seg button {
-  transition-property: transform, opacity;
-}
-.board[data-motion="off"] :is(.btn, .ib, .seg button) {
-  transition: none;
-}
-.board :focus-visible:active,
-.board-cols :focus-visible:active {
-  transform: none;
+  font-size: calc(12px * var(--scale));
 }
 .board-review input[type="checkbox"]:focus-visible,
 .board-form input[type="checkbox"]:focus-visible {

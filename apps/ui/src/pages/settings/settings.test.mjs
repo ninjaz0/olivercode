@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { shortcutKeys, shortcuts } from "../../app/shortcuts.ts";
 import { applyAction } from "./actions.ts";
 import { bytes, navigation, search, sectionOf, shorter } from "./catalog.ts";
 import { baseName, operationFor, pathKey } from "./operations.ts";
-import { shortcuts } from "./shortcuts.ts";
 import { sections } from "./text.ts";
 
 test("保留期缩短需要确认，一直留着是最长期限", () => {
@@ -22,6 +22,9 @@ test("只列第一批分区，原型入口和未知入口都能定位", () => {
   assert.equal(sectionOf("slook"), "look");
   assert.equal(sectionOf("s_proj"), "proj");
   assert.equal(sectionOf("ai/import"), "ai");
+  assert.equal(sectionOf("ai/agent/custom-tool"), "ai");
+  assert.equal(sectionOf("addai"), "ai");
+  assert.equal(sectionOf("saic"), "ai");
   assert.equal(sectionOf("constructor"), "general");
 });
 
@@ -90,6 +93,7 @@ test("占用空间按实际字节换算，17 条快捷键使用当前平台的�
   assert.equal(bytes(0), "0 B");
   assert.equal(bytes(412 * 1024 ** 2), "412 MB");
   assert.equal(bytes(1.25 * 1024 ** 3), "1.3 GB");
-  assert.equal(new Set(shortcuts("Ctrl").map((s) => s.id)).size, 17);
-  assert.equal(shortcuts("⌘").find((s) => s.id === "settings").keys[0], "⌘");
+  assert.equal(new Set(shortcuts.map((s) => s.id)).size, 17);
+  assert.deepEqual(shortcutKeys("settings", true), ["⌘", ","]);
+  assert.deepEqual(shortcutKeys("allow", false), ["Ctrl", "↵"]);
 });

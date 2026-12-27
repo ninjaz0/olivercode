@@ -109,14 +109,10 @@
   background: linear-gradient(110deg, var(--day) 50%, var(--night) 50%);
   --p: color-mix(in srgb, var(--day) 68%, var(--night));
 }
-.settings-main :is(.sw, .btn, .ib, .seg button),
-.settings-side :is(.btn, .ib) {
-  transition-property: transform, opacity;
-}
-.settings-main[data-motion="fast"] .sw::after {
+.win[data-motion="fast"] .settings-main .sw::after {
   transition-duration: 120ms;
 }
-.settings-main[data-motion="off"] .sw::after,
+.win[data-motion="off"] .settings-main .sw::after,
 .settings-main .sr:focus-visible .sw::after {
   transition: none;
 }

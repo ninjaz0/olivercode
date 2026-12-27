@@ -22,7 +22,7 @@ export const ApprovalDetails = memo(function ApprovalDetails({
 }) {
   const warning = approvalWarning(a, cwd);
   return (
-    <article ref={box} className="board-approval">
+    <article ref={box} className="board-approval need">
       <h4>
         <Icon name="shield" size="s" />
         <span>{visibleText(a.title) || t.waitApproval}</span>
@@ -45,8 +45,8 @@ export const ApprovalDetails = memo(function ApprovalDetails({
           {visibleText(a.command)}
         </pre>
       )}
-      {a.diffs.map((d) => (
-        <section key={d.path}>
+      {a.diffs.map((d, i) => (
+        <section key={JSON.stringify([d.path, i + 1])}>
           <bdi dir="ltr" className="b">
             {visibleText(d.path)}
           </bdi>

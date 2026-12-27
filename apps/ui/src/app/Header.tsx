@@ -52,7 +52,10 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
               { value: 2, label: <Icon name="c2" size="s" />, title: text.two },
               { value: 3, label: <Icon name="c3" size="s" />, title: text.three },
             ]}
-            onChange={(columns) => void save({ board: { ...settings.board, columns } })}
+            onChange={(columns) => {
+              if (columns !== settings.board.columns)
+                void save({ board: { ...settings.board, columns } });
+            }}
           />
         ) : (
           (page === "new" || page === "task") && (

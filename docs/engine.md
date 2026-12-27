@@ -39,8 +39,14 @@ pnpm dev:cli
 - 用户停止、运行失败、额度耗尽、重启和切换会话都会暂停剩余消息。编辑暂停项不会重新发送，需明确调用 `send_queued`。插话前先持久化暂停标志，收到成功答复才出队。若中途断开，先由用户核对是否送达，避免重复执行。
 - `create.permission` 和 `set_permission` 控制该任务的同意请求。`ask` 逐次询问。`edit` 只允许明确的纯文本编辑，逐一检查位置、diff、原始输入里的文件名及已存在的祖先目录。遇到命令、未知字段、截断、缺少详情、硬链接或任何符号链接时交给用户确认。`all` 对各种工具选用转接器提供的 `allow_once`。没有单次允许选项时仍询问，避免给后续会话留下永久授权。自动选择保留原选项并写 `automatic: true`。调档会重新检查未决请求，已答复或已停止的请求不再处理。
 - `auto` 需要先 `inspect` 或从已启动的会话确认 `capabilities.autoReview`。实现使用 [ACP v1 扩展机制](https://agentclientprotocol.com/protocol/v1/extensibility)。转接器在初始化结果的 `_meta.olivercode.autoReview` 显式声明 `true` 后，引擎才会调用 `_olivercode/review_permission`，携带会话、工具编号及选项。这里只采纳原选项中的单次同意或单次拒绝。审查未返回决定、超时或结果无效时仍询问用户。这是 OliverCode 的可选扩展，仅用假转接器验证过。
-- `switch_agent` 先停当前轮，在原任务记录 `agent_changed`，重置权限为 `ask`。下一句话使用新会话。历史记录明确标注来源，保留最早要求、最近五轮文字、改动文件和上次进度，合计约 12,000 个 UTF-16 码元以内。省略思考、附件内容和已撤回轮次的过时说明。`clear_context` 保留可见对话，在新会话中排除分隔线之前的记录。
+- `switch_agent` 先停当前轮，在原任务记录 `agent_changed`，重置权限为 `ask`。若原来的档位不是 `ask`，分隔线还会带 `permissionReset: true`。界面可据此说明新的 AI 将逐次询问。下一句话使用新会话。历史记录明确标注来源，保留最早要求、最近五轮文字、改动文件和上次进度，合计约 12,000 个 UTF-16 码元以内。省略思考、附件内容和已撤回轮次的过时说明。`clear_context` 保留可见对话，在新会话中排除分隔线之前的记录。
 - 转接器用 [ACP 的可用命令通知](https://agentclientprotocol.com/protocol/v1/slash-commands)更新 `task.commands`。同一会话明确公布 `compact` 后，`compact` 命令才可以发送 `/compact`。这会正常排队、询问权限、拍摄快照，完成后写 `context_compacted`。通过 `receipt` 事件跟踪最终状态。
+
+### 改文件仍需询问的范围
+
+`edit` 会检查工作目录、所有原始路径和解析后的每一段目录名，包括还不存在的路径。比较时处理大小写、Unicode 兼容形式、组合标记、不可见字符和点号变体。无法确定指向的短文件名继续询问。只要任一路径涉及项目规则、代理配置、钩子、编辑器启动设置、环境或 Git 控制文件，整次请求都交给用户。切换到 `all` 时仍按原来的单次允许规则处理。
+
+[受保护名称](../packages/engine/src/protected-paths.ts)不依赖当前选择的 AI。名单参考 [Codex 项目指令](https://developers.openai.com/codex/guides/agents-md/)、[Claude Code 项目设置](https://code.claude.com/docs/en/settings)、[Gemini CLI 配置](https://geminicli.com/docs/reference/configuration/)、[Antigravity 自定义项](https://antigravity.google/docs/customization-discovery/)、[CodeBuddy 项目目录](https://www.codebuddy.ai/docs/cli/codebuddy-dir)、[TRAE 规则](https://docs.trae.cn/ide_rules?_lang=zh)、[Cursor 规则](https://cursor.com/docs/rules)、[VS Code 钩子](https://code.visualstudio.com/docs/agent-customization/hooks)、[Kiro 钩子](https://kiro.dev/docs/hooks/management/)和 [OpenCode 配置](https://opencode.ai/docs/config/)。转接器可以使用自定义文件名。新增约定时需同步更新名单和测试。
 
 ## 项目、提醒与搜索
 
@@ -61,6 +67,15 @@ pnpm dev:cli
 [统一接口](../packages/agents/src/port.ts)只描述能力和事件。[ACP 实现](../packages/agents/src/acp.ts)使用官方 SDK 的 `/unstable` 导出访问 v1 草案，握手明确要求协议 1。对照[初始化](https://agentclientprotocol.com/protocol/v1/initialization)、[额度草案](https://agentclientprotocol.com/rfds/quotas-and-limits)、[会话游标](https://agentclientprotocol.com/rfds/session-cursors)和[插话示例](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/examples/steering.ts)。没有声明支持的扩展不会调用。停止先答复取消并通知转接器，默认等待 1.5 秒，之后按进程组或 Windows 的指定 PID 进程树清理。
 
 [两份启动配置](../packages/agents/src/config.ts)固定转接器版本并声明 CLI 最低版本。这里只传入 CLI 路径，没有探测本机 CLI 版本或安装真实转接器。接入真实程序时需提供可信的绝对启动路径并另验最低版本。批处理路径和参数拒绝百分号、换行和 NUL，用户消息只通过标准输入传递。支持由代理处理的登录和会话内表单，未开放终端登录和 URL 提问。
+
+### 主程序内部入口
+
+下列方法仅在 `openEngine()` 返回的对象上提供。界面仍然只拿到 `EnginePort`，不要经 IPC 透传整份对象。
+
+- 将 `engine.importConversation` 直接传给安装服务的 [importConversation](../packages/setup/src/history.ts)。一次事务写入已完成的任务、按用户消息划分的轮次、原时间的对话和检索内容。标题取第一条用户消息的首句，没有用户消息时用首条消息。按 `sourceId` 去重，返回 `imported` 或 `duplicate`。任务删除后仍保留去重标记，防止再次扫描把它自动带回来。
+- 导入不授予信任，不改动用户原有的信任决定，不启动 AI，不复制外部会话编号和文件备份。找不到原目录时标记 `folderMissing`，可以之后重新定位。用户主动发送新消息时，仍须通过信任检查，然后以带历史说明的新会话开始。
+- `await engine.updateSettings({ maxFileMegabytes, keepBackupsDays, agents })` 支持只传变化的项。也可传 `maxFileBytes` 和 `snapshotRetentionDays`，同一项按两种单位传入时必须一致。运行中的一轮沿用原上限，下一轮使用新上限。保留期按启动或下一次 `cleanup` 时的值执行，**0 表示永久保留**。用户明确删除任务时仍会释放该任务独占的快照。
+- `agents` 是完整的新转接器工厂映射。已连接的任务可以结束当前轮，已移除或替换的空闲连接会关闭。更新后重查 `agents`。主程序负责保存设置，下次启动再把保存的值传给 `openEngine`。
 
 ## 文件和恢复
 
@@ -92,7 +107,13 @@ const resolveSeed: EngineOptions["resolveSeed"] = async (id, signal) => {
 };
 ```
 
-首轮拍完第一张快照后才读取文件，在项目内的临时目录写完再整体改名。重名、大小写冲突、越界、超过单文件上限、受忽略规则影响或包含 `.gitignore` 时停止，转接器不会启动。`seed_exists` 表示目标已存在，其他读取或检查失败为 `seed_unavailable`。撤回时按普通文件检查冲突，只清理这个工具新建且已空的目录。
+首轮拍完第一张快照后才读取文件。如果同名或带编号的目录中所有文件、子目录和文件字节完全一致，直接使用该目录。存在多份时选编号最小的。其他情况依次尝试工具名、工具名加空格和 2、3 等，先写项目内临时目录，再整体改名。不会沿着链接查找模板。撤回只清理本次新建且已经为空的目录。用户看到的原文不变，发给 AI 的提示末尾会补上实际相对目录名。
+
+越界、模板内大小写冲突、超过单文件上限、受忽略规则影响或含有 `.gitignore` 时返回 `seed_unavailable`，不启动转接器。
+
+- 将工具箱的 `resolveSeed` 和 `releaseSeed` 传给 `openEngine`。引擎在登记放入或复用成功后释放工具箱临时副本。项目里的文件和撤回备份独立保留。停止、失败或重启后仍可继续安装的模板保留到成功、放弃或删除。多个任务共用一个编号时等最后一个任务释放。
+- 释放决定与任务状态在同一事务中入库，提交后才调用 `releaseSeed(seedId)`。释放失败时下次启动或执行 `cleanup` 重试。退出时先关闭引擎，再关闭工具箱。
+- 若还要回收工具箱已经准备好、应用却在提交 `create` 前退出的模板，主程序应提供 `listSeeds(): Promise<readonly string[]>`。只列出同一数据目录里可回收的临时模板编号，启动对账结束后再接受新的准备请求。无此入口时，引擎只能回收自己记录过的编号。可参考[工具箱联调测试](../packages/engine/test/seeds-lifecycle.test.ts)。
 
 ## 快照实测
 

@@ -72,6 +72,9 @@ export const Step = z.object({
   content: z.string(),
   status: z.enum(["pending", "in_progress", "completed"]),
   priority: z.enum(["low", "medium", "high"]),
+  // Filled in by the engine when a step starts and finishes. Adapters send neither.
+  startedAt: time.optional(),
+  endedAt: time.optional(),
 });
 export type Step = z.infer<typeof Step>;
 export const Usage = z.object({
@@ -227,6 +230,8 @@ export const Entry = z.discriminatedUnion("kind", [
     ...entry,
     kind: z.literal("divider"),
     divider: Divider,
+    // An agent change reset a non-default permission mode to ask.
+    permissionReset: z.boolean().optional(),
     agentId: id.optional(),
     modelId: id.optional(),
   }),
@@ -284,6 +289,8 @@ export const Turn = z.object({
   sessionId: id.optional(),
   before: id.optional(),
   after: id.optional(),
+  // When the "before" snapshot was finished, shown as "10:19 已备份".
+  backedUpAt: time.optional(),
   reason: z.string().optional(),
   resetsAt: resetTime.optional(),
   undone: z.boolean(),
@@ -355,6 +362,10 @@ export const Task = z.object({
   // Short facts for lists, kept by the engine so a list never has to load conversations.
   progress: z.object({ current: time, total: time, label: z.string() }).optional(),
   pending: z.string().optional(),
+  // Set while the request in "pending" does not say what it will do. The UI words it.
+  pendingUnclear: z.enum(["command", "action"]).optional(),
+  // True only while the snapshot before a turn is being taken.
+  backingUp: z.boolean().optional(),
   summary: z.object({ files: time, additions: time, deletions: time }).optional(),
   startedAt: time.optional(),
   endedAt: time.optional(),

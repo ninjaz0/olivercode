@@ -1,14 +1,6 @@
 import type { AppClient, AppSettings } from "@olivercode/contracts";
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { settingsWriter } from "./settingsWriter.ts";
 
 interface Value {
   settings: AppSettings;
@@ -26,43 +18,12 @@ export function SettingsProvider({
   children: ReactNode;
 }) {
   const [settings, setSettings] = useState(initial);
-  // Apply pending edits over the most recent confirmed settings. A notification
-  // or a late save must not roll back a newer click while it is being written.
-  const saved = useRef(initial);
-  const pending = useRef(new Map<symbol, Partial<AppSettings>>());
-  const tail = useRef(Promise.resolve());
-  const sync = useCallback((base: AppSettings) => {
-    saved.current = base;
-    let next = base;
-    for (const patch of pending.current.values()) next = { ...next, ...patch };
-    setSettings(next);
-  }, []);
-  useEffect(() => client.settings.subscribe((e) => sync(e.settings)), [client, sync]);
-  const value = useMemo<Value>(
-    () => ({
-      settings,
-      update(patch) {
-        const id = Symbol();
-        pending.current.set(id, patch);
-        sync(saved.current);
-        const write = tail.current.then(async () => {
-          try {
-            saved.current = await client.settings.set(patch);
-          } catch (e) {
-            // A disconnected settings service may also fail the read.
-            saved.current = await client.settings.get({}).catch(() => saved.current);
-            throw e;
-          } finally {
-            pending.current.delete(id);
-            sync(saved.current);
-          }
-        });
-        tail.current = write.catch(() => {});
-        return write;
-      },
-    }),
-    [client, settings, sync],
+  const { sync, update } = useMemo(
+    () => settingsWriter(client.settings, initial, setSettings),
+    [client, initial],
   );
+  useEffect(() => client.settings.subscribe((e) => sync(e.settings)), [client, sync]);
+  const value = useMemo<Value>(() => ({ settings, update }), [settings, update]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 export function useSettings() {

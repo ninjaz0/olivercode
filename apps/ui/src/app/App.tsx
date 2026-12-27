@@ -1,4 +1,4 @@
-import type { AppClient } from "@olivercode/contracts";
+import { type AppClient, ShellApi } from "@olivercode/contracts";
 import {
   type CSSProperties,
   lazy,
@@ -12,11 +12,12 @@ import {
 import { Button, Empty } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
+import { ImportDialog } from "../pages/settings/ai/ImportDialog.tsx";
 import { useClient } from "./client.tsx";
 import { command, failure } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Header } from "./Header.tsx";
-import { currentRoute, go, type Route, useRoute } from "./route.ts";
+import { currentRoute, go, hasLeaveGuard, type Route, requestQuit, useRoute } from "./route.ts";
 import { Search } from "./Search.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { StatusBar } from "./StatusBar.tsx";
@@ -26,7 +27,9 @@ import { matchesShortcut, type ShortcutId } from "./shortcuts.ts";
 import { isBusy } from "./status.ts";
 import { useApp, useStore } from "./store.ts";
 import type { SaveTool } from "./TaskMenu.tsx";
+import { openTaskAsTool } from "./taskTool.ts";
 import { text } from "./text.ts";
+import { noticeOf, titleInsets } from "./window.ts";
 
 // One file per page, loaded when opened. Each page fills the grid cells it needs itself.
 const TaskPage = lazy(() => import("../pages/task/TaskPage.tsx"));
@@ -118,10 +121,11 @@ export function App(props: Hooks) {
     };
   }, [client]);
   const mac = info?.platform === "darwin";
+  const insets = titleInsets(info);
   const style = {
-    "--title-left": `${info?.titleBar.left ?? 0}px`,
-    "--title-right": `${info?.titleBar.right ?? 138}px`,
-    "--title-height": `${Math.max(48, info?.titleBar.height ?? 0)}px`,
+    "--title-left": `${insets.left}px`,
+    "--title-right": `${insets.right}px`,
+    "--title-height": `${insets.height}px`,
     "--oc-width": `${page === "tools" ? 380 : (sidebar.rightWidth ?? 372)}px`,
     "--scale": { small: 0.93, normal: 1, large: 1.1 }[settings.textSize],
   } as CSSProperties;
@@ -184,6 +188,7 @@ function Workspace({
   const toast = useToast();
   const [search, setSearch] = useState(false);
   const [quit, setQuit] = useState(false);
+  const [importing, setImporting] = useState(false);
   const [undo, setUndo] = useState<{ message: string; run: () => Promise<void> }>();
   const remembered = useRef<Route>({ page: "new" });
   const launched = useRef(false);
@@ -232,31 +237,63 @@ function Workspace({
     if (ready) routed(route);
   }, [route, ready]);
 
-  const quitNow = () =>
-    void run(async () => {
-      await client.shell.quit({});
-      setQuit(false);
-    }, text.quitFailed);
-  const shellEvent = useEffectEvent(
-    (event: Parameters<Parameters<AppClient["shell"]["subscribe"]>[0]>[0]) => {
-      if (event.type === "system_theme") systemTheme(event.dark);
-      else if (event.type === "go") {
-        if (event.to === "task") {
-          if (event.taskId) go({ page: "task", taskId: event.taskId });
-        } else go({ page: event.to });
-      } else if (event.type === "quit_requested") {
-        if (!ready || syncError || [...store.get().tasks.values()].some(isBusy)) setQuit(true);
-        else quitNow();
-      } else if (event.type === "window" && event.focused) void store.refresh();
-    },
-  );
+  const closing = useRef(false);
+  const confirmQuit = () => {
+    if (hasLeaveGuard()) setQuit(false);
+    requestQuit(
+      () =>
+        void run(async () => {
+          closing.current = true;
+          try {
+            await client.shell.quit({});
+            setQuit(false);
+          } catch (error) {
+            closing.current = false;
+            throw error;
+          }
+        }, text.quitFailed),
+    );
+  };
+  const shellEvent = useEffectEvent((incoming: unknown) => {
+    const event = ShellApi.events.safeParse(incoming).data;
+    if (!event) return;
+    if (event.type === "system_theme") systemTheme(event.dark);
+    else if (event.type === "go") {
+      setSearch(false);
+      if (event.to === "task") {
+        if (event.taskId) go({ page: "task", taskId: event.taskId });
+        else returnTask();
+      } else go({ page: event.to });
+    } else if (event.type === "quit_requested") {
+      if (!busy) setQuit(true);
+    } else if (event.type === "window" && event.focused) void store.refresh();
+    else {
+      const notice = noticeOf(event);
+      if (notice)
+        toast({
+          text: notice.message,
+          action: {
+            label: text.view,
+            run: () => {
+              setSearch(false);
+              go({ page: "task", taskId: notice.taskId });
+            },
+          },
+        });
+    }
+  });
   useEffect(() => {
     const unsubscribe = client.shell.subscribe((e) => shellEvent(e));
     const focus = () => void store.refresh();
+    const unload = (e: BeforeUnloadEvent) => {
+      if (!closing.current && hasLeaveGuard()) e.preventDefault();
+    };
     window.addEventListener("focus", focus);
+    window.addEventListener("beforeunload", unload);
     return () => {
       unsubscribe();
       window.removeEventListener("focus", focus);
+      window.removeEventListener("beforeunload", unload);
     };
   }, [client, store]);
 
@@ -336,7 +373,7 @@ function Workspace({
           search={() => setSearch(true)}
           mac={mac}
           offerUndo={(message, run) => setUndo({ message, run })}
-          onSaveTool={onSaveTool}
+          onSaveTool={onSaveTool ?? ((task) => openTaskAsTool(store, task))}
         />
       )}
       {ready ? (
@@ -362,18 +399,26 @@ function Workspace({
       )}
       <StatusBar version={version} />
       {search && (
-        <Search mac={mac} dark={dark} close={() => setSearch(false)} onImport={onImport} />
+        <Search
+          mac={mac}
+          dark={dark}
+          close={() => setSearch(false)}
+          onImport={onImport ?? (() => setImporting(true))}
+        />
       )}
+      {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {quit && (
         <Dialog
           icon="logo"
           title={text.quitTitle}
-          body={!ready || syncError ? text.offline : text.quitBody(unfinished)}
+          body={
+            !ready || syncError ? text.offline : unfinished ? text.quitBody(unfinished) : undefined
+          }
           onClose={() => setQuit(false)}
           confirm={text.quit}
           danger
           busy={busy}
-          onConfirm={quitNow}
+          onConfirm={confirmQuit}
         />
       )}
       {undo && (

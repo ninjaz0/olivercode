@@ -3,6 +3,7 @@ import { join, posix, sep, win32 } from "node:path";
 import type { Approval } from "@olivercode/contracts";
 import { physicalPath, validPath } from "@olivercode/snapshots";
 import { pathKey } from "./paths.ts";
+import { protectedPath } from "./protected-paths.ts";
 
 export function editTarget(
   root: string,
@@ -46,6 +47,9 @@ export async function editRelative(
   platform: NodeJS.Platform = process.platform,
   lookup?: (path: string) => Promise<string>,
 ) {
+  // A short workspace prefix may expand to the trusted root. Reject
+  // protected components in its original spelling before that expansion.
+  if (protectedPath(target, false)) return;
   const direct = editTarget(root, target, platform);
   if (direct || platform !== "win32" || !win32.isAbsolute(target)) return direct;
   if (!/^(?:[a-z]:[\\/]|[\\/]{2}[^?.])/i.test(target) || target.split(/[\\/]/).includes(".."))
@@ -64,7 +68,7 @@ export async function editRelative(
 }
 async function inside(root: string, path: string) {
   const rel = await editRelative(root, path);
-  if (!rel) return false;
+  if (!rel || protectedPath(rel)) return false;
   let current = root;
   const parts = rel.split(sep);
   for (const [index, name] of parts.entries()) {
@@ -74,9 +78,10 @@ async function inside(root: string, path: string) {
     });
     if (!info) return true;
     if (info.isSymbolicLink()) return false;
-    if (index === parts.length - 1)
-      return info.isFile() && info.nlink === 1 && !!editTarget(root, await physicalPath(current));
-    if (!info.isDirectory() || !editTarget(root, await physicalPath(current))) return false;
+    const actual = await physicalPath(current);
+    if (protectedPath(actual) || !editTarget(root, actual)) return false;
+    if (index === parts.length - 1) return info.isFile() && info.nlink === 1;
+    if (!info.isDirectory()) return false;
   }
   return false;
 }
@@ -108,7 +113,13 @@ export async function safeEdit(root: string, approval: Approval) {
       else if (!["oldText", "old_string", "oldString"].includes(key)) return false;
     }
   }
-  if (!edit || !paths.size || pathKey(await physicalPath(root)) !== pathKey(root)) return false;
+  if (
+    !edit ||
+    !paths.size ||
+    protectedPath(root) ||
+    pathKey(await physicalPath(root)) !== pathKey(root)
+  )
+    return false;
   for (const path of paths) if (!(await inside(root, path))) return false;
   return true;
 }

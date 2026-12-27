@@ -72,6 +72,7 @@ export const ShellApi = {
       to: z.enum(["task", "new", "board", "tools", "settings"]),
       taskId: id.optional(),
     }),
+    z.object({ type: z.literal("notice"), taskId: id, title: z.string(), body: z.string() }),
     z.object({ type: z.literal("quit_requested") }),
     z.object({ type: z.literal("system_theme"), dark: z.boolean() }),
     z.object({ type: z.literal("window"), focused: z.boolean(), visible: z.boolean() }),

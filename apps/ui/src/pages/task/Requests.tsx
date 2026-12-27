@@ -1,0 +1,404 @@
+import type {
+  Answer,
+  AppClient,
+  Approval,
+  Question,
+  Task,
+  ToolDetails,
+} from "@olivercode/contracts";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { useClient } from "../../app/client.tsx";
+import { useAction } from "../../composer/actions.ts";
+import { type Action, isComposing, issue, once } from "../../composer/model.ts";
+import { agentName } from "../../composer/text.ts";
+import { Button, Icon, Key, Spinner } from "../../kit/basic.tsx";
+import { hasLayer } from "../../kit/overlay.tsx";
+import { type Field, fields, initialValues, primaryOption, validate, visible } from "./schema.ts";
+import { operationNames, t } from "./text.ts";
+
+function useRespond(taskId: string, requestId: string) {
+  const { engine } = useClient();
+  const [sent, setSent] = useState(false);
+  const { run, pending } = useAction();
+  const submit = (action: Extract<Action, { type: "approve" | "answer" }>) => {
+    if (sent || pending) return;
+    void run(() =>
+      once(engine, JSON.stringify([taskId, requestId]), async () => {
+        await issue(engine, action);
+        setSent(true);
+      }),
+    );
+  };
+  return { submit, pending: sent || pending };
+}
+function withKeys(diffs: ToolDetails["diffs"]) {
+  const occurrences = new Map<string, number>();
+  return diffs.map((diff) => {
+    const n = (occurrences.get(diff.path) ?? 0) + 1;
+    occurrences.set(diff.path, n);
+    return { diff, key: JSON.stringify([diff.path, n]) };
+  });
+}
+export function Details({ info }: { info: ToolDetails }) {
+  return (
+    <div className="oc-details">
+      {info.command !== undefined && (
+        <pre className="m" title={t.command}>
+          {visible(info.command)}
+        </pre>
+      )}
+      {info.paths.length > 0 && (
+        <div className="fl" title={t.paths}>
+          {Array.from(new Set(info.paths)).map((p) => (
+            <div key={p}>
+              <span className="k3">
+                <Icon name="file" size="s" />
+              </span>
+              <bdi>{visible(p)}</bdi>
+            </div>
+          ))}
+        </div>
+      )}
+      {withKeys(info.diffs).map(({ diff, key }) => (
+        <div className="oc-patch" key={key}>
+          <bdi className="m">{visible(diff.path)}</bdi>
+          {diff.oldText != null ? (
+            <>
+              <span className="rd">{t.before}</span>
+              <pre className="m">{visible(diff.oldText)}</pre>
+            </>
+          ) : (
+            <span>{t.added}</span>
+          )}
+          <span className="gr">{t.afterEdit}</span>
+          <pre className="m">{visible(diff.newText)}</pre>
+        </div>
+      ))}
+      {info.rawInput !== undefined && (
+        <>
+          <div className="oc-label k2">{t.raw}</div>
+          <pre className="m">{visible(info.rawInput)}</pre>
+        </>
+      )}
+      {info.rawInputTruncated && <div className="oc-label am">{t.truncated}</div>}
+    </div>
+  );
+}
+export function ApprovalCard({ task, approval }: { task: Task; approval: Approval }) {
+  const { submit, pending } = useRespond(task.taskId, approval.requestId);
+  const best = primaryOption(approval);
+  const kind = approval.toolKind;
+  const name = kind && (Object.hasOwn(operationNames, kind) ? operationNames[kind] : visible(kind));
+  const label =
+    approval.detailsMissing && kind === "execute"
+      ? t.unclearCommand
+      : visible(approval.title) + (approval.detailsMissing ? `，${t.unclear}` : "");
+  const shortcut = !approval.detailsMissing && best;
+  function choose(optionId: string) {
+    submit({ type: "approve", taskId: task.taskId, requestId: approval.requestId, optionId });
+  }
+  useEffect(() => {
+    function key(e: KeyboardEvent) {
+      if (
+        !shortcut ||
+        hasLayer() ||
+        e.repeat ||
+        e.defaultPrevented ||
+        isComposing(e) ||
+        e.shiftKey ||
+        e.altKey
+      )
+        return;
+      if (
+        e.key === "Enter" &&
+        (e.ctrlKey || e.metaKey) &&
+        !(
+          e.target instanceof HTMLElement &&
+          e.target.closest("input,textarea,button,select,[contenteditable],.xterm")
+        )
+      ) {
+        e.preventDefault();
+        choose(shortcut.optionId);
+      }
+    }
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  });
+  const mod = document.querySelector(".win")?.getAttribute("data-os") === "mac" ? "⌘" : "Ctrl";
+  return (
+    <section className="need oc-request" aria-label={t.details} aria-busy={pending}>
+      <div className="nh">
+        <span className="am">
+          <Icon name={approval.detailsMissing ? "info" : "shield"} />
+        </span>
+        <b>
+          {agentName(task.agentId)} {label}
+        </b>
+        {name && (
+          <span className="tag X" title={t.kind}>
+            {name}
+          </span>
+        )}
+        <span className="sp" />
+        <bdi className="k3 m t12 oc-path">{visible(task.workDir)}</bdi>
+      </div>
+      <div className="oc-request-body">
+        {approval.detailsMissing && kind === "execute" && approval.title && (
+          <div className="oc-label">{visible(approval.title)}</div>
+        )}
+        <Details info={approval} />
+      </div>
+      <div className="bs">
+        {pending && <Spinner />}
+        {!approval.options.length && <span>{t.noOptions}</span>}
+        {approval.options.map((option) => {
+          const reject = option.kind === "reject_once",
+            primary = option === best;
+          return (
+            <Button
+              key={option.optionId}
+              disabled={pending}
+              kind={primary ? (kind === "delete" && !reject ? "danger" : "primary") : undefined}
+              onClick={() => choose(option.optionId)}
+            >
+              {reject && approval.detailsMissing && option.name !== t.deny && <span>{t.deny}</span>}
+              <bdi>{visible(option.name || option.optionId)}</bdi>
+              {option === shortcut && <Key>{mod} ↵</Key>}
+            </Button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+const saved = new WeakMap<AppClient, Map<string, Answer>>();
+function QuestionField({
+  field: f,
+  value,
+  invalid,
+  change,
+}: {
+  field: Field;
+  value?: Answer[string];
+  invalid: boolean;
+  change: (v: Answer[string] | undefined) => void;
+}) {
+  let input: ReactNode;
+  const label = f.label + (f.required ? " *" : "");
+  if (f.type === "array") {
+    const checked = Array.isArray(value) ? value : [];
+    input = (
+      <div className="oc-checks">
+        {f.choices?.map((c) => (
+          <label key={c.value}>
+            <input
+              type="checkbox"
+              checked={checked.includes(c.value)}
+              onChange={(e) =>
+                change(
+                  e.target.checked ? [...checked, c.value] : checked.filter((x) => x !== c.value),
+                )
+              }
+            />
+            {c.title}
+            {c.description && <span className="k2">{c.description}</span>}
+          </label>
+        ))}
+      </div>
+    );
+  } else if (f.choices || f.type === "boolean") {
+    const choices = f.choices ?? [
+      { value: "true", title: t.yes },
+      { value: "false", title: t.no },
+    ];
+    const i = choices.findIndex((c) => value !== undefined && c.value === String(value));
+    input = (
+      <select
+        className="fld"
+        aria-label={label}
+        value={i}
+        onChange={(e) => {
+          const selected = choices[Number(e.currentTarget.value)];
+          change(
+            !selected
+              ? undefined
+              : f.type === "boolean"
+                ? selected.value === "true"
+                : selected.value,
+          );
+        }}
+      >
+        <option value={-1}>{t.choose}</option>
+        {choices.map((c, i) => (
+          <option key={c.value} value={i}>
+            {c.title}
+            {c.description && ` · ${c.description}`}
+          </option>
+        ))}
+      </select>
+    );
+  } else {
+    const number = f.type !== "string";
+    const type = number
+      ? "number"
+      : f.format === "uri"
+        ? "url"
+        : f.format === "date" || f.format === "email"
+          ? f.format
+          : "text";
+    input = (
+      <input
+        className="fld"
+        aria-label={label}
+        type={type}
+        step={f.type === "integer" ? 1 : number ? "any" : undefined}
+        value={String(value ?? "")}
+        onChange={(e) => change(e.target.value)}
+      />
+    );
+  }
+  return (
+    <fieldset className="fg oc-field">
+      <legend>{label}</legend>
+      {f.description && <span className="k2">{f.description}</span>}
+      {f.pattern && <code className="m">{visible(f.pattern)}</code>}
+      {input}
+      {invalid && (
+        <span className="rd" role="alert">
+          {t.invalid}
+        </span>
+      )}
+    </fieldset>
+  );
+}
+export function QuestionCard({ task, question: q }: { task: Task; question: Question }) {
+  const client = useClient();
+  const { submit, pending } = useRespond(task.taskId, q.requestId);
+  const inputs = useMemo(() => fields(q.schema), [q.schema]);
+  const key = JSON.stringify([task.taskId, task.turnId, q.requestId]);
+  const [values, setValues] = useState(
+    () => saved.get(client)?.get(key) ?? initialValues(inputs ?? []),
+  );
+  const [invalid, setInvalid] = useState<string>();
+  function change(name: string, value: Answer[string] | undefined) {
+    const next = { ...values };
+    if (value === undefined) delete next[name];
+    else
+      Object.defineProperty(next, name, {
+        value,
+        writable: true,
+        enumerable: true,
+        configurable: true,
+      });
+    setInvalid(undefined);
+    setValues(next);
+    const drafts = saved.get(client) ?? new Map<string, Answer>();
+    drafts.set(key, next);
+    saved.set(client, drafts);
+  }
+  function answer(data: Answer | null) {
+    submit({ type: "answer", taskId: task.taskId, requestId: q.requestId, answer: data });
+  }
+  function send(data: Answer) {
+    if (!inputs) return;
+    const v = validate(inputs, data);
+    if ("invalid" in v) setInvalid(v.invalid);
+    else answer(v.answer);
+  }
+  const single =
+    inputs?.length === 1 && inputs[0]?.type === "string" && inputs[0].choices
+      ? inputs[0]
+      : undefined;
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (
+        !single ||
+        e.repeat ||
+        hasLayer() ||
+        e.defaultPrevented ||
+        isComposing(e) ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey
+      )
+        return;
+      if (
+        e.target instanceof HTMLElement &&
+        e.target.closest("input,textarea,select,[contenteditable]")
+      )
+        return;
+      const choice = single.choices?.[Number(e.key) - 1];
+      if (choice) {
+        e.preventDefault();
+        send({ [single.name]: choice.value });
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  return (
+    <form
+      className="need oc-request"
+      aria-busy={pending}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && isComposing(e.nativeEvent)) e.preventDefault();
+      }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        send(values);
+      }}
+    >
+      <div className="nh">
+        <span className="am">
+          <Icon name="msg" />
+        </span>
+        <b>{q.message}</b>
+        <span className="sp" />
+        {pending && <Spinner />}
+        <Button size="sm" disabled={pending} onClick={() => answer(null)}>
+          {t.refuse}
+        </Button>
+      </div>
+      <fieldset className="oc-request-body oc-options" disabled={pending}>
+        {typeof q.schema.description === "string" && (
+          <div className="k2">{q.schema.description}</div>
+        )}
+        {!inputs ? (
+          <div className="am">{t.unsupported}</div>
+        ) : single ? (
+          single.choices?.map((c, i) => (
+            <button
+              key={c.value}
+              type="button"
+              className="opt"
+              onClick={() => send({ [single.name]: c.value })}
+            >
+              <Key>{i + 1}</Key>
+              <b>{c.title}</b>
+              <span className="k3">{c.description}</span>
+            </button>
+          ))
+        ) : (
+          inputs.map((f) => (
+            <QuestionField
+              key={f.name}
+              field={f}
+              value={Object.hasOwn(values, f.name) ? values[f.name] : undefined}
+              change={(v) => change(f.name, v)}
+              invalid={invalid === f.name}
+            />
+          ))
+        )}
+        {single && invalid !== undefined && <span className="rd">{t.invalid}</span>}
+      </fieldset>
+      {inputs && !single && (
+        <div className="bs">
+          <Button type="submit" kind="primary" disabled={pending}>
+            {t.submit}
+          </Button>
+        </div>
+      )}
+    </form>
+  );
+}

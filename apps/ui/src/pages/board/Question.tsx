@@ -4,7 +4,7 @@ import { go } from "../../app/route.ts";
 import { Button, Key, Spinner } from "../../kit/basic.tsx";
 import { Sheet } from "../../kit/overlay.tsx";
 import { shared } from "../settings/text.ts";
-import { answerOf, fieldsOf } from "./questions.ts";
+import { answerOf, fieldsOf, formValues, type Values } from "./questions.ts";
 import { t } from "./text.ts";
 import { useReply } from "./useRequest.ts";
 
@@ -13,15 +13,14 @@ interface Props {
   task: Task;
   entry: QuestionEntry;
 }
-type Values = Map<string, string | string[]>;
 const drafts = new WeakMap<QuestionEntry, Values>();
 
 function Form({ entry, task, onClose }: { onClose: () => void } & Props) {
   const { send, busy } = useReply(task, entry);
-  const [values, setValues] = useState<Values>(() => drafts.get(entry) ?? new Map());
   const prefix = useId();
   const [invalid, setInvalid] = useState(false);
   const fields = fieldsOf(entry.question.schema);
+  const [values, setValues] = useState<Values>(() => drafts.get(entry) ?? formValues(fields ?? []));
   if (!fields) return null;
   const update = (key: string, value: string | string[]) => {
     const next = new Map(values).set(key, value);
@@ -43,38 +42,39 @@ function Form({ entry, task, onClose }: { onClose: () => void } & Props) {
     <Sheet label={t.answer} width={470} onClose={onClose} className="board-form">
       <h3>{entry.question.message}</h3>
       {fields.map((f) => {
-        const value = values.get(f.key) ?? "";
+        const value = values.get(f.name) ?? "";
         const items = Array.isArray(value) ? value : [];
-        const id = prefix + f.key;
+        const id = prefix + f.name;
         const label = (
-          <span key={f.key}>
+          <span key={f.name}>
             {f.label}
             {f.required && <span className="am"> · {t.required}</span>}
           </span>
         );
-        const hint = f.hint && <small className="k2">{f.hint}</small>;
+        const hint = f.description && <small className="k2">{f.description}</small>;
         return f.type === "array" ? (
-          <fieldset key={f.key} className="fg">
+          <fieldset key={f.name} className="fg">
             <legend>{label}</legend>
             {hint}
-            {f.choices?.map((v) => (
+            {f.choices?.map(({ value: v, title, description }) => (
               <label key={v}>
                 <input
                   type="checkbox"
                   checked={items.includes(v)}
                   onChange={(e) =>
                     update(
-                      f.key,
+                      f.name,
                       e.target.checked ? [...items, v] : items.filter((item) => item !== v),
                     )
                   }
                 />
-                {v}
+                {title}
+                {description && <small className="k2"> {description}</small>}
               </label>
             ))}
           </fieldset>
         ) : (
-          <label key={f.key} className="fg" htmlFor={id}>
+          <label key={f.name} className="fg" htmlFor={id}>
             {label}
             {hint}
             {f.choices || f.type === "boolean" ? (
@@ -82,7 +82,7 @@ function Form({ entry, task, onClose }: { onClose: () => void } & Props) {
                 id={id}
                 className="fld"
                 value={value}
-                onChange={(e) => update(f.key, e.target.value)}
+                onChange={(e) => update(f.name, e.target.value)}
               >
                 <option value="">{t.choose}</option>
                 {f.type === "boolean" ? (
@@ -91,9 +91,10 @@ function Form({ entry, task, onClose }: { onClose: () => void } & Props) {
                     <option value="false">{t.no}</option>
                   </>
                 ) : (
-                  f.choices?.map((v) => (
+                  f.choices?.map(({ value: v, title, description }) => (
                     <option key={v} value={v}>
-                      {v}
+                      {title}
+                      {description && ` · ${description}`}
                     </option>
                   ))
                 )}
@@ -104,7 +105,7 @@ function Form({ entry, task, onClose }: { onClose: () => void } & Props) {
                 id={id}
                 className="fld"
                 value={value}
-                onChange={(e) => update(f.key, e.target.value)}
+                onChange={(e) => update(f.name, e.target.value)}
               />
             ) : (
               <input
@@ -115,7 +116,7 @@ function Form({ entry, task, onClose }: { onClose: () => void } & Props) {
                 max={f.max}
                 step={f.type === "integer" ? 1 : "any"}
                 value={value}
-                onChange={(e) => update(f.key, e.target.value)}
+                onChange={(e) => update(f.name, e.target.value)}
               />
             )}
           </label>
@@ -146,8 +147,9 @@ export function QuestionActions({ entry, task, compact }: Props & { compact?: bo
   const quick =
     first &&
     choices &&
-    (!compact || (choices.length <= 3 && choices.every((v) => v.length <= 4))) &&
-    choices.every((v) => answerOf([first], new Map([[first.key, v]])));
+    (!compact || (choices.length <= 3 && choices.every(({ title }) => title.length <= 4))) &&
+    new Set(choices.map((c) => c.title)).size === choices.length &&
+    choices.every(({ value }) => answerOf([first], new Map([[first.name, value]])));
   return (
     <>
       {compact ? (
@@ -162,18 +164,20 @@ export function QuestionActions({ entry, task, compact }: Props & { compact?: bo
       )}
       {busy && <Spinner />}
       {quick ? (
-        choices.map((v, i) => (
+        choices.map(({ value, title, description }, i) => (
           <button
             type="button"
             className={compact ? "btn sm o" : "opt"}
-            key={v}
+            key={value}
+            title={description}
             disabled={busy}
             onClick={() => {
-              void send({ type: "answer", answer: { [first.key]: v } });
+              void send({ type: "answer", answer: { [first.name]: value } });
             }}
           >
             {!compact && <Key>{i + 1}</Key>}
-            <span className="b">{v}</span>
+            <span className="b">{title}</span>
+            {!compact && description && <span className="k2">{description}</span>}
           </button>
         ))
       ) : (

@@ -7,7 +7,7 @@ import {
 } from "@olivercode/contracts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
-import { currentRoute, go, type Route, useRoute } from "../../app/route.ts";
+import { type Route, registerLeaveGuard, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
@@ -122,7 +122,6 @@ type Session = {
   forms: Map<string, BlankValues>;
   selected?: string;
   folder?: string;
-  draft?: Draft;
   route?: Route;
   seenDemo?: boolean;
 };
@@ -133,26 +132,6 @@ function sessionFor(client: AppClient, folder?: string) {
   const session: Session = { forms: new Map(), folder };
   sessions.set(client, session);
   return session;
-}
-
-// The router currently has no navigation blocker. Keep the draft available when a global
-// shortcut or header action unmounts the page and the user declines to leave.
-function useLeaveGuard(session: Session, route: Route, draft?: Draft) {
-  useLayoutEffect(() => {
-    session.draft = draft;
-  }, [session, draft]);
-  useLayoutEffect(() => {
-    const unload = (e: BeforeUnloadEvent) => {
-      if (session.draft?.dirty) e.preventDefault();
-    };
-    window.addEventListener("beforeunload", unload);
-    return () => {
-      window.removeEventListener("beforeunload", unload);
-      if (currentRoute().page === "tools") return;
-      if (session.draft?.dirty && !window.confirm(t.confirmLeave)) go(route);
-      else session.draft = undefined;
-    };
-  }, [session, route]);
 }
 
 export default function ToolsPage() {
@@ -168,7 +147,7 @@ export default function ToolsPage() {
   const [query, setQuery] = useState("");
   const [folder, setFolder] = useState(session.folder);
   const [forms, setForms] = useState(session.forms);
-  const [draft, setDraft] = useState<Draft | undefined>(session.draft);
+  const [draft, setDraft] = useState<Draft>();
   const [menu, setMenu] = useState<Anchor>();
   const [dialog, setDialog] = useState<"import" | "demo" | "remove" | "export">();
   const [leave, setLeave] = useState<() => void>();
@@ -177,7 +156,6 @@ export default function ToolsPage() {
   const search = useRef<HTMLInputElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const editor = useRef<HTMLElement>(null);
-  useLeaveGuard(session, route, draft);
   const select = useCallback(
     (id?: string) => {
       setSelected(id);
@@ -192,25 +170,43 @@ export default function ToolsPage() {
     session.forms = next;
     setForms(next);
   }
-  function leaveEditor(action: () => void) {
-    if (busy) return;
-    const next = () => {
-      setDraft(undefined);
-      setLeave(undefined);
-      setNarrow(false);
-      action();
-    };
-    if (draft?.dirty) setLeave(() => next);
-    else next();
-  }
+  const dirty = !!draft?.dirty;
+  const leaveEditor = useCallback(
+    (action: () => void) => {
+      if (busy) return;
+      const next = () => {
+        setDraft(undefined);
+        setLeave(undefined);
+        setNarrow(false);
+        action();
+      };
+      if (dirty) setLeave((pending) => pending ?? next);
+      else next();
+    },
+    [busy, dirty],
+  );
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    return registerLeaveGuard((next, proceed) => {
+      if (busy) return;
+      if (next === "quit") {
+        // If the desktop cannot quit, the editor must still contain the draft.
+        setLeave(
+          (pending) =>
+            pending ??
+            (() => {
+              setLeave(undefined);
+              proceed();
+            }),
+        );
+      } else if (next.page !== "tools" || next.toolId || taskForRoute(next)) {
+        leaveEditor(proceed);
+      }
+    });
+  }, [dirty, busy, leaveEditor]);
   useLayoutEffect(() => {
     if (!items || route.page !== "tools" || session.route === route) return;
-    const previous = session.route;
     const task = taskForRoute(route);
-    if (draft?.dirty && (task || route.toolId) && previous && !window.confirm(t.confirmLeave)) {
-      go(previous);
-      return;
-    }
     session.route = route;
     if (task) setDraft(draftOf(undefined, task));
     if (route.toolId) {
@@ -235,7 +231,7 @@ export default function ToolsPage() {
         setForms(next);
       }
     }
-  }, [route, items, client, session, select, draft?.dirty]);
+  }, [route, items, client, session, select]);
   const editing = !!draft;
   useEffect(() => {
     if (editing) editor.current?.querySelector("input")?.focus({ preventScroll: true });

@@ -1,200 +1,1491 @@
-// A small engine in memory. It answers with the same shapes and events as the real one.
+// Browser-only fixtures. Commands change this in-memory projection, never the host.
 import {
+  AgentStatus,
+  type Command,
+  type ConfigOption,
+  type Conversation,
   type EngineEvent,
   type EnginePort,
   Entry,
+  type FileDiff,
+  type Group,
   Project,
-  type Request,
+  type Query,
+  type Quota,
+  type Receipt,
+  Request,
   type Response,
+  type Settings,
+  type Step,
   Task,
+  type TaskState,
   Turn,
 } from "@olivercode/contracts";
 
 type Distribute<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = Distribute<EngineEvent>;
-const minute = 60_000;
-const start = Date.now();
-function task(taskId: string, folder: string, agentId: string, title: string, more: object) {
-  return Task.parse({
-    taskId,
-    projectDir: `D:\\${folder}`,
-    workDir: `D:\\${folder}`,
-    title,
-    agentId,
-    turnId: `${taskId}-1`,
-    createdAt: start - 20 * minute,
-    updatedAt: start - 2 * minute,
-    quota: { kind: "unknown" },
-    ...more,
-  });
+type Agent = { status: AgentStatus; quota: Quota };
+type Script = Generator<number, void>;
+const minute = 60000;
+const id = () => crypto.randomUUID();
+const active = (state: TaskState) =>
+  ["running", "awaiting_approval", "awaiting_answer"].includes(state);
+const busy = (state: TaskState) => active(state) || state === "queued";
+const keyOf = (dir: string) =>
+  /^[a-z]:[\\/]|^\\\\/i.test(dir)
+    ? dir.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase()
+    : dir;
+function required<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error("not_found");
+  return value;
 }
-export class MockEngine implements EnginePort {
-  protected seq = 0;
-  protected readonly events: EngineEvent[] = [];
-  protected readonly listeners = new Set<(event: EngineEvent) => void>();
-  protected readonly tasks = new Map<string, Task>();
-  protected readonly turns = new Map<string, Turn[]>();
-  protected readonly entries = new Map<string, Entry[]>();
-  constructor() {
-    this.add(
-      task("form", "咖啡店网站", "codex", "给首页加一个预约表单", { state: "running" }),
-      [
-        { kind: "message", role: "user", text: "给首页加一个预约表单，要能选日期和人数" },
-        { kind: "message", role: "assistant", text: "我先看一下首页现在的结构。" },
-        {
-          kind: "tool",
-          toolCallId: "read-1",
-          toolKind: "read",
-          title: "首页.html",
-          status: "completed",
-          paths: ["首页.html"],
-          startedAt: start - 2 * minute,
-          endedAt: start - 2 * minute + 200,
-        },
-      ],
-      [
-        { content: "看懂首页现在的结构", status: "completed", priority: "medium" },
-        { content: "加日期和人数两个选项", status: "in_progress", priority: "medium" },
-        { content: "打开网页检查一遍", status: "pending", priority: "medium" },
-      ],
-    );
-    this.add(
-      task("inv", "发票", "claude", "整理 11 月的发票", {
-        state: "awaiting_approval",
-        unread: true,
-      }),
-      [
-        { kind: "message", role: "user", text: "把 11 月的发票按公司分好文件夹，重复的删掉" },
-        {
-          kind: "approval",
-          approval: {
-            requestId: "inv-q",
-            title: "删除 3 个文件",
-            toolKind: "delete",
-            command: 'Remove-Item "重复\\*.pdf"',
-            paths: ["重复/发票-0113.pdf", "重复/发票-0208.pdf", "重复/发票-0341.pdf"],
-            detailsMissing: false,
-            status: "pending",
-            options: [
-              { optionId: "once", name: "Allow once", kind: "allow_once" },
-              { optionId: "always", name: "Always allow", kind: "allow_always" },
-              { optionId: "no", name: "Reject", kind: "reject_once" },
-            ],
-          },
-        },
-      ],
-    );
-    this.add(task("ppt", "周报", "claude", "把周报做成演示文稿", { state: "awaiting_answer" }), [
-      { kind: "message", role: "user", text: "把这周的周报做成演示文稿，周五开会用" },
+function agent(agentId: string, names: string[], left?: number, weekly?: number): Agent {
+  const models = names.map((name) => ({ id: name.toLowerCase().replaceAll(" ", "-"), name }));
+  const configOptions: ConfigOption[] = [];
+  if (models.length > 1) {
+    const options = models.map(({ id: value, name }) => ({ value, name }));
+    configOptions.push(
       {
-        kind: "question",
-        question: {
-          requestId: "ppt-q",
-          message: "用哪种风格？",
-          status: "pending",
-          schema: {
-            type: "object",
-            properties: { style: { type: "string", enum: ["简洁", "正式", "活泼"] } },
-            required: ["style"],
+        type: "select",
+        id: "model",
+        name: "模型",
+        category: "model",
+        currentValue: required(models[0]).id,
+        options: agentId === "claude" ? [{ group: "claude", name: "Claude", options }] : options,
+      },
+      {
+        type: "select",
+        id: "effort",
+        name: "思考",
+        category: "thought_level",
+        currentValue: "high",
+        options: ["low", "medium", "high", "max"].map((value, i) => ({
+          value,
+          name: required(["低", "中", "高", "最高"][i]),
+        })),
+      },
+    );
+    if (agentId === "codex")
+      configOptions.push({ type: "boolean", id: "fast", name: "快速", currentValue: false });
+  }
+  const status = AgentStatus.parse({
+    agentId,
+    installed: true,
+    login: "authenticated",
+    loginMethods: [{ id: "browser", name: "在浏览器里登录" }],
+    models,
+    configOptions,
+    capabilities: {
+      resume: true,
+      steer: agentId === "codex",
+      fork: false,
+      quota: left !== undefined,
+      logout: true,
+      authStatus: true,
+      image: true,
+      file: true,
+      autoReview: agentId === "codex",
+      compact: agentId !== "anti",
+    },
+  });
+  const quota: Quota =
+    left === undefined
+      ? { kind: "unknown" }
+      : {
+          kind: "known",
+          pools: [
+            {
+              poolId: "main",
+              meters: [
+                {
+                  meterId: "5h",
+                  label: "5 小时",
+                  usedPercent: 100 - left,
+                  resetsAt: new Date(Date.now() + 150 * minute).toISOString(),
+                },
+                {
+                  meterId: "week",
+                  label: "本周",
+                  usedPercent: 100 - required(weekly),
+                  resetsAt: new Date(Date.now() + 4320 * minute).toISOString(),
+                },
+              ],
+            },
+          ],
+        };
+  return { status, quota };
+}
+function configured(options: ConfigOption[], settings: Settings) {
+  const result = structuredClone(options);
+  for (const [key, value] of Object.entries(settings)) {
+    const option = result.find((o) => o.id === key);
+    if (option?.type === "boolean" && typeof value === "boolean") option.currentValue = value;
+    else if (
+      option?.type === "select" &&
+      typeof value === "string" &&
+      option.options.some((o) =>
+        Array.isArray(o.options)
+          ? o.options.some((c) => c && typeof c === "object" && "value" in c && c.value === value)
+          : o.value === value,
+      )
+    )
+      option.currentValue = value;
+    else throw new Error("unsupported_config");
+  }
+  return result;
+}
+function plan(labels: string[], index: number): Step[] {
+  return labels.map((content, i) => ({
+    content,
+    priority: "medium",
+    status: i < index ? "completed" : i === index ? "in_progress" : "pending",
+  }));
+}
+function summary(files: FileDiff[]) {
+  return files.reduce(
+    (s, { change: c }) => ({
+      files: s.files + 1,
+      additions: s.additions + (c.additions ?? 0),
+      deletions: s.deletions + (c.deletions ?? 0),
+    }),
+    { files: 0, additions: 0, deletions: 0 },
+  );
+}
+// The prototype records context, additions and deletions with one prefix per line.
+function patch(path: string, content: string, count?: number): FileDiff {
+  const lines = content.split("\n").slice(0, count);
+  const before = lines.filter((l) => !l.startsWith("+")).map((l) => l.slice(1));
+  const after = lines.filter((l) => !l.startsWith("-")).map((l) => l.slice(1));
+  return {
+    change: {
+      path,
+      kind: before.length ? "modified" : "added",
+      binary: false,
+      additions: lines.length - before.length,
+      deletions: lines.length - after.length,
+    },
+    before: before.length ? before.join("\n") : undefined,
+    after: after.join("\n"),
+  };
+}
+const formFiles: Record<string, string> = {
+  "首页.html":
+    ' <!doctype html>\n <html lang="zh-CN">\n <head>\n   <meta charset="utf-8">\n   <meta name="viewport" content="width=device-width">\n   <title>山屿咖啡</title>\n   <link rel="stylesheet" href="样式/样式.css">\n </head>\n <body>\n   <header>\n     <b>山屿咖啡</b>\n     <nav>\n       <a href="#价目">价目</a>\n-      <a href="#电话">电话预约</a>\n+      <a href="#预约">预约</a>\n     </nav>\n   </header>\n   <section class="hero">\n     <h1>慢慢喝一杯</h1>\n     <p>每天 9:00 到 21:00</p>\n   </section>\n   <section class="menu" id="价目">\n     <h2>价目</h2>\n     <ul id="价目表"></ul>\n   </section>\n-  <p class="call">预约请打电话</p>\n-  <p class="call">周末请提前一天</p>\n+  <form class="booking" id="预约">\n+    <h2>预约座位</h2>\n+    <label>日期\n+      <input type="date" name="date" required>\n+    </label>\n+    <label>人数\n+      <select name="people">\n+        <option>1 人</option>\n+        <option selected>2 人</option>\n+        <option>3 到 4 人</option>\n+        <option>5 到 8 人</option>\n+      </select>\n+    </label>\n+    <label>电话\n+      <input type="tel" name="phone" required>\n+    </label>\n+    <button>预约</button>\n+    <p class="tip" role="status"></p>\n+  </form>\n   <footer>山屿路 18 号</footer>\n   <script src="脚本/价目.js"></script>\n+  <script src="脚本/预约表单.js"></script>\n </body>\n </html>',
+  "脚本/预约表单.js":
+    '+const form = document.querySelector("#预约")\n+const tip = form.querySelector(".tip")\n+const today = new Date().toISOString().slice(0, 10)\n+\n+// 不能选过去的日子\n+form.date.min = today\n+\n+form.addEventListener("submit", async (e) => {\n+  e.preventDefault()\n+  const data = Object.fromEntries(new FormData(form))\n+\n+  if (data.date < today) {\n+    tip.textContent = "请选今天以后的日期"\n+    return\n+  }\n+\n+  form.classList.add("sending")\n+  const res = await fetch("/api/booking", {\n+    method: "POST",\n+    body: JSON.stringify(data),\n+  })\n+  form.classList.remove("sending")\n+\n+  tip.textContent = res.ok\n+    ? "约好了，到店报电话就行"\n+    : "没提交成功，请再试一次"\n+})',
+  "样式/样式.css":
+    " .menu {\n   display: grid;\n   gap: 12px;\n   padding: 24px;\n }\n \n-.call {\n-  padding: 16px;\n-  text-align: center;\n-  color: #8a7564;\n-}\n+.booking {\n+  display: grid;\n+  grid-template-columns: 1fr 1fr;\n+  gap: 12px;\n+  margin: 24px;\n+  padding: 20px;\n+  border-radius: 16px;\n+  background: #fff;\n+}\n+\n+.booking button {\n+  grid-column: 1 / -1;\n+  height: 44px;\n+  border-radius: 22px;\n+}\n+\n+@media (max-width: 600px) {\n+  .booking { grid-template-columns: 1fr }\n+}\n \n footer {\n   padding: 24px;\n }",
+  "说明.md": " # 山屿咖啡网站\n \n 价目改这里：脚本/价目.js\n+预约表单在：脚本/预约表单.js",
+};
+const doneFiles: Record<string, string> = {
+  "首页.html":
+    '   <section class="menu" id="价目">\n     <h2>价目</h2>\n-    <img src="图片/旧价目表.jpg" alt="价目表">\n-    <p>价格以店内为准</p>\n+    <ul id="价目表"></ul>\n   </section>\n   <footer>山屿路 18 号</footer>\n+  <script src="脚本/价目.js"></script>\n </body>\n </html>',
+  "脚本/价目.js":
+    '+const items = [\n+  ["美式", 22],\n+  ["拿铁", 28],\n+  ["燕麦拿铁", 32],\n+  ["手冲", null],\n+  ["桂花乌龙", 26],\n+]\n+\n+const list = document.querySelector("#价目表")\n+for (const [name, price] of items) {\n+  const li = document.createElement("li")\n+  li.textContent = name + " " + (price ?? "请询问")\n+  list.append(li)\n+}',
+  "样式/样式.css":
+    " .menu {\n-  width: 960px;\n-  margin: 0 auto;\n+  display: grid;\n+  gap: 12px;\n+  padding: 24px;\n }\n \n-.menu img {\n-  width: 100%;\n+.menu li {\n+  display: flex;\n+  justify-content: space-between;\n }",
+  "说明.md": " # 山屿咖啡网站\n \n-价目表是图片，找设计改\n+价目改这里：脚本/价目.js",
+};
+const bookFiles: Record<string, string> = {
+  "index.html":
+    '+<!doctype html>\n+<html lang="zh-CN">\n+<title>记账</title>\n+<main>\n+  <form id="add">\n+    <input name="what" placeholder="花在哪">\n+    <input name="money" type="number">\n+    <button>记一笔</button>\n+  </form>\n+  <ul id="list"></ul>\n+  <section id="month"></section>\n+</main>\n+<script src="app.js"></script>',
+  "app.js":
+    '+const rows = JSON.parse(localStorage.rows ?? "[]")\n+\n+function draw() {\n+  list.replaceChildren(...rows.map(toItem))\n+}\n+\n+add.addEventListener("submit", (e) => {\n+  e.preventDefault()\n+  rows.push({ ...read(add), at: Date.now() })\n+  localStorage.rows = JSON.stringify(rows)\n+  draw()\n+})\n+\n+// 按月统计\n+const byMonth = Object.groupBy(rows, (r) => month(r.at))',
+  "style.css":
+    "+main {\n+  max-width: 560px;\n+  margin: 40px auto;\n+}\n+\n+#list li {\n+  display: flex;\n+  justify-content: space-between;\n+}",
+};
+
+const menuScript = "脚本/预约表单.js";
+const styleFile = "样式/样式.css";
+const docs = "说明.md";
+const allFiles = (source: Record<string, string>) =>
+  Object.entries(source).map(([path, content]) => patch(path, content));
+const note = (text: string, role: "assistant" | "user" = "assistant") => ({
+  kind: "message",
+  role,
+  text,
+});
+function operation(toolKind: string, title: string, duration: number, paths: string[] = []) {
+  return {
+    kind: "tool",
+    toolKind,
+    title,
+    paths,
+    toolCallId: id(),
+    status: "completed",
+    duration,
+    detailsMissing: false,
+  };
+}
+function edit(file: FileDiff, duration?: number) {
+  const {
+    change: { path },
+    before: oldText,
+    after: newText = "",
+  } = file;
+  return {
+    ...operation("edit", path, duration ?? 0, [path]),
+    status: duration === undefined ? "in_progress" : "completed",
+    diffs: [{ path, oldText, newText }],
+  };
+}
+const makeEntry = (t: Task, data: object, at = Date.now()) =>
+  Entry.parse({ entryId: id(), taskId: t.taskId, turnId: t.turnId, at, ...data });
+const commands = [
+  { name: "review", description: "检查改动" },
+  { name: "init", description: "了解这个文件夹" },
+];
+const baseTurn = (t: Task) =>
+  Turn.parse({
+    taskId: t.taskId,
+    turnId: t.turnId,
+    state: t.state,
+    startedAt: t.startedAt ?? t.createdAt,
+    undone: false,
+    skipped: [],
+  });
+const current = (c: Conversation) => required(c.turns.at(-1));
+
+export class MockEngine implements EnginePort {
+  private seq = 0;
+  private readonly events: EngineEvent[] = [];
+  private readonly listeners = new Set<(event: EngineEvent) => void>();
+  private readonly conversations = new Map<string, Conversation>();
+  private readonly projects = new Map<string, Project>();
+  private readonly groups = new Map<string, Group>();
+  private readonly agents = new Map<string, Agent>();
+  private readonly receipts = new Map<string, { command: Command; receipt: Receipt }>();
+  private readonly intents = new Map<string, Command>();
+  private readonly files = new Map<string, FileDiff[]>();
+  private readonly redos = new Map<string, string[][]>();
+  private readonly jobs = new Map<string, ReturnType<typeof setTimeout>>();
+  readonly scene: string;
+  constructor(scene = "", mac = false, still = false) {
+    this.scene = scene;
+    const limited = scene === "limit" || scene === "popswap";
+    for (const a of [
+      agent("codex", ["GPT-6.3 Astra", "GPT-6.1 Sol"], limited ? 0 : 62, 81),
+      agent("claude", ["Opus 5.6", "Sonnet 5.5", "Haiku 5.5"], 28, 70),
+      agent("anti", ["Gemini 4 Neon"]),
+    ])
+      this.agents.set(a.status.agentId, a);
+    if (scene === "signin") this.agent("anti").status.login = "unauthenticated";
+    if (["empty", "boardempty", "welcome"].includes(scene)) return;
+    const now = Date.now();
+    const folder = (name: string) => (mac ? `/文稿/${name}` : `D:\\${name}`);
+    const cafe = folder("咖啡店网站");
+    for (const [groupId, name] of Object.entries({ cafe: "咖啡店改版", month: "月底收尾" }))
+      this.groups.set(groupId, { groupId, name, createdAt: now - 60 * minute });
+    const seed = (
+      taskId: string,
+      projectDir: string,
+      agentId: string,
+      title: string,
+      state: TaskState,
+      seconds: number,
+      steps: Step[],
+      log: object[],
+      files: FileDiff[] = [],
+      extra: Partial<Task> = {},
+      percent?: number,
+    ) => {
+      const a = this.agent(agentId);
+      const end = busy(state) ? undefined : now - (taskId === "done" ? 240 : 1) * minute;
+      const startedAt = (end ?? now) - seconds * 1000;
+      const task = Task.parse({
+        taskId,
+        projectDir,
+        workDir: projectDir,
+        agentId,
+        title,
+        state,
+        createdAt: startedAt,
+        startedAt: state === "queued" ? undefined : startedAt,
+        endedAt: end,
+        updatedAt: end ?? now,
+        turnId: `${taskId}-1`,
+        quota: a.quota,
+        commands,
+        modelId: a.status.models[0]?.id,
+        configOptions: a.status.configOptions,
+        summary: files.length ? summary(files) : undefined,
+        progress: progress(steps),
+        unread: state.startsWith("awaiting") || state === "completed",
+        groupId:
+          projectDir === cafe ? "cafe" : ["inv", "ppt"].includes(taskId) ? "month" : undefined,
+        ...extra,
+      });
+      const turn = baseTurn(task);
+      Object.assign(turn, {
+        endedAt: end,
+        steps,
+        reason: task.reason,
+        resetsAt: task.resetsAt,
+        usage: percent ? { used: percent * 2000, size: 200000 } : undefined,
+        before:
+          state === "queued" || (scene === "backup" && taskId === "form")
+            ? undefined
+            : `before-${turn.turnId}`,
+        after: end ? `after-${turn.turnId}` : undefined,
+      });
+      if (steps.length) log.splice(1, 0, { kind: "plan", steps });
+      if (turn.usage) log.push({ kind: "usage", usage: turn.usage });
+      const entries = log.map((data, i) => {
+        const at = startedAt + Math.floor((i * seconds * 1000) / log.length);
+        const e = makeEntry(task, data, at);
+        if (e.kind === "tool") {
+          e.startedAt = at;
+          if (!busy(state) && e.status === "in_progress") e.status = "cancelled";
+          if (e.status !== "in_progress")
+            e.endedAt = Math.min(end ?? now, at + Number("duration" in data ? data.duration : 0));
+        }
+        return e;
+      });
+      const c: Conversation = { task, turns: [turn], entries, queue: [] };
+      this.conversations.set(taskId, c);
+      this.files.set(turn.turnId, files);
+      if (!this.projects.has(keyOf(projectDir)))
+        this.projects.set(
+          keyOf(projectDir),
+          Project.parse({
+            projectDir,
+            trusted: true,
+            recoveryPending: scene === "recover" && projectDir === cafe,
+            missing: task.folderMissing,
+            lastUsedAt: task.updatedAt,
+            actions:
+              projectDir === cafe
+                ? [
+                    {
+                      actionId: "dev",
+                      name: "启动网页",
+                      command: "npm run dev",
+                      openPreview: true,
+                    },
+                    { actionId: "test", name: "跑测试", command: "npm test" },
+                  ]
+                : [],
+          }),
+        );
+      return c;
+    };
+    const vague = scene === "vague";
+    const paths = ["0113", "0208", "0341"].map((n) => `重复/发票-${n}.pdf`);
+    const invoiceFiles = Array.from({ length: 43 }, (_, i): FileDiff => {
+      const oldPath =
+        "发票-" +
+        (["0102", "0107", "0119", "0126", "0131"][i] ?? String(i + 400).padStart(4, "0")) +
+        ".pdf";
+      return {
+        change: {
+          oldPath,
+          path: (i < 3 ? "山屿咖啡/" : "青禾设计/") + oldPath,
+          kind: "renamed",
+          binary: true,
+        },
+        before: "JVBERg==",
+        after: "JVBERg==",
+      };
+    });
+    const deny = { optionId: "no", name: "不允许", kind: "reject_once" };
+    const approval = {
+      requestId: "inv-q",
+      status: "pending",
+      detailsMissing: vague,
+      ...(vague
+        ? {
+            title: "要运行命令",
+            toolKind: "execute",
+            rawInput: '{ "tool": "shell", "timeout": 30000 }',
+            options: [{ optionId: "once", name: "仍然允许", kind: "allow_once" }, deny],
+          }
+        : {
+            title: "要删除 3 个文件",
+            toolKind: "delete",
+            command: mac ? "rm 重复/*.pdf" : 'Remove-Item "重复\\*.pdf"',
+            paths,
+            options: [
+              deny,
+              { optionId: "always", name: "这个任务都允许", kind: "allow_always" },
+              { optionId: "once", name: "删除", kind: "allow_once" },
+            ],
+          }),
+    };
+    seed(
+      "inv",
+      folder("发票"),
+      "claude",
+      "整理 11 月的发票",
+      "awaiting_approval",
+      240,
+      plan(["读出每张发票的抬头和金额", "按公司分到文件夹", "删掉重复的", "写一张汇总表"], 2),
+      [
+        note("把 11 月的发票按公司分好文件夹，重复的删掉，最后给我一张汇总表", "user"),
+        operation("read", "46 张发票", 31000),
+        operation("create", "8 个文件夹", 100),
+        operation(
+          "move",
+          "43 个文件",
+          600,
+          invoiceFiles.map((f) => f.change.path),
+        ),
+        note("43 张已经按公司分好了。有 3 张和别的发票号码、金额都一样，是重复下载的。"),
+        { kind: "approval", approval },
+      ],
+      invoiceFiles,
+      { pending: approval.title },
+    );
+    const question = {
+      requestId: "ppt-q",
+      message: "用哪种风格？",
+      status: "pending",
+      schema: {
+        type: "object",
+        properties: {
+          style: {
+            type: "string",
+            oneOf: ["简洁", "正式", "活泼"].map((value, i) => ({
+              const: value,
+              title: value,
+              description: ["白底，大标题", "带标志和页码", "有颜色和图标"][i],
+            })),
           },
         },
+        required: ["style"],
       },
-    ]);
-    this.add(
-      task("done", "咖啡店网站", "codex", "把价目表换成新版", { state: "completed", unread: true }),
+    };
+    seed(
+      "ppt",
+      folder("周报"),
+      "claude",
+      "把周报做成演示文稿",
+      "awaiting_answer",
+      180,
+      plan(["看完周报和数据", "定风格", "做 8 页内容", "检查一遍"], 1),
       [
-        { kind: "message", role: "user", text: "把价目表换成新版，图在附件里" },
-        { kind: "message", role: "assistant", text: "新版价目表已经放上首页了。" },
+        note("把这周的周报做成演示文稿，周五开会用", "user"),
+        operation("read", "周报.docx", 300, ["周报.docx"]),
+        operation("read", "数据.xlsx", 400, ["数据.xlsx"]),
+        note("内容够做 8 页左右，数据里有 3 张表可以画成图。"),
+        { kind: "question", question },
       ],
+      [],
+      { pending: question.message },
     );
-  }
-  private add(value: Task, entries: object[], steps?: Turn["steps"]) {
-    const { taskId, turnId } = value;
-    this.tasks.set(taskId, value);
-    this.turns.set(taskId, [
-      Turn.parse({
-        taskId,
-        turnId,
-        state: value.state,
-        startedAt: start - 3 * minute,
-        endedAt: value.state === "completed" ? start - minute : undefined,
-        undone: false,
-        skipped: [],
-        steps,
-      }),
-    ]);
-    this.entries.set(
-      taskId,
-      entries.map((e, i) =>
-        Entry.parse({
-          ...e,
-          taskId,
-          turnId,
-          entryId: `${taskId}-${i}`,
-          at: start - 3 * minute + i,
-        }),
-      ),
+    const backup = scene === "backup";
+    const formState = limited
+      ? "quota_exhausted"
+      : scene === "stopped"
+        ? "stopped"
+        : scene === "failed" || scene === "lost"
+          ? "failed"
+          : "running";
+    const html = patch("首页.html", required(formFiles["首页.html"]));
+    const partial = patch(menuScript, required(formFiles[menuScript]), 10);
+    const form = seed(
+      "form",
+      cafe,
+      "codex",
+      "给首页加一个预约表单",
+      formState,
+      backup ? 3 : 134,
+      backup
+        ? []
+        : plan(
+            [
+              "看懂首页现在的结构",
+              "加日期和人数两个选项",
+              "写提交和检查",
+              "适配手机屏幕",
+              "打开网页检查一遍",
+            ],
+            2,
+          ),
+      [
+        note("给首页加一个预约表单，要能选日期和人数，手机上也要好看", "user"),
+        note("我先看一下首页现在的结构，再把表单放在价目下面。"),
+        operation("search", "3 个相关文件", 400, ["首页.html", "脚本/价目.js", styleFile]),
+        operation("read", "首页.html", 200, ["首页.html"]),
+        operation("read", styleFile, 200, [styleFile]),
+        edit(html, 8600),
+        note(
+          "页面用的是普通网页写法，没有额外的框架，表单也照着写。日期、人数、电话都加进 `首页.html` 了，接着写提交和检查。",
+        ),
+        edit(partial),
+      ].slice(0, backup ? 1 : undefined),
+      backup ? [] : [html, partial],
+      {
+        folderMissing: scene === "lost",
+        resetsAt: limited ? new Date(now + 150 * minute).toISOString() : undefined,
+      },
+      backup ? 2 : 38,
     );
+    if (scene === "steer")
+      form.queue.push({
+        taskId: "form",
+        queueId: "color",
+        text: "按钮用咖啡色",
+        when: "next_step",
+        at: now,
+        paused: false,
+      });
+    const book = allFiles(bookFiles);
+    const bookTask = seed(
+      "book",
+      folder("记账"),
+      "anti",
+      "写一个记账小工具",
+      scene === "paused" ? "interrupted" : scene === "signin" ? "login_required" : "running",
+      400,
+      plan(["定页面和数据怎么存", "记一笔", "列表和删除", "按月统计", "导出表格", "检查一遍"], 3),
+      [
+        note("帮我写一个记账的小工具，能按月看花了多少钱", "user"),
+        ...book.map((f, i) => edit(f, [6200, 9800, 4000][i])),
+        operation("web", "能记一笔，刷新后还在", 2100),
+        note("记一笔和列表已经能用了，接下来做按月统计。"),
+        edit(required(book[1])),
+      ],
+      book,
+      {},
+      21,
+    );
+    if (scene === "paused") current(bookTask).mayIncludeUserChanges = true;
+    seed(
+      "menu",
+      cafe,
+      "codex",
+      "修好手机上的菜单",
+      "queued",
+      60,
+      [],
+      [note("手机上点菜单没反应，修一下", "user")],
+      [],
+      { waitingFor: "form" },
+    );
+    const changes = allFiles(doneFiles);
+    const done = seed(
+      "done",
+      cafe,
+      "codex",
+      "把价目表换成新版",
+      "completed",
+      312,
+      plan(["认出图片里的价格", "把价目写进网页", "改成手机也能看", "打开网页检查一遍"], 4),
+      [
+        {
+          ...note("把价目表换成新版，图在附件里", "user"),
+          attachments: [{ type: "file", path: "图片/价目表.png" }],
+        },
+        operation("image", "图片/价目表.png", 1800, ["图片/价目表.png"]),
+        ...changes.map((f, i) => edit(f, [7400, 5100, 4700, 900][i])),
+        operation("web", "电脑和手机大小都正常", 3200),
+        note(
+          "新版价目表已经放上首页了：\n\n- 5 种饮品的名字和价格都按图片更新了\n- 手机上改成一列显示，不用左右滑\n- 「手冲」图片里没写价格，先写了「请询问」",
+        ),
+      ],
+      changes,
+      {},
+      24,
+    );
+    if (scene === "undone") {
+      const turn = current(done);
+      turn.undone = turn.canRedo = true;
+      turn.undonePaths = changes.map((f) => f.change.path);
+      this.redos.set(turn.turnId, [turn.undonePaths]);
+      done.task.summary = this.remaining(turn);
+    }
+    seed(
+      "pic2",
+      folder("商品图"),
+      "codex",
+      "换掉图库里过期的图片",
+      "interrupted",
+      120,
+      plan(["找出过期的图", "换上新图"], 1),
+      [note("把图库里过期的活动图换掉，新图明天给你", "user"), note("找到 14 张过期的，等新图。")],
+      [],
+      { box: "snoozed", wakeAt: now + 1440 * minute },
+    );
+    seed(
+      "mins",
+      folder("会议"),
+      "claude",
+      "整理会议录音文字",
+      "completed",
+      96,
+      plan(["读录音文字", "写成纪要"], 2),
+      [
+        note("把录音文字整理成会议纪要", "user"),
+        note("整理好了，分成「决定的事」「谁来做」「下次再议」三部分。"),
+      ],
+      [{ change: { path: "会议纪要.docx", kind: "added", binary: true }, after: "UEs=" }],
+      { box: "settled" },
+    );
+    seed(
+      "pics",
+      folder("商品图"),
+      "codex",
+      "商品图批量改名",
+      "completed",
+      520,
+      [],
+      [note("把商品图按「颜色_品名」改名，一共 320 张", "user"), note("320 张都改好了。")],
+      [],
+      { box: "settled" },
+    );
+    if (scene === "run" && !still) this.play(form, this.booking(form));
   }
   subscribe(listener: (event: EngineEvent) => void) {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
   }
-  protected publish(event: NewEvent) {
-    const full = { ...event, seq: ++this.seq, at: Date.now() } as EngineEvent;
+  private publish(event: NewEvent) {
+    const full: EngineEvent = structuredClone({ ...event, seq: ++this.seq, at: Date.now() });
     this.events.push(full);
+    if (this.events.length > 10000) this.events.shift();
     for (const l of this.listeners) l(structuredClone(full));
   }
-  async request(message: Request): Promise<Response> {
-    switch (message.type) {
+  private agent(agentId: string) {
+    return required(this.agents.get(agentId));
+  }
+  private conversation(taskId: string) {
+    return required(this.conversations.get(taskId));
+  }
+  private project(projectDir: string) {
+    return (
+      this.projects.get(keyOf(projectDir)) ??
+      Project.parse({ projectDir, trusted: false, recoveryPending: false })
+    );
+  }
+  private saveProject(p: Project) {
+    this.projects.set(keyOf(p.projectDir), p);
+    this.publish({ type: "project", ...p });
+  }
+  private receipt(
+    command: Command,
+    status: Receipt["status"] = "done",
+    extra: Partial<Receipt> = {},
+  ) {
+    const receipt: Receipt = {
+      type: "receipt",
+      status,
+      commandId: command.commandId,
+      taskId:
+        command.type === "fork"
+          ? command.newTaskId
+          : "taskId" in command
+            ? command.taskId
+            : undefined,
+      ...extra,
+    };
+    this.receipts.set(command.commandId, { command, receipt });
+    this.publish({ type: "receipt", receipt });
+    return receipt;
+  }
+  private task(c: Conversation, patch: Partial<Task> = {}) {
+    Object.assign(c.task, patch, { updatedAt: Date.now() });
+    this.publish({ type: "task", task: c.task });
+  }
+  private turn(c: Conversation) {
+    this.publish({ type: "turn", turn: current(c) });
+  }
+  private move(c: Conversation, state: TaskState) {
+    current(c).state = state;
+    this.task(c, { state, pending: undefined, waitingFor: undefined });
+    this.turn(c);
+  }
+  private entry(c: Conversation, data: object) {
+    const entry = makeEntry(c.task, data);
+    const i = c.entries.findLastIndex((e) => e.entryId === entry.entryId);
+    if (i < 0) c.entries.push(entry);
+    else c.entries[i] = entry;
+    this.publish({ type: "entry", entry });
+    return entry;
+  }
+  private queue(c: Conversation) {
+    this.publish({ type: "queue", taskId: c.task.taskId, messages: c.queue });
+  }
+  private snapshot(c: Conversation, phase: "before" | "after", done: boolean) {
+    this.publish({
+      type: "snapshot_progress",
+      taskId: c.task.taskId,
+      turnId: c.task.turnId,
+      progress: { phase, files: done ? 12960 : 8214, bytes: 1280000000, cached: 7000, done },
+    });
+  }
+  private query(q: Query): Response {
+    const { type } = q;
+    switch (type) {
       case "tasks":
-        return { type: "tasks", tasks: [...this.tasks.values()] };
-      case "conversation": {
-        const value = this.tasks.get(message.taskId);
-        if (!value) throw new Error("not_found");
+        return { type, tasks: Array.from(this.conversations.values(), (c) => c.task) };
+      case "events": {
+        const resetRequired =
+          q.after > this.seq || q.after < (this.events[0]?.seq ?? this.seq + 1) - 1;
         return {
-          type: "conversation",
-          task: value,
-          turns: this.turns.get(message.taskId) ?? [],
-          entries: this.entries.get(message.taskId) ?? [],
-          queue: [],
+          type,
+          latestSeq: this.seq,
+          resetRequired,
+          events: resetRequired
+            ? []
+            : this.events.filter((e) => e.seq > q.after).slice(0, q.limit ?? 500),
         };
       }
-      case "events":
+      case "agents":
+        return { type, agents: [...this.agents.values()] };
+      case "groups":
+        return { type, groups: [...this.groups.values()] };
+      case "storage":
         return {
-          type: "events",
-          events: this.events.filter((e) => e.seq > message.after).slice(0, message.limit ?? 500),
-          resetRequired: false,
-          latestSeq: this.seq,
+          type,
+          snapshotBytes: 134217728,
+          databaseBytes: 2560000,
+          oldestSnapshotAt: Date.now() - 86400000,
         };
       case "projects":
-        return {
-          type: "projects",
-          projects: [...new Set([...this.tasks.values()].map((t) => t.projectDir))].map((d) =>
-            Project.parse({ projectDir: d, trusted: true, recoveryPending: false }),
-          ),
-        };
-      case "groups":
-        return { type: "groups", groups: [] };
-      case "agents":
-        return { type: "agents", agents: [] };
-      case "pin":
-      case "rename":
-      case "mark_read": {
-        const old = this.tasks.get(message.taskId);
-        if (!old) throw new Error("not_found");
-        const value = {
-          ...old,
-          ...(message.type === "pin" && { pinned: message.pinned }),
-          ...(message.type === "rename" && { title: message.title }),
-          ...(message.type === "mark_read" && { unread: message.unread }),
-        };
-        this.tasks.set(value.taskId, value);
-        this.publish({ type: "task", task: value });
-        return { type: "receipt", commandId: message.commandId, status: "done" };
+        return { type, projects: [...this.projects.values()] };
+      case "project":
+        return { type, ...this.project(q.projectDir) };
+      case "conversation": {
+        const c = this.conversation(q.taskId);
+        if (
+          this.scene === "backup" &&
+          q.taskId === "form" &&
+          c.task.state === "running" &&
+          !current(c).before
+        )
+          this.snapshot(c, "before", false);
+        return { type, ...c };
       }
-      default:
-        throw new Error(`mock_missing: ${message.type}`);
+      case "search": {
+        const hits = [];
+        const match = (text: string) => text.toLowerCase().includes(q.text.toLowerCase());
+        for (const { task, entries } of this.conversations.values()) {
+          const { taskId, title } = task;
+          if (match(title)) hits.push({ taskId, title, snippet: title, at: task.updatedAt });
+          for (const e of entries)
+            if (e.kind === "message" && match(e.text))
+              hits.push({ taskId, title, snippet: e.text, entryId: e.entryId, at: e.at });
+        }
+        return { type, hits: hits.sort((a, b) => b.at - a.at).slice(0, q.limit ?? 50) };
+      }
+      default: {
+        const c = this.conversation(q.taskId);
+        const turns =
+          "turnId" in q ? [required(c.turns.find((t) => t.turnId === q.turnId))] : c.turns;
+        const files = new Map(
+          turns.flatMap((t) =>
+            (this.files.get(t.turnId) ?? [])
+              .filter((f) => "turnId" in q || !t.undonePaths.includes(f.change.path))
+              .map((f) => [f.change.path, f] as const),
+          ),
+        );
+        if (type === "diff" || type === "task_diff")
+          return { type, ...required(files.get(q.path)) };
+        if (type === "undo_preview") {
+          const turn = required(turns[0]);
+          return {
+            type,
+            requiresConfirmation: turn.mayIncludeUserChanges,
+            files: Array.from(files.values(), ({ change: { path, oldPath } }) => {
+              const undone = turn.undonePaths.includes(path);
+              return {
+                path,
+                oldPath,
+                undone,
+                canUndo: !undone,
+                modified: path === docs && q.taskId === "done",
+                reason: undone ? ("already_undone" as const) : undefined,
+              };
+            }),
+          };
+        }
+        return {
+          type,
+          changes: Array.from(files.values(), (f) => f.change),
+          skipped: turns.flatMap((t) => t.skipped),
+        };
+      }
     }
   }
+
+  private savePlan(c: Conversation, steps: Step[]) {
+    const turn = current(c);
+    const old = c.entries.findLast((e) => e.turnId === turn.turnId && e.kind === "plan");
+    turn.steps = steps;
+    this.task(c, { progress: progress(steps) });
+    this.entry(c, { ...old, kind: "plan", steps });
+    this.turn(c);
+    if (this.agent(c.task.agentId).status.capabilities.steer) {
+      for (const m of c.queue.filter((m) => !m.paused)) this.deliver(c, m.queueId);
+    }
+  }
+  // A new script replaces the old timer. The captured turn can never finish a later one.
+  private play(c: Conversation, script: Script) {
+    const { taskId, turnId } = c.task;
+    clearTimeout(this.jobs.get(taskId));
+    const tick = () => {
+      this.jobs.delete(taskId);
+      if (c.task.turnId !== turnId || !busy(c.task.state)) return;
+      const next = script.next();
+      if (!next.done) this.jobs.set(taskId, setTimeout(tick, next.value));
+    };
+    this.jobs.set(taskId, setTimeout(tick, 0));
+  }
+  private *booking(c: Conversation): Script {
+    const files = required(this.files.get(c.task.turnId));
+    for (const path of [menuScript, styleFile]) {
+      const source = required(formFiles[path]);
+      const js = path === menuScript;
+      let row = c.entries.findLast((e) => e.kind === "tool" && e.status === "in_progress");
+      const toolCallId = id(),
+        startedAt = Date.now();
+      const index = js ? 1 : 2;
+      const length = source.split("\n").length;
+      for (let k = js ? 11 : 1; k <= length; k++) {
+        yield js ? 420 : 160;
+        const file = patch(path, source, k);
+        files[index] = file;
+        row = this.entry(c, {
+          ...edit(file),
+          startedAt,
+          toolCallId,
+          ...row,
+          kind: "tool",
+          diffs: edit(file).diffs,
+          status: k === length ? "completed" : "in_progress",
+          endedAt: k === length ? Date.now() : undefined,
+        });
+        this.task(c, { summary: summary(files) });
+      }
+      this.savePlan(c, plan(current(c).steps?.map((s) => s.content) ?? [], js ? 3 : 4));
+      if (js) this.entry(c, note("提交和检查写好了，再把样式改成手机也能看。"));
+    }
+    files.push(patch(docs, required(formFiles[docs])));
+    this.entry(c, {
+      ...edit(required(files.at(-1)), 500),
+      startedAt: Date.now() - 500,
+      endedAt: Date.now(),
+    });
+    yield 2600;
+    this.entry(c, {
+      ...operation("web", "填一遍再提交，电脑和手机都正常", 2600),
+      startedAt: Date.now() - 2600,
+      endedAt: Date.now(),
+    });
+    this.entry(
+      c,
+      note(
+        "预约表单做好了，在价目下面：\n\n- 能选日期、人数，要留电话\n- 不能选过去的日子，没填完会提醒\n- 手机上排成一列",
+      ),
+    );
+    this.finish(c, "completed");
+  }
+  private *work(c: Conversation): Script {
+    if (c.task.state === "queued") {
+      const ahead = this.ahead(c.task.projectDir, c.task.taskId);
+      if (ahead) {
+        this.task(c, { waitingFor: ahead.task.taskId });
+        return;
+      }
+      const turn = current(c);
+      turn.startedAt = Date.now();
+      c.task.startedAt = turn.startedAt;
+      this.move(c, "running");
+      this.snapshot(c, "before", false);
+      yield 750;
+      this.snapshot(c, "before", true);
+      turn.before = `before-${turn.turnId}`;
+      this.turn(c);
+      const a = this.agent(c.task.agentId);
+      this.publish({ type: "agent", ...a });
+      this.task(c, { quota: a.quota, commands });
+      if (this.intents.get(turn.turnId)?.type === "compact") {
+        const usage = c.turns.at(-2)?.usage;
+        if (usage) {
+          turn.usage = { ...usage, used: Math.floor(usage.used / 4) };
+          this.entry(c, { kind: "usage", usage: turn.usage });
+          this.turn(c);
+        }
+        this.finish(c, "completed");
+        return;
+      }
+      this.savePlan(c, plan(["看懂文件夹里有什么", "按要求处理", "检查一遍"], 0));
+    }
+    yield 650;
+    for (const e of c.entries)
+      if (e.kind === "tool" && e.status === "in_progress")
+        this.entry(c, { ...e, status: "completed", endedAt: Date.now() });
+    const steps = current(c).steps ?? [];
+    const next = steps.findIndex((s) => s.status === "in_progress") + 1;
+    this.savePlan(
+      c,
+      plan(
+        steps.map((s) => s.content),
+        next,
+      ),
+    );
+    const messageId = id();
+    for (const text of ["已经按要求", "处理好了，", "也检查过了。"]) {
+      yield 250;
+      this.entry(c, { ...note(text), messageId });
+    }
+    this.finish(c, "completed");
+  }
+  private pause(c: Conversation) {
+    if (c.queue.some((m) => !m.paused)) {
+      c.queue = c.queue.map((m) => ({ ...m, paused: true }));
+      this.queue(c);
+    }
+  }
+  private finish(c: Conversation, state: "stopped" | "completed", advance = false) {
+    const { task } = c,
+      turn = current(c);
+    clearTimeout(this.jobs.get(task.taskId));
+    this.jobs.delete(task.taskId);
+    if (state === "completed" && turn.steps)
+      this.savePlan(
+        c,
+        plan(
+          turn.steps.map((s) => s.content),
+          turn.steps.length,
+        ),
+      );
+    if (turn.before) {
+      this.snapshot(c, "after", true);
+      turn.after = `after-${turn.turnId}`;
+      this.task(c, { summary: summary(this.files.get(turn.turnId) ?? []) });
+      this.turn(c);
+    } else if (task.state !== "queued") this.snapshot(c, "before", true);
+    for (const e of c.entries) {
+      if (e.kind === "approval" && e.approval.status === "pending")
+        this.entry(c, { ...e, approval: { ...e.approval, status: "cancelled" } });
+      if (e.kind === "question" && e.question.status === "pending")
+        this.entry(c, { ...e, question: { ...e.question, status: "cancelled" } });
+      if (e.kind === "tool" && ["pending", "in_progress"].includes(e.status))
+        this.entry(c, { ...e, status: "cancelled", endedAt: Date.now() });
+    }
+    if (state === "stopped" && !advance) this.pause(c);
+    turn.endedAt = Date.now();
+    Object.assign(task, {
+      endedAt: turn.endedAt,
+      unread: true,
+      summary: summary(this.files.get(turn.turnId) ?? []),
+    });
+    const intent = this.intents.get(turn.turnId);
+    if (intent?.type === "compact" && state === "completed")
+      this.entry(c, { kind: "divider", divider: "context_compacted" });
+    this.move(c, state);
+    if (intent) this.receipt(intent);
+    const queued = c.queue.find((m) => !m.paused);
+    if (queued && !advance) this.deliver(c, queued.queueId);
+    for (const candidate of this.conversations.values())
+      if (candidate.task.waitingFor === task.taskId) {
+        const ahead = this.ahead(candidate.task.projectDir, candidate.task.taskId);
+        if (ahead) this.task(candidate, { waitingFor: ahead.task.taskId });
+        else this.play(candidate, this.work(candidate));
+      }
+  }
+  private ahead(dir: string, except: string) {
+    return Array.from(this.conversations.values()).find(
+      (c) =>
+        c.task.taskId !== except && keyOf(c.task.projectDir) === keyOf(dir) && active(c.task.state),
+    );
+  }
+  private start(
+    cmd: Extract<Command, { type: "send" | "create" | "continue" | "compact" }>,
+    queueId?: string,
+  ) {
+    const { taskId } = cmd;
+    const old = this.conversations.get(taskId);
+    if (cmd.type === "create" ? old : !old || busy(old.task.state))
+      throw new Error("invalid_transition");
+    if (cmd.type === "continue" && old?.task.state === "completed")
+      throw new Error("invalid_transition");
+    if (old?.task.box === "archived") throw new Error("archived");
+    const dir = cmd.type === "create" ? cmd.projectDir : required(old).task.projectDir;
+    const p = this.project(dir);
+    if (!p.trusted) throw new Error("untrusted_project");
+    if (p.recoveryPending) throw new Error("recovery_pending");
+    if (p.missing) throw new Error("folder_missing");
+    const agentId = cmd.type === "create" ? cmd.agentId : required(old).task.agentId;
+    const a = this.agent(agentId);
+    const settings = { ...old?.task.settings, ...("settings" in cmd ? cmd.settings : undefined) };
+    const configOptions = configured(a.status.configOptions, settings);
+    if (cmd.type === "compact" && !a.status.capabilities.compact) throw new Error("unsupported");
+    const text =
+      cmd.type === "compact"
+        ? "/compact"
+        : (cmd.text ?? "请从上次中断的地方继续，先检查已完成的工作。");
+    const ahead = this.ahead(dir, taskId);
+    const task = Task.parse({
+      ...old?.task,
+      taskId,
+      turnId: id(),
+      createdAt: old?.task.createdAt ?? Date.now(),
+      updatedAt: Date.now(),
+      agentId,
+      projectDir: dir,
+      workDir: dir,
+      settings,
+      configOptions,
+      commands: old?.task.sessionId ? old.task.commands : [],
+      quota: { kind: "unknown" },
+      box: "active",
+      wakeAt: undefined,
+      wakeOnQuota: false,
+      title:
+        cmd.type === "create"
+          ? (cmd.title ??
+            Array.from(text.split(/[。！？\r\n]/)[0] ?? text)
+              .slice(0, 80)
+              .join(""))
+          : old?.task.title,
+      ...(cmd.type === "create" && {
+        permission: cmd.permission,
+        groupId: cmd.groupId,
+        modelId: cmd.modelId ?? a.status.models[0]?.id,
+      }),
+      state: "queued",
+      waitingFor: ahead?.task.taskId,
+      unread: false,
+      progress: undefined,
+      startedAt: undefined,
+      endedAt: undefined,
+      summary: undefined,
+      resetsAt: undefined,
+      reason: undefined,
+    });
+    if (task.permission === "auto" && !a.status.capabilities.autoReview)
+      throw new Error("unsupported_permission");
+    const c = old ?? { task, turns: [], entries: [], queue: [] };
+    c.task = task;
+    c.turns.push(baseTurn(task));
+    this.conversations.set(taskId, c);
+    this.intents.set(task.turnId, cmd);
+    this.saveProject({ ...p, lastUsedAt: Date.now() });
+    this.task(c);
+    this.turn(c);
+    if (queueId) {
+      c.queue = c.queue.filter((m) => m.queueId !== queueId);
+      this.queue(c);
+    }
+    this.entry(c, {
+      ...note(text, "user"),
+      attachments: "attachments" in cmd ? cmd.attachments : undefined,
+    });
+    const r = this.receipt(cmd, "accepted");
+    if (!ahead) this.play(c, this.work(c));
+    else if (ahead.task.state === "running" && !this.jobs.has(ahead.task.taskId))
+      this.play(ahead, this.work(ahead));
+    return r;
+  }
+  private deliver(c: Conversation, queueId: string) {
+    const m = required(c.queue.find((m) => m.queueId === queueId));
+    const { task } = c;
+    if (task.state === "queued" || task.box === "archived" || m.paused) return;
+    const data = { taskId: task.taskId, text: m.text, attachments: m.attachments };
+    if (active(task.state) && this.agent(task.agentId).status.capabilities.steer) {
+      const cmd = { type: "steer" as const, commandId: id(), ...data };
+      this.receipt(cmd, "accepted");
+      m.paused = true;
+      this.queue(c);
+      c.queue = c.queue.filter((x) => x !== m);
+      this.queue(c);
+      this.entry(c, { kind: "message", role: "steering", ...data });
+      this.receipt(cmd);
+      return;
+    }
+    if (active(task.state)) {
+      if (m.when !== "now") return;
+      this.finish(c, "stopped", true);
+    }
+    try {
+      this.start({ type: "send", commandId: id(), ...data }, queueId);
+    } catch {
+      this.pause(c);
+    }
+  }
+  private respond(
+    c: Conversation,
+    cmd: Extract<Command, { type: "approve" | "answer" }>,
+    automatic = false,
+  ) {
+    for (const e of c.entries) {
+      if (
+        cmd.type === "approve" &&
+        e.kind === "approval" &&
+        e.approval.status === "pending" &&
+        e.approval.requestId === cmd.requestId
+      ) {
+        if (!e.approval.options.some((o) => o.optionId === cmd.optionId))
+          throw new Error("unknown_option");
+        this.entry(c, {
+          ...e,
+          approval: { ...e.approval, status: "answered", selected: cmd.optionId, automatic },
+        });
+      } else if (
+        cmd.type === "answer" &&
+        e.kind === "question" &&
+        e.question.status === "pending" &&
+        e.question.requestId === cmd.requestId
+      ) {
+        this.entry(c, {
+          ...e,
+          question: { ...e.question, status: "answered", answer: cmd.answer ?? undefined },
+        });
+      } else continue;
+      this.move(c, "running");
+      this.receipt(cmd, "accepted");
+      this.play(c, this.work(c));
+      return this.receipt(cmd);
+    }
+    throw new Error("stale_request");
+  }
+  private remaining(turn: Turn) {
+    return summary(
+      (this.files.get(turn.turnId) ?? []).filter((f) => !turn.undonePaths.includes(f.change.path)),
+    );
+  }
+  private restore(c: Conversation, cmd: Extract<Command, { type: "undo" | "redo" | "rewind" }>) {
+    if (busy(c.task.state)) throw new Error("task_busy");
+    const project = this.project(c.task.workDir);
+    if (project.recoveryPending) throw new Error("recovery_pending");
+    if (cmd.type === "rewind" && !cmd.files) return this.applyRestore(c, cmd);
+    if (!project.trusted) throw new Error("untrusted_project");
+    this.receipt(cmd, "accepted");
+    this.saveProject({ ...project, recoveryPending: true });
+    try {
+      return this.applyRestore(c, cmd);
+    } catch {
+      return this.receipt(cmd, "failed", { error: "restore_failed" });
+    } finally {
+      this.saveProject({ ...project, recoveryPending: false });
+    }
+  }
+  private applyRestore(
+    c: Conversation,
+    cmd: Extract<Command, { type: "undo" | "redo" | "rewind" }>,
+  ) {
+    const index =
+      cmd.type === "rewind"
+        ? c.entries.findIndex(
+            (e) => e.kind === "message" && e.role === "user" && e.entryId === cmd.entryId,
+          )
+        : -1;
+    const turnId = cmd.type === "rewind" ? required(c.entries[index]).turnId : cmd.turnId;
+    const turn = required(c.turns.find((t) => t.turnId === turnId));
+    const affected = cmd.type === "rewind" ? c.turns.slice(c.turns.indexOf(turn)) : [turn];
+    const batches = this.redos.get(turnId) ?? [];
+    const paths =
+      cmd.type === "redo"
+        ? required(batches.at(-1))
+        : cmd.type === "undo" && cmd.paths
+          ? cmd.paths
+          : affected.flatMap(
+              (t) =>
+                this.files
+                  .get(t.turnId)
+                  ?.map((f) => f.change.path)
+                  .filter((p) => !t.undonePaths.includes(p)) ?? [],
+            );
+    if (cmd.type !== "redo" && (cmd.type !== "rewind" || cmd.files)) {
+      if (affected.some((t) => t.mayIncludeUserChanges) && !cmd.confirmMixedChanges)
+        return this.receipt(cmd, "failed", { error: "mixed_changes_confirmation_required" });
+      if (c.task.taskId === "done" && paths.includes(docs) && !cmd.overwrite?.includes(docs))
+        return this.receipt(cmd, "conflict", { conflicts: [docs] });
+    }
+    if (cmd.type === "rewind") {
+      const gone = c.entries.splice(index);
+      this.publish({
+        type: "entries_removed",
+        taskId: c.task.taskId,
+        entryIds: gone.map((e) => e.entryId),
+      });
+      for (const t of c.turns.splice(c.turns.indexOf(turn))) {
+        this.files.delete(t.turnId);
+        this.redos.delete(t.turnId);
+      }
+      const last = c.turns.at(-1);
+      this.pause(c);
+      this.task(c, {
+        turnId: last?.turnId ?? id(),
+        state: last?.state ?? "stopped",
+        startedAt: last?.startedAt,
+        endedAt: last?.endedAt,
+        reason: last?.reason,
+        progress: undefined,
+        summary: last ? this.remaining(last) : undefined,
+        sessionId: undefined,
+        commands: [],
+        autoResume: false,
+        resetsAt: undefined,
+        pending: undefined,
+        unread: false,
+      });
+    } else {
+      if (cmd.type === "undo") {
+        const valid = this.files.get(turnId) ?? [];
+        if (
+          !paths.length ||
+          paths.some((p) => !valid.some((f) => f.change.path === p) || turn.undonePaths.includes(p))
+        )
+          return this.receipt(cmd, "failed", { error: "invalid_selection" });
+        batches.push(paths);
+        turn.undonePaths = [...turn.undonePaths, ...paths];
+      } else {
+        batches.pop();
+        turn.undonePaths = turn.undonePaths.filter((p) => !paths.includes(p));
+      }
+      this.redos.set(turnId, batches);
+      turn.undone = turn.undonePaths.length === this.files.get(turnId)?.length;
+      turn.canRedo = batches.length > 0;
+      this.publish({ type: "turn", turn });
+      this.task(c, {
+        sessionId: undefined,
+        summary: turnId === c.task.turnId ? this.remaining(turn) : c.task.summary,
+      });
+    }
+    return this.receipt(cmd);
+  }
+
+  private execute(cmd: Command): Receipt {
+    switch (cmd.type) {
+      case "create":
+      case "send":
+      case "continue":
+      case "compact":
+        return this.start(cmd);
+      case "fork":
+        throw new Error("unsupported");
+      case "trust":
+      case "untrust":
+      case "save_project":
+      case "recover": {
+        const p = this.project(cmd.projectDir);
+        if (cmd.type === "recover") {
+          this.receipt(cmd, "accepted");
+          this.saveProject({ ...p, recoveryPending: true });
+          const receipt = this.receipt(cmd);
+          this.saveProject({ ...p, recoveryPending: false });
+          return receipt;
+        } else if (cmd.type === "save_project") {
+          p.pinned = cmd.pinned ?? p.pinned;
+          p.actions = cmd.actions ?? p.actions;
+        } else p.trusted = cmd.type === "trust";
+        this.saveProject(p);
+        return this.receipt(cmd);
+      }
+      case "save_group": {
+        const group = {
+          groupId: cmd.groupId,
+          name: cmd.name,
+          createdAt: this.groups.get(cmd.groupId)?.createdAt ?? Date.now(),
+        };
+        this.groups.set(cmd.groupId, group);
+        this.publish({ type: "group", group });
+        return this.receipt(cmd);
+      }
+      case "delete_group": {
+        this.groups.delete(cmd.groupId);
+        for (const c of this.conversations.values())
+          if (c.task.groupId === cmd.groupId) this.task(c, { groupId: undefined });
+        this.publish({ type: "group_deleted", groupId: cmd.groupId });
+        return this.receipt(cmd);
+      }
+      case "inspect":
+      case "login":
+      case "logout":
+      case "refresh_quota": {
+        const a = this.agent(cmd.agentId);
+        this.receipt(cmd, "accepted");
+        if (cmd.type === "login") a.status.login = "authenticated";
+        if (cmd.type === "logout") a.status.login = "unauthenticated";
+        this.publish({ type: "agent", ...a });
+        return this.receipt(cmd);
+      }
+      case "cleanup":
+        this.receipt(cmd, "accepted");
+        return this.receipt(cmd);
+    }
+    const c = this.conversation(cmd.taskId);
+    const { task } = c;
+    switch (cmd.type) {
+      case "undo":
+      case "redo":
+      case "rewind":
+        return this.restore(c, cmd);
+      case "rename":
+        this.task(c, { title: cmd.title.trim() });
+        break;
+      case "pin":
+        this.task(c, { pinned: cmd.pinned });
+        break;
+      case "mark_read":
+        this.task(c, { unread: cmd.unread });
+        break;
+      case "set_group":
+        this.task(c, { groupId: cmd.groupId ?? undefined });
+        break;
+      case "set_box":
+        this.task(c, { box: cmd.box, wakeAt: cmd.wakeAt, wakeOnQuota: cmd.wakeOnQuota ?? false });
+        break;
+      case "set_auto_resume":
+        this.task(c, { autoResume: cmd.enabled });
+        break;
+      case "delete": {
+        if (busy(task.state)) throw new Error("task_busy");
+        this.conversations.delete(task.taskId);
+        this.events.length = 0;
+        this.publish({ type: "task_deleted", taskId: task.taskId });
+        break;
+      }
+      case "relocate": {
+        const p = this.project(cmd.projectDir);
+        if (!p.trusted) throw new Error("untrusted_project");
+        this.saveProject({ ...p, missing: false });
+        const old = task.projectDir;
+        for (const x of this.conversations.values())
+          if (x === c || (cmd.scope === "folder" && keyOf(old) === keyOf(x.task.projectDir)))
+            this.task(x, { projectDir: p.projectDir, workDir: p.projectDir, folderMissing: false });
+        break;
+      }
+      case "stop":
+        this.pause(c);
+        if (task.state === "quota_exhausted") {
+          this.task(c, { autoResume: false });
+          break;
+        }
+        if (!busy(task.state)) throw new Error("invalid_transition");
+        if (task.state !== "queued") this.receipt(cmd, "accepted");
+        this.finish(c, "stopped");
+        break;
+      case "approve":
+      case "answer":
+        return this.respond(c, cmd);
+      case "steer":
+        if (!active(task.state) || !this.agent(task.agentId).status.capabilities.steer)
+          throw new Error("unsupported");
+        this.receipt(cmd, "accepted");
+        this.entry(c, {
+          kind: "message",
+          role: "steering",
+          text: cmd.text,
+          attachments: cmd.attachments,
+        });
+        break;
+      case "enqueue":
+      case "edit_queued":
+      case "remove_queued":
+      case "send_queued": {
+        if (task.box === "archived" && cmd.type !== "remove_queued") throw new Error("archived");
+        const { queueId, taskId } = cmd;
+        const m = c.queue.find((x) => x.queueId === queueId);
+        if (cmd.type === "enqueue") {
+          if (m) throw new Error("duplicate_queue_id");
+          const { text, attachments, when } = cmd;
+          c.queue.push({ taskId, queueId, text, attachments, when, at: Date.now(), paused: false });
+        } else {
+          if (!m) throw new Error("unknown_queue_id");
+          if (cmd.type === "remove_queued") c.queue = c.queue.filter((x) => x !== m);
+          else if (cmd.type === "edit_queued") {
+            m.text = cmd.text;
+            if (cmd.attachments !== undefined) m.attachments = cmd.attachments;
+          } else {
+            m.when = "now";
+            m.paused = false;
+          }
+        }
+        this.queue(c);
+        const receipt = this.receipt(cmd);
+        const next =
+          c.queue.find((x) => !x.paused && x.when === "now") ?? c.queue.find((x) => !x.paused);
+        if (next && (next.when === "now" || !busy(task.state))) this.deliver(c, next.queueId);
+        else if (cmd.type === "enqueue" && task.state === "running" && !this.jobs.has(taskId))
+          this.play(c, this.work(c));
+        return receipt;
+      }
+      case "set_permission": {
+        if (cmd.permission === "auto" && !this.agent(task.agentId).status.capabilities.autoReview)
+          throw new Error("unsupported_permission");
+        this.task(c, { permission: cmd.permission });
+        const result = this.receipt(cmd);
+        const pending = c.entries.find(
+          (e) => e.kind === "approval" && e.approval.status === "pending",
+        );
+        if (cmd.permission === "all" && pending?.kind === "approval") {
+          const allow = pending.approval.options.find((o) => o.kind === "allow_once");
+          if (allow)
+            this.respond(
+              c,
+              {
+                type: "approve",
+                commandId: id(),
+                taskId: cmd.taskId,
+                requestId: pending.approval.requestId,
+                optionId: allow.optionId,
+              },
+              true,
+            );
+        }
+        return result;
+      }
+      case "set_config": {
+        const configOptions = configured(task.configOptions, cmd.settings);
+        const model = configOptions.find((o) => o.category === "model");
+        this.receipt(cmd, "accepted");
+        this.task(c, {
+          configOptions,
+          settings: { ...task.settings, ...cmd.settings },
+          modelId: model?.type === "select" ? model.currentValue : task.modelId,
+        });
+        break;
+      }
+      case "switch_agent":
+      case "clear_context": {
+        if (this.project(task.workDir).recoveryPending) throw new Error("recovery_pending");
+        if (cmd.type === "clear_context" && busy(task.state)) throw new Error("task_busy");
+        const switching = cmd.type === "switch_agent";
+        const a = switching ? this.agent(cmd.agentId) : undefined;
+        this.receipt(cmd, "accepted");
+        this.pause(c);
+        if (busy(task.state)) this.finish(c, "stopped");
+        if (switching && a)
+          Object.assign(task, {
+            agentId: cmd.agentId,
+            modelId: cmd.modelId,
+            settings: cmd.settings ?? {},
+            configOptions: a.status.configOptions,
+            quota: { kind: "unknown" },
+            permission: "ask",
+          });
+        this.entry(c, {
+          kind: "divider",
+          divider: switching ? "agent_changed" : "context_cleared",
+          agentId: switching ? cmd.agentId : undefined,
+          modelId: switching ? cmd.modelId : undefined,
+        });
+        this.task(c, {
+          commands: [],
+          autoResume: false,
+          resetsAt: undefined,
+          sessionId: undefined,
+        });
+        break;
+      }
+    }
+    return this.receipt(cmd);
+  }
+  async request(message: Request): Promise<Response> {
+    const cmd = Request.parse(message);
+    if (!("commandId" in cmd)) return structuredClone(this.query(cmd));
+    const prior = this.receipts.get(cmd.commandId);
+    if (prior && JSON.stringify(prior.command) !== JSON.stringify(cmd))
+      throw new Error("command_id_reused");
+    return structuredClone(prior?.receipt ?? this.execute(cmd));
+  }
+}
+function progress(steps: Step[]) {
+  const i = steps.findIndex((s) => s.status === "in_progress");
+  const step = steps[i];
+  return step ? { current: i + 1, total: steps.length, label: step.content } : undefined;
 }

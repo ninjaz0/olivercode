@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type AgentFactory, checkSettings, initialStatus } from "@olivercode/agents";
 import {
+  type AppSettings,
   type Command,
   type EngineEvent,
   type EnginePort,
@@ -21,42 +22,66 @@ import {
   Snapshots,
 } from "@olivercode/snapshots";
 import { changeContext, resetSession } from "./context.ts";
+import { type ImportedConversation, saveHistory } from "./history.ts";
 import { answerEntry, entryBase, Ledger, requireValue, summarize } from "./ledger.ts";
 import { Outbox } from "./outbox.ts";
-import { overlaps, pathKey } from "./paths.ts";
+import { missingPath, overlaps, pathKey } from "./paths.ts";
 import { Reminders } from "./reminders.ts";
 import { finishRewind, range, selection as rewindSelection, truncate } from "./rewind.ts";
 import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
+import type { SeedHooks } from "./seeds.ts";
 import { active, transition } from "./state.ts";
 import { storage } from "./storage.ts";
 import { digest, firstSentence, type Plan, sqlite } from "./store.ts";
 
-export type { Seed };
-export interface EngineOptions {
+export type { ImportedConversation, Seed };
+export interface EngineSettings
+  extends Partial<Pick<AppSettings, "keepBackupsDays" | "maxFileMegabytes">> {
+  agents?: ReadonlyMap<string, AgentFactory>;
+  maxFileBytes?: number;
+  snapshotRetentionDays?: number;
+}
+export interface EngineOptions extends EngineSettings, SeedHooks {
   resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
   dataDir: string;
   gitPath: string;
   agents: ReadonlyMap<string, AgentFactory>;
   concurrency?: number;
-  maxFileBytes?: number;
   probeConcurrency?: number;
   idleTimeoutMs?: number;
   eventLimit?: number;
-  snapshotRetentionDays?: number;
   autoResumeQuota?: boolean | (() => boolean);
 }
 export interface Engine extends EnginePort {
+  updateSettings(settings: EngineSettings): Promise<void>;
+  importConversation(conversation: ImportedConversation): Promise<"imported" | "duplicate">;
   close(): Promise<void>;
 }
 type Enqueue = Extract<Command, { type: "create" | "send" | "continue" | "fork" }>;
 type Restore = Extract<Command, { type: "undo" | "redo" | "recover" | "rewind" }>;
+
+function limits(patch: EngineSettings, current = { bytes: 16 * 1024 * 1024, days: 30 }) {
+  const mb = patch.maxFileMegabytes;
+  const days = patch.keepBackupsDays ?? patch.snapshotRetentionDays ?? current.days;
+  const bytes = mb !== undefined ? mb * 1024 * 1024 : (patch.maxFileBytes ?? current.bytes);
+  if (
+    !Number.isSafeInteger(bytes) ||
+    bytes < 1 ||
+    !Number.isFinite(days) ||
+    days < 0 ||
+    (patch.maxFileBytes !== undefined && patch.maxFileBytes !== bytes) ||
+    (patch.snapshotRetentionDays !== undefined && patch.snapshotRetentionDays !== days)
+  )
+    throw new Error("invalid_engine_options");
+  return { bytes, days };
+}
 
 export async function openEngine(options: EngineOptions): Promise<Engine> {
   const limit = options.concurrency ?? 3;
   const probeLimit = options.probeConcurrency ?? 2;
   const idleTimeoutMs = options.idleTimeoutMs ?? 0;
   const eventLimit = options.eventLimit ?? 10000;
-  const retention = options.snapshotRetentionDays ?? 30;
+  let backups = limits(options);
   if (
     !Number.isSafeInteger(probeLimit) ||
     probeLimit < 1 ||
@@ -64,9 +89,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     eventLimit < 1 ||
     !Number.isSafeInteger(idleTimeoutMs) ||
     idleTimeoutMs < 0 ||
-    idleTimeoutMs > 2147483647 ||
-    !Number.isFinite(retention) ||
-    retention < 0
+    idleTimeoutMs > 2147483647
   )
     throw new Error("invalid_engine_options");
   if (!Number.isInteger(limit) || limit < 1) throw new Error("invalid_concurrency");
@@ -89,7 +112,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     },
     eventLimit,
   );
-  const ledger = new Ledger(db);
+  const ledger = new Ledger(db, options);
   const stores = new Map<string, Promise<Snapshots>>();
   function snapshots(root: string) {
     const key = pathKey(root);
@@ -99,15 +122,17 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         root,
         dataDir: join(data, "snapshots"),
         gitPath: options.gitPath,
-        maxBytes: options.maxFileBytes,
+        maxBytes: backups.bytes,
       });
       stores.set(key, store);
-      store.catch(() => stores.delete(key));
+      store.catch(() => {
+        if (stores.get(key) === store) stores.delete(key);
+      });
     }
     return store;
   }
   const scheduler = new Scheduler(ledger, {
-    agents: options.agents,
+    agents: new Map(options.agents),
     resolveSeed: options.resolveSeed,
     snapshots,
     limit,
@@ -133,7 +158,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     enqueue({ type: "continue", taskId, commandId: randomUUID() }, { automatic: true }),
   );
   let closed = false;
-  const requests = new Set<Promise<Response>>();
+  const requests = new Set<Promise<unknown>>();
   const changing = new Set<string>();
   const inFlight = new Map<string, { command: Command; promise: Promise<Receipt> }>();
 
@@ -186,7 +211,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       let release: (() => void) | undefined;
       try {
         release = scheduler.reserve(project.projectDir);
-        await cleanupStore(project.projectDir, Date.now() - retention * 86400000);
+        // Zero disables age-based expiration. Explicit task deletions
+        // still release their unreferenced snapshots.
+        await cleanupStore(
+          project.projectDir,
+          backups.days === 0 ? Number.NEGATIVE_INFINITY : Date.now() - backups.days * 86400000,
+        );
       } catch {
         // Keep the release list on failure, and still reclaim unrelated projects.
         failed = true;
@@ -227,6 +257,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         // Preserve the missing after snapshot and retry when the drive is available.
       }
     }
+    await ledger.seeds.recover();
     await cleanup(true);
     reminders.start();
   } catch (e) {
@@ -244,7 +275,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       // present, a replacement link must be checked at its actual target.
       const code = (error as NodeJS.ErrnoException).code;
       if (code === "ENOENT" || code === "ENOTDIR") {
-        const saved = db.get("projects", pathKey(input));
+        const saved = db.get("projects", pathKey(await missingPath(input)));
         if (saved) return saved.projectDir;
       }
       throw error;
@@ -283,7 +314,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "agents":
         return {
           type: "agents",
-          agents: [...options.agents.keys()].map(
+          agents: [...scheduler.agents.keys()].map(
             (id) =>
               db.get("agents", id) ?? { status: initialStatus(id), quota: { kind: "unknown" } },
           ),
@@ -408,7 +439,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       }
       if (context && !fresh) plan.rebuilt = true;
       if (c.type === "create" && c.seedId) plan.seedId = c.seedId;
-      else if (retry?.seedId && !prior?.seedDirs) plan.seedId = retry.seedId;
+      else if (retry?.seedFolder) plan.seedFolder = retry.seedFolder;
+      else if (retry?.seedId) plan.seedId = retry.seedId;
       if (automatic) plan.automatic = true;
       plan.attachments = "attachments" in c ? c.attachments : retry?.attachments;
       if (
@@ -468,6 +500,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         skipped: [],
         undone: false,
       });
+      ledger.seeds.assign(id, plan.seedId);
       ledger.saveTask(task);
       ledger.saveTurn({ turn, plan });
       if (queueId)
@@ -840,6 +873,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             const ids = new Set(db.get("snapshotReleases", key));
             for (const id of references(task.taskId)) ids.add(id);
             db.put("snapshotReleases", key, [...ids]);
+            ledger.seeds.assign(c.taskId);
             db.deleteTask(c.taskId);
             return ledger.receipt(c, "done");
           });
@@ -859,7 +893,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "cleanup": {
         db.transaction(() => ledger.receipt(c, "accepted"));
         try {
+          await ledger.seeds.retry();
           await cleanup();
+          if (options.releaseSeed && db.all("seedReleases").length)
+            throw new Error("cleanup_failed");
           return db.transaction(() => ledger.receipt(c, "done"));
         } catch {
           return db.transaction(() => ledger.receipt(c, "failed", { error: "cleanup_failed" }));
@@ -887,7 +924,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "refresh_quota": {
         const root = c.projectDir ? await canonical(c.projectDir) : undefined;
         if (root) await scheduler.trusted(root);
-        scheduler.factory(c.agentId);
+        const factory = scheduler.factory(c.agentId);
         try {
           db.transaction(() => ledger.receipt(c, "accepted"));
           const { quota } = await scheduler.inspect(c, root);
@@ -895,7 +932,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           return db.transaction(() => ledger.receipt(c, "done"));
         } catch (e) {
           return db.transaction(() => {
-            if (reasonOf(e) === "not_installed")
+            if (reasonOf(e) === "not_installed" && scheduler.agents.get(c.agentId) === factory)
               ledger.saveAgent({
                 status: { ...initialStatus(c.agentId), installed: false },
                 quota: { kind: "unknown" },
@@ -997,13 +1034,31 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       inFlight.delete(id);
     }
   }
+  async function updateSettings(patch: EngineSettings) {
+    if (closed) throw new Error("engine_closed");
+    const next = limits(patch, backups);
+    const replacing = patch.agents ? scheduler.replaceAgents(new Map(patch.agents)) : undefined;
+    // A running turn keeps its store, so both captures use the same limit.
+    if (next.bytes !== backups.bytes) stores.clear();
+    backups = next;
+    await replacing;
+  }
+  function track<T>(result: Promise<T>) {
+    requests.add(result);
+    const remove = () => requests.delete(result);
+    result.then(remove, remove);
+    return result;
+  }
   return {
     request(input) {
-      const result = send(input);
-      requests.add(result);
-      const remove = () => requests.delete(result);
-      result.then(remove, remove);
-      return result;
+      return track(send(input));
+    },
+    updateSettings(patch) {
+      return track(updateSettings(patch));
+    },
+    importConversation(input) {
+      if (closed) return Promise.reject(new Error("engine_closed"));
+      return track(saveHistory(ledger, structuredClone(input)));
     },
     subscribe(listener) {
       listeners.add(listener);
@@ -1016,6 +1071,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       await Promise.all([reminders.close(), scheduler.close()]);
       await outbox.settled();
       await Promise.allSettled(requests);
+      await ledger.seeds.settled();
       ledger.interrupt();
       listeners.clear();
       db.close();

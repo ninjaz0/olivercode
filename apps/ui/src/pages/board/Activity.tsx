@@ -2,12 +2,13 @@ import type { Entry, Task } from "@olivercode/contracts";
 import { memo, type RefObject, useLayoutEffect, useRef } from "react";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
+import { clock as timeOf } from "../../app/shared.tsx";
 import type { TaskDetail } from "../../app/store.ts";
 import { Icon } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import type { IconName } from "../../kit/icons.ts";
 import { ApprovalDetails } from "./Approval.tsx";
-import { codeTail, type PendingEntry, timeOf, visibleText } from "./model.ts";
+import { codeTail, type PendingEntry, visibleText } from "./model.ts";
 import { t } from "./text.ts";
 
 function Row({
@@ -115,7 +116,10 @@ const RecordRow = memo(function RecordRow({
               {visibleText(e.command)}
             </pre>
           )}
-          {live && e.diffs.map((d) => <LiveCode key={d.path} text={d.newText} />)}
+          {live &&
+            e.diffs.map((d, i) => (
+              <LiveCode key={JSON.stringify([d.path, i + 1])} text={d.newText} />
+            ))}
         </>
       );
     }
@@ -155,14 +159,14 @@ export function Activity({
   box: RefObject<HTMLElement | null>;
 }) {
   const {
-    settings: { clock, codeFont, wrapCode },
+    settings: { clock, wrapCode },
   } = useSettings();
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const { entries, progress } = detail;
-  const end = entries.at(-1);
   // Only the tail is a live monitor. The full conversation lives on the task page.
   const tail = entries.slice(-80);
+  const end = tail.findLast((e) => e.kind !== "usage");
   const first = entries[0];
   useLayoutEffect(() => {
     const el = log.current;
@@ -172,7 +176,6 @@ export function Activity({
     <div
       className={cx("log", wrapCode && "board-wrap", clock === "12" && "board-clock12")}
       ref={log}
-      style={codeFont ? ({ "--board-code-font": codeFont } as React.CSSProperties) : undefined}
       onScroll={(e) => {
         const el = e.currentTarget;
         follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 8;

@@ -1,10 +1,10 @@
 import type { AgentStatus, AppSettings, PermissionMode } from "@olivercode/contracts";
+import { shortcutKeys, shortcuts } from "../../app/shortcuts.ts";
 import { Icon, Key } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import type { Confirmation } from "./Confirm.tsx";
 import { choice, group, item, row, Select, toggle } from "./Controls.tsx";
 import { type Catalog, type Group, type SettingRow, shorter } from "./catalog.ts";
-import { shortcuts } from "./shortcuts.ts";
 import { agentName, permissionLabels, shared, words as w } from "./text.ts";
 import type { usePreferences } from "./useAction.ts";
 
@@ -12,7 +12,7 @@ export type Ask = (info: Confirmation, apply: () => Promise<boolean>) => void;
 type Preferences = ReturnType<typeof usePreferences>;
 type Days = AppSettings["keepBackupsDays"];
 interface Props extends Preferences {
-  mod: string;
+  mac: boolean;
   agents: AgentStatus[];
   space: SettingRow;
   trusted: Group;
@@ -55,7 +55,7 @@ function modelRow({ agents, settings: { newTask }, save }: Props) {
 export function usePreferenceGroups(
   props: Props,
 ): Omit<Catalog, "proj" | "ai" | "arc" | "mnt" | "about"> {
-  const { settings: s, save, agents, mod, ask, space, trusted } = props;
+  const { settings: s, save, agents, mac, ask, space, trusted } = props;
   const toast = useToast();
   const { notify: n, diff: d, newTask } = s;
   const notify = (key: keyof typeof n, label: string) =>
@@ -119,18 +119,20 @@ export function usePreferenceGroups(
       );
     else void apply();
   };
-  const keys = Object.entries(Object.groupBy(shortcuts(mod), (item) => item.group)).map(
+  const keys = Object.entries(Object.groupBy(shortcuts, (item) => item.group)).map(
     ([label, entries]) =>
       group(
         label,
-        ...(entries ?? []).map((entry) =>
-          row(
+        ...(entries ?? []).map((entry) => {
+          const keys = shortcutKeys(entry.id, mac);
+          return row(
             entry.label,
-            entry.keys.map((k) => <Key key={k}>{k}</Key>),
+            keys.map((k) => <Key key={k}>{k}</Key>),
             "",
+            keys.join(" + "),
             entry.keys.join(" + "),
-          ),
-        ),
+          );
+        }),
       ),
   );
   const themes = ["light", "dark", "system"] as const;
@@ -291,7 +293,7 @@ export function usePreferenceGroups(
           s.sendKey,
           [
             ["enter", w.enter],
-            ["mod_enter", w.modEnter(mod)],
+            ["mod_enter", w.modEnter(mac ? w.mac : w.windows)],
           ],
           (v) => void save({ sendKey: v }),
         ),

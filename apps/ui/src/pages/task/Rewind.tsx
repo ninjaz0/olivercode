@@ -1,0 +1,86 @@
+import type { Task } from "@olivercode/contracts";
+import { useState } from "react";
+import { useClient } from "../../app/client.tsx";
+import { useAction } from "../../composer/actions.ts";
+import { draftFor } from "../../composer/draft.ts";
+import { issue } from "../../composer/model.ts";
+import { Button, Icon, Spinner } from "../../kit/basic.tsx";
+import { Sheet } from "../../kit/overlay.tsx";
+import { visible } from "./schema.ts";
+import { t } from "./text.ts";
+import type { Message } from "./timeline.ts";
+
+export function Rewind({ task, entry, close }: { task: Task; entry: Message; close: () => void }) {
+  const client = useClient();
+  const { pending, run } = useAction();
+  const [mixed, setMixed] = useState(false);
+  const [conflicts, setConflicts] = useState<string[]>();
+  function send(files: boolean) {
+    void run(async () => {
+      try {
+        const r = await issue(client.engine, {
+          type: "rewind",
+          taskId: task.taskId,
+          entryId: entry.entryId,
+          files,
+          overwrite: files ? conflicts : undefined,
+          confirmMixedChanges: files && mixed,
+        });
+        if (r.status === "conflict") {
+          if (!r.conflicts?.length) throw new Error("conflict");
+          setConflicts(r.conflicts);
+          return;
+        }
+        if (r.status !== "done") throw new Error("not_done");
+        draftFor(client, task.taskId).replace(entry.text, entry.attachments);
+        close();
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("mixed_changes_confirmation_required"))
+          setMixed(true);
+        else throw error;
+      }
+    });
+  }
+  return (
+    <Sheet
+      label={t.rewind}
+      onClose={() => {
+        if (!pending) close();
+      }}
+    >
+      <span className="av lg">
+        <Icon name="undo" size="l" />
+      </span>
+      <h3>{t.rewindTitle}</h3>
+      <p>{t.rewindText}</p>
+      {mixed && <div className="oc-warning am">{t.mixed}</div>}
+      {conflicts && (
+        <>
+          <div className="oc-warning rd">{t.conflict}</div>
+          <div className="path m oc-path">
+            {conflicts.map((p) => (
+              <div key={p}>{visible(p)}</div>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="oc-rewind">
+        <Button
+          kind={mixed || conflicts ? "danger" : "primary"}
+          size="lg"
+          disabled={pending}
+          onClick={() => send(true)}
+        >
+          {pending && <Spinner />}
+          {conflicts ? t.overwrite : mixed ? t.mixedConfirm : t.rewindFiles}
+        </Button>
+        <Button size="lg" disabled={pending} onClick={() => send(false)}>
+          {t.rewindOnly}
+        </Button>
+        <Button kind="outline" size="lg" disabled={pending} onClick={close}>
+          {t.cancel}
+        </Button>
+      </div>
+    </Sheet>
+  );
+}

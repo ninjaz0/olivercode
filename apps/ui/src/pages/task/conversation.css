@@ -1,0 +1,202 @@
+.oc-task-head {
+  padding-left: 12px;
+  gap: 7px;
+}
+.oc-folder {
+  max-width: 26%;
+}
+.oc-task-head b,
+.oc-folder {
+  user-select: text;
+}
+.oc-history-frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.oc-scroll {
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+}
+.oc-entry {
+  display: flow-root;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oc-window {
+  position: relative;
+  width: 100%;
+}
+.oc-virtual {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+}
+.oc-dock {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: calc(100% - 120px);
+}
+.oc-dock .oc-composer,
+.oc-verb {
+  flex: none;
+}
+.oc-link {
+  display: inline;
+  font: inherit;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  text-align: left;
+  user-select: text;
+}
+.oc-say {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.oc-say :is(h3, h4, h5, h6, strong, th) {
+  font-weight: 600;
+}
+.oc-say :is(h3, h4, h5, h6) {
+  font-size: inherit;
+  color: inherit;
+  margin: 10px 0 4px;
+}
+.oc-say pre,
+.oc-say table {
+  display: block;
+  max-width: 100%;
+  overflow: auto;
+  margin: 8px 0;
+}
+.oc-say pre {
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--bg3);
+}
+.oc-say pre code {
+  padding: 0;
+}
+.oc-say table {
+  border-collapse: collapse;
+}
+.oc-say :is(th, td) {
+  border: 1px solid var(--line);
+  padding: 5px 10px;
+}
+.oc-say blockquote {
+  margin: 6px 0;
+  padding: 0 12px;
+  color: var(--ink2);
+  border-left: 3px solid var(--edge);
+}
+.oc-say ol {
+  padding-left: 24px;
+}
+.oc-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  margin-top: 5px;
+  gap: 6px;
+  font-size: 12px;
+}
+.oc-attachments .f {
+  gap: 4px;
+  user-select: text;
+}
+.oc-attachments button:hover {
+  text-decoration: underline;
+}
+.oc-plan .oc-say,
+.oc-progress {
+  padding: 10px 14px;
+}
+.oc-progress {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.oc-history,
+.oc-thought {
+  margin: 8px 0;
+  color: var(--ink2);
+  user-select: text;
+}
+.oc-task summary {
+  cursor: pointer;
+}
+.oc-find .bare {
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 8px;
+}
+.mm.oc-jumps {
+  top: 36px;
+  max-height: calc(100% - 52px);
+  overflow: auto;
+  gap: 3px;
+}
+.mm.oc-jumps .ib {
+  height: 20px;
+}
+.mm.oc-jumps .ib:after {
+  display: none;
+}
+.oc-bottom {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--raise);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.sheet.oc-inline-panel {
+  display: flex;
+  flex-direction: column;
+  height: min(84vh, 880px);
+  padding: 0;
+  overflow: hidden;
+}
+.oc-rewind {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+.oc-warning {
+  padding-top: 8px;
+}
+@container mid (width < 500px) {
+  .oc-task .oc-scroll {
+    padding: 0 16px;
+  }
+  .oc-scroll .me > div {
+    max-width: calc(100% - 66px);
+  }
+  .oc-jumps.mm {
+    right: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .oc-task .op .ar,
+  .oc-task .hvb {
+    transition: none;
+  }
+}
+.oc-scroll:focus-visible,
+.oc-task .op:focus-visible,
+.oc-find .bare:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.oc-progress .oc-track {
+  flex-basis: 100%;
+  overflow: hidden;
+  accent-color: var(--blue);
+}
+@media (prefers-reduced-motion: reduce) {
+  .oc-progress .oc-track {
+    display: none;
+  }
+}

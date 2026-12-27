@@ -292,7 +292,7 @@ export class Snapshots {
   seed(seed: Seed, signal: AbortSignal, prepared: (dirs: string[]) => void) {
     return this.exclusive(async () => {
       if (await this.pending()) throw new Error("recovery_pending");
-      await installSeed(this.root, seed, this.max, signal, prepared);
+      return installSeed(this.root, seed, this.max, signal, prepared);
     });
   }
   take(options: CaptureOptions = {}) {

@@ -3,6 +3,7 @@ import { memo, type RefObject, useEffect, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
+import { TaskTime, clock as timeOf } from "../../app/shared.tsx";
 import { isWaiting, statusOf } from "../../app/status.ts";
 import { useApp } from "../../app/store.ts";
 import {
@@ -17,13 +18,18 @@ import {
   Waiting,
 } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import {
+  RecoveryBanner,
+  RedoDialog,
+  UndoDialog,
+  useRestoreStatus,
+} from "../../panels/ChangesPanel.tsx";
 import { baseName, issue } from "../settings/operations.ts";
 import { agentName, shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
 import { Activity } from "./Activity.tsx";
 import { ApprovalActions } from "./Approval.tsx";
-import { BoardUndo } from "./BoardUndo.tsx";
-import { age, type PendingEntry, pendingEntry, timeOf } from "./model.ts";
+import { type PendingEntry, pendingEntry } from "./model.ts";
 import { QuestionActions } from "./Question.tsx";
 import { t } from "./text.ts";
 import { useConversation } from "./useRequest.ts";
@@ -46,15 +52,6 @@ export function Badge({ task }: { task: Task }) {
     </span>
   );
 }
-
-export const Elapsed = memo(function Elapsed({ task }: { task: Task }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), task.state === "running" ? 1000 : 60000);
-    return () => clearInterval(timer);
-  }, [task.state]);
-  return <span className="k3 n t12">{age(task, now)}</span>;
-});
 
 export function AgentIcon({ id }: { id: string }) {
   const name =
@@ -123,27 +120,51 @@ function useQuotaReset(task: Task) {
   return reset > now ? reset : 0;
 }
 
+function RestoreButtons({ task, turn, blocked }: { task: Task; turn: Turn; blocked: boolean }) {
+  // A turn event can precede the final receipt. Keep the chosen dialog mounted
+  // through that update, even if the newly available action is its opposite.
+  const [dialog, setDialog] = useState<"undo" | "redo">();
+  const props = { task, turnId: turn.turnId, onClose: () => setDialog(undefined) };
+  return (
+    <>
+      {!turn.undone && (
+        <Button size="sm" kind="outline" disabled={blocked} onClick={() => setDialog("undo")}>
+          {t.undo}
+        </Button>
+      )}
+      {turn.canRedo && (
+        <Button size="sm" kind="outline" disabled={blocked} onClick={() => setDialog("redo")}>
+          {t.redo}
+        </Button>
+      )}
+      {dialog === "undo" && <UndoDialog {...props} />}
+      {dialog === "redo" && <RedoDialog {...props} />}
+    </>
+  );
+}
+
 const Footer = memo(function Footer({
   task,
   entry,
   turn,
   box,
+  blocked,
 }: {
   task: Task;
   entry?: PendingEntry;
   turn?: Turn;
+  blocked: boolean;
   box: RefObject<HTMLElement | null>;
 }) {
   const { engine } = useClient();
   const { settings } = useSettings();
   const { taskId, state, summary } = task;
   const ahead = useApp((s) => (task.waitingFor ? s.tasks.get(task.waitingFor)?.title : undefined));
-  const [dialog, setDialog] = useState<Turn>();
   const reset = useQuotaReset(task);
   const stop = state === "running" || state === "queued";
   const { busy, run } = useAction(task, stop ? t.stopFailed : t.resumeFailed);
   const open = () => go({ page: "task", taskId });
-  if (task.folderMissing || (isWaiting(task) && !entry))
+  if (task.folderMissing || (isWaiting(task) && (!entry || blocked)))
     return (
       <>
         <b className="am el">{statusOf(task).text}</b>
@@ -162,6 +183,10 @@ const Footer = memo(function Footer({
       <>
         {turn?.undone ? (
           <span className="k2">{t.undone}</span>
+        ) : turn?.undonePaths.length ? (
+          <span className="k2 el" title={t.partialUndo(turn.undonePaths.length)}>
+            {t.partialUndo(turn.undonePaths.length)}
+          </span>
         ) : summary ? (
           <>
             <b className="n el">{t.fileCount(summary.files)}</b>
@@ -171,11 +196,7 @@ const Footer = memo(function Footer({
           <b className="gr">{t.done}</b>
         )}
         <span className="sp" />
-        {turn && (!turn.undone || turn.canRedo) && (
-          <Button size="sm" kind="outline" onClick={() => setDialog(turn)}>
-            {turn.undone ? t.redo : t.undo}
-          </Button>
-        )}
+        {turn && <RestoreButtons key={turn.turnId} task={task} turn={turn} blocked={blocked} />}
         <Button
           size="sm"
           kind="primary"
@@ -183,14 +204,6 @@ const Footer = memo(function Footer({
         >
           {t.diff}
         </Button>
-        {dialog && dialog === turn && (
-          <BoardUndo
-            task={task}
-            turnId={turn.turnId}
-            mode={turn.undone ? "redo" : "undo"}
-            onClose={() => setDialog(undefined)}
-          />
-        )}
       </>
     );
   return (
@@ -210,7 +223,7 @@ const Footer = memo(function Footer({
       <Button
         size="sm"
         kind={stop ? undefined : "primary"}
-        disabled={busy || reset > 0}
+        disabled={busy || reset > 0 || (blocked && !stop)}
         onClick={() => void run(() => issue(engine, { type: stop ? "stop" : "continue", taskId }))}
       >
         {busy && <Spinner />}
@@ -231,12 +244,13 @@ export const TaskCell = memo(function TaskCell({
 }) {
   const { taskId } = task;
   const { detail, failed, retry } = useConversation(taskId);
+  const { blocked } = useRestoreStatus(task.projectDir);
   const entry = detail && pendingEntry(task, detail.entries);
   const box = useRef<HTMLElement>(null);
   return (
     <section
       aria-label={task.title || shared.untitled}
-      className={cx("cell pn", isWaiting(task) && "w8")}
+      className={cx("cell pn", (isWaiting(task) || blocked) && "w8")}
     >
       <div className="ch">
         <span className="av" title={agentName(task.agentId)}>
@@ -253,7 +267,7 @@ export const TaskCell = memo(function TaskCell({
         </button>
         <span className="sp" />
         <Badge task={task} />
-        <Elapsed task={task} />
+        <TaskTime task={task} />
         <IconButton
           size="sm"
           icon="x"
@@ -262,6 +276,7 @@ export const TaskCell = memo(function TaskCell({
           onClick={() => remove(taskId)}
         />
       </div>
+      <RecoveryBanner projectDir={task.projectDir} />
       {detail ? (
         <Activity task={task} detail={detail} entry={entry} box={box} />
       ) : (
@@ -270,6 +285,7 @@ export const TaskCell = memo(function TaskCell({
       <div className="cf">
         <Footer
           task={task}
+          blocked={blocked}
           entry={entry}
           turn={detail?.turns.findLast((turn) => turn.turnId === task.turnId)}
           box={box}

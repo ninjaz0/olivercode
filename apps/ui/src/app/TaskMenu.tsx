@@ -252,7 +252,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                 item(
                   "spark",
                   text.saveTool,
-                  action(() => onSaveTool(task)),
+                  action(() => onSaveTool(task), text.toolReadFailed),
                 )}
               <div className="sep" />
               {item("search", text.inside, () => {
@@ -276,7 +276,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                     const taskIds = inBoard
                       ? board.taskIds.filter((id) => id !== taskId)
                       : [...board.taskIds, taskId];
-                    if (await save({ board: { ...board, taskIds } })) close();
+                    if (await save({ board: { ...board, taskIds, arranged: true } })) close();
                   }),
               )}
               {item(

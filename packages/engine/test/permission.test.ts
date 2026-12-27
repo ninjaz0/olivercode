@@ -200,3 +200,114 @@ test("the declared adapter reviewer can deny an action, without conferring any p
   assert.ok(!result.entries.some((e) => e.kind === "message" && e.text === "must not run"));
   assert.equal(trace(agentDir).filter((l) => l === "review").length, 1);
 });
+
+test("edit asks for agent instructions and control files even in new subtrees or alternate spellings", async (t) => {
+  const project = realpathSync.native(join(temporary(t), "project"));
+  const req = Approval.parse({
+    requestId: "review",
+    title: "改文件",
+    status: "pending",
+    options: [],
+    toolKind: "edit",
+    paths: ["ok"],
+    diffs: [{ path: "ok", newText: "ok" }],
+    detailsMissing: false,
+  });
+  for (const path of [
+    ".claude/settings.json",
+    ".codex/config.toml",
+    ".agents/skills/a",
+    ".agent/hooks",
+    ".gemini/settings.json",
+    ".antigravity/workflows/a",
+    ".codebuddy/rules",
+    ".trae/a",
+    ".cursor/rules/one.mdc",
+    ".mcp.json",
+    ".husky/pre-commit",
+    ".githooks/pre-push",
+    ".vscode/tasks.json",
+    ".idea/settings",
+    ".devcontainer/devcontainer.json",
+    ".envrc",
+    ".gitattributes",
+    ".gitmodules",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "CLAUDE.local.md",
+    "CODEBUDDY.local.md",
+    ".cursorrules",
+    "AGENTS.override.md",
+    ".agents.md",
+    ".devin/rules/test.md",
+    ".env.local",
+    ".c\u043edex/commands/a",
+    "\u0391GENTS.md",
+    "AGENTS~1.MD",
+    "GITATT~2",
+    "CLAB21~2/settings.json",
+    "ＣＬＡＵＤＥ．ｍｄ",
+    ".cOdEX/skills",
+    ".cod\u200bex/file",
+    "AG\u0301ENTS.md",
+    ".github/hooks/setup.json",
+    "项目.code-workspace",
+    "opencode.jsonc",
+    ".kiro/hooks",
+    "app.instructions.md",
+    "SKILL.md",
+    ".claude.json",
+    "mcp_config.json",
+    ".clinerules",
+    ".cursorignore",
+  ]) {
+    const nested = join("new", path);
+    assert.equal(await safeEdit(project, { ...req, paths: ["ok", nested] }), false, path);
+    assert.equal(
+      await safeEdit(project, { ...req, diffs: [{ path: join(project, nested), newText: "" }] }),
+      false,
+      path,
+    );
+    assert.equal(
+      await safeEdit(project, { ...req, rawInput: JSON.stringify({ file_path: nested }) }),
+      false,
+      path,
+    );
+  }
+  for (const path of [
+    "agent-guide.md",
+    "README.md",
+    "Пример.md",
+    "文档/使用 Claude.md",
+    "my.codex/project.md",
+  ])
+    assert.equal(await safeEdit(project, { ...req, paths: [path] }), true, path);
+  const subdir = join(project, ".vscode", "sub");
+  mkdirSync(subdir, { recursive: true });
+  assert.equal(await safeEdit(subdir, req), false);
+});
+
+test("edit requests a decision on project rules and all still uses allow_once", async (t) => {
+  const { send, trust, wait, projectDir, agentDir } = await fixture(t, {
+    turns: [[{ op: "permission", kind: "edit", diffs: ["nested/.cOdEX/config.toml"] }]],
+  });
+  await trust();
+  await send({
+    type: "create",
+    commandId: "c",
+    agentId: "test",
+    taskId: "t",
+    projectDir,
+    text: "修改",
+    permission: "edit",
+  });
+  const pending = await wait("awaiting_approval");
+  assert.ok(pending.entries.some((e) => e.kind === "approval" && !e.approval.automatic));
+  assert.ok(!trace(agentDir).some((line) => line.startsWith("permission ")));
+  await send({ type: "set_permission", commandId: "allow", taskId: "t", permission: "all" });
+  const done = await wait("completed");
+  const approval = done.entries.find((e) => e.kind === "approval")?.approval;
+  assert.equal(approval?.automatic, true);
+  assert.equal(approval?.selected, "allow:1");
+});

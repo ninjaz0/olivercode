@@ -44,6 +44,7 @@ export function historyPrompt(ledger: Ledger, task: Task, text: string) {
 }
 
 export function resetSession(ledger: Ledger, task: Task, mode: "clear" | "history") {
+  ledger.seeds.assign(task.taskId);
   task.sessionId = undefined;
   task.commands = [];
   task.autoResume = false;
@@ -83,6 +84,7 @@ export async function changeContext(ledger: Ledger, scheduler: Scheduler, c: Con
         ...entryBase(task),
         kind: "divider",
         divider: switching ? "agent_changed" : "context_cleared",
+        permissionReset: switching && old.permission !== "ask" ? true : undefined,
         agentId: switching ? task.agentId : undefined,
         modelId: switching ? task.modelId : undefined,
       });

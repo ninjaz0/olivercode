@@ -1,0 +1,70 @@
+import { ServiceError } from "@olivercode/contracts";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { text } from "./text.ts";
+import { channel, FilePath, makeClient, Reply } from "./wire.ts";
+
+if (process.isMainFrame) {
+  const client = makeClient(
+    (call) => ipcRenderer.invoke(channel.call, call),
+    (receive) => {
+      ipcRenderer.on(channel.event, (_sender, event: unknown) => receive(event));
+    },
+  );
+  client.shell.pathForFile = async (file) => {
+    // Chromium supplies the backing path. An in-memory File has none.
+    if (!(file instanceof File)) throw new ServiceError("invalid_file");
+    const path = webUtils.getPathForFile(file);
+    if (!FilePath.safeParse(path).success) throw new ServiceError("invalid_file");
+    const reply = Reply.parse(await ipcRenderer.invoke(channel.file, path));
+    if (!reply.ok) throw new ServiceError(reply.code);
+    return FilePath.parse(reply.value);
+  };
+  contextBridge.exposeInMainWorld("olivercode", client);
+
+  // A native WebContentsView would otherwise paint over React dialogs. Track
+  // the changing subtrees only, leaving ordinary status messages alone.
+  window.addEventListener("DOMContentLoaded", () => {
+    const selector = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
+    const dialogs = new Set<Element>();
+    let blocked: boolean | undefined;
+    let quit = false;
+    function add(node: Element) {
+      if (node.matches(selector)) dialogs.add(node);
+      if (node.childElementCount) {
+        for (const child of node.querySelectorAll(selector)) dialogs.add(child);
+      }
+    }
+    function update() {
+      let sheet = false;
+      for (const node of dialogs) {
+        if (!node.isConnected || !node.matches(selector)) dialogs.delete(node);
+        else if (
+          node.hasAttribute("data-oc-quit") ||
+          node.getAttribute("aria-label") === text.quitQuestion
+        )
+          sheet = true;
+      }
+      const modal = dialogs.size > 0;
+      if (blocked === modal && quit === sheet) return;
+      blocked = modal;
+      quit = sheet;
+      ipcRenderer.send(channel.layer, modal, sheet);
+    }
+    add(document.documentElement);
+    update();
+    new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "attributes" && record.target instanceof Element) {
+          if (record.target.matches(selector)) dialogs.add(record.target);
+        } else {
+          for (const node of record.addedNodes) if (node instanceof Element) add(node);
+        }
+      }
+      update();
+    }).observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributeFilter: ["open", "role", "aria-modal", "aria-label", "data-oc-quit"],
+    });
+  });
+}

@@ -1,4 +1,4 @@
-name: Engine
+name: Engine and desktop
 on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
@@ -27,3 +27,9 @@ jobs:
         if: ${{ !cancelled() }}
       - run: pnpm dev:cli
         if: ${{ !cancelled() }}
+      - name: Prepare Electron from the locked dependency
+        if: ${{ !cancelled() }}
+        run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
+      - name: Build the UI and desktop, then test the real Electron window
+        if: ${{ !cancelled() }}
+        run: pnpm test:desktop

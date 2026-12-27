@@ -1,0 +1,126 @@
+.oc-needs {
+  flex: 0 1 auto;
+  overflow: auto;
+  margin: -2px -3px 0;
+  padding: 2px 3px 0;
+}
+.oc-request {
+  display: flex;
+  flex-direction: column;
+  max-height: min(52vh, 550px);
+  overflow-wrap: anywhere;
+}
+.oc-request .nh {
+  flex-wrap: wrap;
+  user-select: text;
+  min-height: auto;
+}
+.oc-request .nh > b {
+  max-width: 100%;
+}
+.oc-request-body {
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 2px;
+  overscroll-behavior: contain;
+}
+.oc-request .bs {
+  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
+}
+.oc-request .btn {
+  white-space: normal;
+  min-height: 30px;
+  max-width: 100%;
+  height: auto;
+  padding-block: 5px;
+}
+.oc-details {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.oc-details pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font: inherit;
+  margin: 0;
+  unicode-bidi: plaintext;
+}
+.oc-request .oc-details pre {
+  margin-inline: 14px;
+  font-size: 12.5px;
+}
+.oc-details .fl > div {
+  min-height: 26px;
+  height: auto;
+  white-space: pre-wrap;
+}
+.oc-patch {
+  display: grid;
+  gap: 4px;
+  padding-top: 6px;
+}
+.oc-request .oc-patch > :is(bdi, span),
+.oc-request .oc-label {
+  padding: 3px 14px;
+  font-size: 12px;
+}
+.oc-request .oc-label {
+  color: var(--ink2);
+}
+.oc-options {
+  border: 0;
+  margin: 0;
+  padding: 0 12px 12px;
+  min-width: 0;
+}
+.oc-field {
+  padding: 8px 2px;
+  margin: 0;
+  min-width: 0;
+  border: 0;
+}
+.oc-field legend {
+  font-weight: 600;
+}
+.oc-checks {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.oc-checks label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.oc-request :is(.opt, input[type="checkbox"]):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
+.oc-banner {
+  flex-wrap: wrap;
+}
+.oc-banner .sp {
+  min-width: min(100%, 144px);
+  user-select: text;
+}
+.oc-banner .btn[aria-pressed="true"] {
+  background: var(--bluebg);
+  color: var(--blueink);
+}
+.oc-banner.e .sp {
+  color: var(--redink);
+}
+.oc-banner.w .sp {
+  color: var(--amberink);
+}
+.oc-options .opt {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+@media (max-height: 720px) {
+  .oc-request {
+    max-height: 46vh;
+  }
+}

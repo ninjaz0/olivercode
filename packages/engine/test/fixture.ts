@@ -72,5 +72,18 @@ export async function fixture(
     await engine.close();
     engine = await openEngine(options);
   };
-  return { send, conversation, wait, trust, create, root, projectDir, agentDir, reopen, engine };
+  return {
+    send,
+    conversation,
+    wait,
+    trust,
+    create,
+    root,
+    projectDir,
+    agentDir,
+    reopen,
+    get engine() {
+      return engine;
+    },
+  };
 }

@@ -1,0 +1,414 @@
+import type { Change, Skip, Step, Task, Turn } from "@olivercode/contracts";
+import {
+  type KeyboardEvent,
+  type PointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { useClient } from "../../app/client.tsx";
+import type { Panel } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
+import { isWaiting } from "../../app/status.ts";
+import { useApp } from "../../app/store.ts";
+import { baseName } from "../../composer/model.ts";
+import { words } from "../../composer/text.ts";
+import {
+  Button,
+  Done,
+  Empty,
+  Failed,
+  Icon,
+  IconButton,
+  LineCount,
+  Spinner,
+  Waiting,
+} from "../../kit/basic.tsx";
+import { cx } from "../../kit/cx.ts";
+import { useToast } from "../../kit/overlay.tsx";
+import { MiniTerminal, openPanel, PanelBody } from "./integrations.tsx";
+import { visible } from "./schema.ts";
+import { changeNames, duration, skipNames, stepNames, t } from "./text.ts";
+import { liveChanges } from "./timeline.ts";
+import "./overview.css";
+
+function Time({ turn }: { turn: Turn }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (turn.endedAt != null) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [turn.endedAt]);
+  if (turn.state === "queued") return null;
+  const elapsed = (turn.endedAt ?? now) - turn.startedAt;
+  const clock = [Math.floor(elapsed / 60000), Math.floor(elapsed / 1000) % 60]
+    .map((n) => String(Math.max(n, 0)).padStart(2, "0"))
+    .join(":");
+  return (
+    <span className="n k3 oc-duration" title={t.elapsed}>
+      {turn.endedAt ? duration(elapsed) : clock}
+    </span>
+  );
+}
+function StepRow({ step, task }: { step: Step; task: Task }) {
+  const active = step.status === "in_progress";
+  const running = task.state === "running";
+  const waiting = isWaiting(task);
+  return (
+    <div className="f">
+      {step.status === "completed" ? (
+        <Done />
+      ) : active && running ? (
+        <Spinner />
+      ) : active && waiting ? (
+        <Waiting />
+      ) : active && task.state === "failed" ? (
+        <Failed />
+      ) : (
+        <span className="td" />
+      )}
+      <span
+        title={step.content}
+        className={cx("el", active ? "b" : step.status === "completed" ? "k2" : "k3")}
+      >
+        {step.content}
+      </span>
+      <span className="sp" />
+      <span className={cx("k3 n t12", !active && "oc-sr")}>
+        {active ? (running ? t.running : waiting ? t.waiting : t.idle) : stepNames[step.status]}
+      </span>
+    </div>
+  );
+}
+export function Tally({ change: c }: { change: Change }) {
+  const a = c.additions ?? 0,
+    d = c.deletions ?? 0;
+  const green = a ? Math.min(d ? 4 : 5, Math.max(1, Math.round((5 * a) / (a + d)))) : 0;
+  const blocks = Math.min(5, a + d);
+  if (!blocks)
+    return (
+      <span
+        className={cx("tag", { deleted: "D", added: "A", renamed: "R", modified: "M" }[c.kind])}
+      >
+        {changeNames[c.kind]}
+      </span>
+    );
+  return (
+    <>
+      <LineCount added={a} removed={d} />
+      <span className="sq" aria-hidden="true">
+        {[1, 2, 3, 4, 5].map((i) => (
+          <b key={i} className={i > blocks ? "" : i <= Math.min(green, a) ? "a" : "d"} />
+        ))}
+      </span>
+    </>
+  );
+}
+export function useChanges(task: Task, turn?: Turn) {
+  const { engine } = useClient();
+  const { taskId, turnId } = task;
+  const snapshot = !!turn?.after && !!turn.before;
+  const entries = useApp((s) => (snapshot ? undefined : s.details.get(taskId)?.entries));
+  const [value, setValue] = useState<{
+    turnId: string;
+    changes: Change[];
+    skipped: Skip[];
+    error: boolean;
+  }>();
+  const active = value?.turnId === turnId && snapshot ? value : undefined;
+  useEffect(() => {
+    if (!snapshot || active) return;
+    let live = true;
+    const key = { taskId, turnId };
+    const failed = () => {
+      if (live) setValue({ turnId, changes: [], skipped: [], error: true });
+    };
+    void engine.request({ type: "changes", ...key }).then((r) => {
+      if (!live) return;
+      if (r.type === "changes")
+        setValue({ turnId, changes: r.changes, skipped: r.skipped, error: false });
+      else failed();
+    }, failed);
+    return () => {
+      live = false;
+    };
+  }, [engine, snapshot, taskId, turnId, active]);
+  const changes = active?.changes ?? (entries ? liveChanges(entries, turnId) : []);
+  const skipped = active?.skipped.length ? active.skipped : (turn?.skipped ?? []);
+  return {
+    changes,
+    skipped,
+    error: !!active?.error,
+    loading: snapshot && !active,
+    retry: () => {
+      setValue(undefined);
+    },
+  };
+}
+type Summary = ReturnType<typeof useChanges>;
+function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: Summary }) {
+  const steps = turn?.steps ?? [];
+  const current = steps.findIndex((s) => s.status === "in_progress");
+  const step = current < 0 ? steps.filter((s) => s.status === "completed").length : current + 1;
+  const { changes, skipped, loading, error, retry } = summary;
+  const active = changes.filter((c) => !turn?.undonePaths.includes(c.path));
+  const count = task.summary?.files ?? active.length;
+  const line = (key: "additions" | "deletions") =>
+    active.reduce((n, file) => n + (file[key] ?? 0), 0);
+  const open = (path?: string) => openPanel(task.taskId, "changes", path);
+  return (
+    <>
+      <section className="pn oc-steps">
+        <div className="ph">
+          <b>{t.steps}</b>
+          {!!steps.length && (
+            <span className="k3 n">
+              {step} / {steps.length}
+            </span>
+          )}
+          <span className="sp" />
+          {turn && <Time turn={turn} />}
+        </div>
+        {steps.length ? (
+          <div className="ps">
+            {steps.map((s, i) => (
+              <StepRow step={s} task={task} key={JSON.stringify([s.content, i + 1])} />
+            ))}
+          </div>
+        ) : (
+          <Empty>{task.state === "queued" ? t.notStarted : t.noSteps}</Empty>
+        )}
+      </section>
+      <section className="pn oc-changes">
+        <div className="ph">
+          <b>{t.changes}</b>
+          {count > 0 && (
+            <>
+              <span className="k3 n">{t.filesCount(count)}</span>
+              <LineCount
+                added={task.summary?.additions ?? line("additions")}
+                removed={task.summary?.deletions ?? line("deletions")}
+              />
+            </>
+          )}
+          <span className="sp" />
+          {(count > 0 || !!changes.length || !!skipped.length) && (
+            <Button size="sm" onClick={() => open()}>
+              {t.view}
+            </Button>
+          )}
+        </div>
+        {loading ? (
+          <Empty>{t.loadChanges}</Empty>
+        ) : error ? (
+          <Empty>
+            {t.failedChanges}{" "}
+            <Button size="sm" onClick={retry}>
+              {t.retry}
+            </Button>
+          </Empty>
+        ) : !changes.length && !skipped.length ? (
+          <Empty>{t.noChanges}</Empty>
+        ) : (
+          <div className="oc-change-list">
+            {changes.slice(0, 6).map((c) => (
+              <button
+                type="button"
+                key={c.path}
+                title={visible(c.path)}
+                className={cx("fr", turn?.undonePaths.includes(c.path) && "u")}
+                onClick={() => open(c.path)}
+              >
+                <span className="k3">
+                  <Icon name="file" size="s" />
+                </span>
+                <bdi className="el">
+                  <span className="k3">{visible(c.path.slice(0, -baseName(c.path).length))}</span>
+                  {visible(baseName(c.path))}
+                </bdi>
+                <span className="sp" />
+                <Tally change={c} />
+              </button>
+            ))}
+            {count > 6 && (
+              <button type="button" className="fr bl" onClick={() => open()}>
+                {t.moreFiles(count - 6)}
+              </button>
+            )}
+            {!!skipped.length && (
+              <div className="oc-skipped">
+                <b>{t.skipped}</b>
+                {skipped.map((s) => (
+                  <div key={s.path}>
+                    <bdi>{visible(s.path)}</bdi> · {skipNames[s.reason]}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+      <MiniTerminal task={task} />
+    </>
+  );
+}
+const labels: Record<Panel, string> = {
+  changes: t.changes,
+  web: t.preview,
+  files: t.files,
+  terminal: t.terminal,
+};
+function Detail({
+  task,
+  panel,
+  path,
+  count,
+}: {
+  task: Task;
+  panel: Panel;
+  path?: string;
+  count: number;
+}) {
+  return (
+    <section className="pn oc-detail">
+      <div className="ph">
+        <div className="tabs">
+          {(Object.keys(labels) as Panel[]).map((value) => (
+            <button
+              type="button"
+              key={value}
+              aria-pressed={value === panel}
+              onClick={() => {
+                if (value !== panel) openPanel(task.taskId, value);
+              }}
+            >
+              {labels[value]}
+              {value === "changes" && count > 0 && <span className="k3 n">{count}</span>}
+            </button>
+          ))}
+        </div>
+        <span className="sp" />
+        <IconButton icon="x" label={t.collapse} onClick={() => openPanel(task.taskId)} />
+      </div>
+      <PanelBody {...{ task, panel, path }} />
+    </section>
+  );
+}
+function Width({ detail }: { detail: boolean }) {
+  const {
+    settings: { sidebar },
+    update,
+  } = useSettings();
+  const toast = useToast();
+  const ref = useRef<HTMLButtonElement>(null);
+  const [detailWidth, setDetailWidth] = useState<number>();
+  const [preview, setPreview] = useState<number>();
+  const [viewport, setViewport] = useState(window.innerWidth);
+  const [side, setSide] = useState(0);
+  useLayoutEffect(() => {
+    const root = ref.current?.closest<HTMLElement>(".win");
+    if (!root) return;
+    const observe = () => {
+      setViewport(root.clientWidth);
+      setSide(
+        root.classList.contains("noside") || window.innerWidth < 1260
+          ? 0
+          : parseFloat(getComputedStyle(root).getPropertyValue("--sw")) || 0,
+      );
+    };
+    observe();
+    const observer = new MutationObserver(observe);
+    observer.observe(root, { attributes: true, attributeFilter: ["class"] });
+    window.addEventListener("resize", observe);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", observe);
+    };
+  }, []);
+  const max = Math.min(detail ? 2000 : 460, viewport - side - 420);
+  const min = Math.min(max, detail ? 480 : 300);
+  const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
+  const width = clamp(
+    preview ?? (detail ? (detailWidth ?? (viewport - side) * 0.52) : (sidebar.rightWidth ?? 372)),
+  );
+  useLayoutEffect(() => {
+    const win = ref.current?.closest<HTMLElement>(".win");
+    if (!win) return;
+    win.style.setProperty("--oc-task-width", `${width}px`);
+    return () => {
+      win.style.removeProperty("--oc-task-width");
+    };
+  }, [width]);
+  function change(w: number) {
+    setPreview(undefined);
+    if (detail) setDetailWidth(clamp(w));
+    else
+      void update({ sidebar: { ...sidebar, rightWidth: clamp(w) } }).catch(() =>
+        toast(words.failedSettings),
+      );
+  }
+  function move(e: PointerEvent<HTMLButtonElement>) {
+    if (e.currentTarget.hasPointerCapture(e.pointerId))
+      setPreview(clamp(viewport - e.clientX - 12));
+  }
+  function key(e: KeyboardEvent<HTMLButtonElement>) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    change(
+      e.key === "Home" ? min : e.key === "End" ? max : width + (e.key === "ArrowLeft" ? 16 : -16),
+    );
+  }
+  return (
+    <button
+      ref={ref}
+      type="button"
+      className="grip oc-grip"
+      aria-label={t.resize}
+      title={t.resize}
+      onPointerDown={(e) => {
+        if (e.button === 0) e.currentTarget.setPointerCapture(e.pointerId);
+      }}
+      onPointerMove={move}
+      onPointerUp={(e) => {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) change(viewport - e.clientX - 12);
+      }}
+      onLostPointerCapture={() => setPreview(undefined)}
+      onKeyDown={key}
+      onClick={(e) => {
+        if (e.detail === 0) change(detail ? Math.round((viewport - side) * 0.52) : 372);
+      }}
+    />
+  );
+}
+export function Right({
+  task,
+  turn,
+  summary,
+  panel,
+  path,
+}: {
+  task: Task;
+  turn?: Turn;
+  summary: Summary;
+  panel?: Panel;
+  path?: string;
+}) {
+  return (
+    <>
+      <aside className="right oc-overview" aria-label={panel ? labels[panel] : t.overview}>
+        {panel ? (
+          <Detail
+            panel={panel}
+            task={task}
+            path={path}
+            count={task.summary?.files ?? summary.changes.length}
+          />
+        ) : (
+          <Overview {...{ task, turn, summary }} />
+        )}
+      </aside>
+      <Width detail={!!panel} />
+    </>
+  );
+}

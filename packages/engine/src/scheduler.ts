@@ -23,6 +23,7 @@ interface Job {
   modeVersion?: number;
 }
 interface Connection {
+  factory: AgentFactory;
   agent: Agent;
   workDir: string;
   agentId: string;
@@ -89,11 +90,13 @@ export class Scheduler {
     await this.discardProject(root);
     if (job.abort) return;
     const route = { emit };
+    const factory = this.factory(task.agentId);
     const connection: Connection = {
+      factory,
       agentId: task.agentId,
       workDir: root,
       route,
-      agent: this.factory(task.agentId)(root, (e) => route.emit?.(e)),
+      agent: factory(root, (e) => route.emit?.(e)),
     };
     return connection;
   }
@@ -138,6 +141,23 @@ export class Scheduler {
       this.schedule();
     };
   }
+  get agents() {
+    return this.runtime.agents;
+  }
+  replaceAgents(agents: ReadonlyMap<string, AgentFactory>) {
+    const previous = this.agents;
+    this.db.transaction(() => {
+      for (const id of new Set([...previous.keys(), ...agents.keys()])) {
+        if (previous.get(id) !== agents.get(id)) this.db.remove("agents", id);
+      }
+    });
+    this.runtime.agents = agents;
+    return Promise.all(
+      [...this.idle]
+        .filter(([, c]) => agents.get(c.agentId) !== c.factory)
+        .map(([id]) => this.discard(id)),
+    );
+  }
   factory(id: string) {
     return requireValue(this.runtime.agents.get(id), "unknown_agent");
   }
@@ -170,13 +190,19 @@ export class Scheduler {
             .filter(([, item]) => item.agentId === command.agentId)
             .map(([id]) => this.discard(id)),
         );
+      const check = () => {
+        if (this.agents.get(command.agentId) !== factory) throw new Error("agent_changed");
+      };
+      check();
       const agent = factory(root ?? requireValue(temp), () => {});
       try {
         await agent.status();
+        check();
         if (command.type === "login") await agent.login(command.methodId);
         if (command.type === "logout") await agent.logout();
         const status = await agent.status();
         const quota = await agent.quota();
+        check();
         this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
         return { status, quota };
       } finally {
@@ -391,6 +417,7 @@ export class Scheduler {
     let cleanupFailed = false;
     let connection: Connection | undefined;
     try {
+      this.factory(task.agentId);
       const root = await this.trusted(job.workDir);
       store = await this.runtime.snapshots(root);
       if (job.abort) return;
@@ -404,18 +431,22 @@ export class Scheduler {
         try {
           const seed = await requireValue(this.runtime.resolveSeed)(seedId, job.controller.signal);
           if (job.abort) return;
-          await store.seed(seed, job.controller.signal, (dirs) => {
+          const folder = await store.seed(seed, job.controller.signal, (dirs) => {
             this.db.transaction(() => {
               const row = this.ledger.turn(job.taskId, job.turnId);
               row.seedDirs = dirs;
               this.ledger.saveTurn(row);
             });
           });
-        } catch (error) {
-          reason =
-            error instanceof Error && error.message === "seed_exists"
-              ? "seed_exists"
-              : "seed_unavailable";
+          this.db.transaction(() => {
+            const row = this.ledger.turn(job.taskId, job.turnId);
+            row.plan.seedFolder = folder;
+            row.plan.seedId = undefined;
+            this.ledger.seeds.assign(job.taskId);
+            this.ledger.saveTurn(row);
+          });
+        } catch {
+          reason = "seed_unavailable";
           return;
         }
         if (job.abort) return;
@@ -426,9 +457,10 @@ export class Scheduler {
       let planDone = 0;
       const emit = (event: AgentEvent) => {
         if (job.abort || job.settling || this.jobs.get(job.taskId) !== job) return;
-        this.ledger.agentEvent(job.taskId, job.turnId, event);
+        const registered = connection?.factory === this.agents.get(task.agentId);
+        this.ledger.agentEvent(job.taskId, job.turnId, event, registered);
         if (event.type === "approval") this.review(job, event.approval);
-        if (event.type === "quota") this.runtime.quota(task.agentId, event.quota);
+        if (registered && event.type === "quota") this.runtime.quota(task.agentId, event.quota);
         if (
           event.type === "tool" &&
           event.status === "completed" &&
@@ -448,9 +480,10 @@ export class Scheduler {
       job.agent = agent;
       const initial = await agent.status();
       if (job.abort) return;
-      this.db.transaction(() =>
-        this.ledger.saveAgent({ status: initial, quota: { kind: "unknown" } }),
-      );
+      if (connection.factory === this.agents.get(task.agentId))
+        this.db.transaction(() =>
+          this.ledger.saveAgent({ status: initial, quota: { kind: "unknown" } }),
+        );
       const plan = await this.session(connection, task);
       if (job.abort) return;
       const status = await agent.status();
@@ -459,7 +492,8 @@ export class Scheduler {
       this.db.transaction(() => {
         const current = this.ledger.task(job.taskId);
         status.capabilities.compact = current.commands.some((c) => c.name === "compact");
-        this.ledger.saveAgent({ status, quota });
+        if (connection?.factory === this.agents.get(task.agentId))
+          this.ledger.saveAgent({ status, quota });
         current.quota = quota;
         current.configOptions = status.configOptions;
         this.ledger.saveTask(current);
@@ -475,7 +509,10 @@ export class Scheduler {
         this.runtime.deliver(job.taskId);
         if (job.abort) return;
       }
-      const prompt = agent.prompt(plan.text, plan.attachments);
+      const text = plan.seedFolder
+        ? `${plan.text}\n\n本次工具自带的文件在工作目录下的子文件夹 ${JSON.stringify(plan.seedFolder)} 中。`
+        : plan.text;
+      const prompt = agent.prompt(text, plan.attachments);
       job.steering = status.capabilities.steer;
       this.runtime.deliver(job.taskId);
       reason = await prompt;
@@ -493,6 +530,7 @@ export class Scheduler {
       try {
         if (
           connection &&
+          connection.factory === this.agents.get(task.agentId) &&
           state === "completed" &&
           !job.abort &&
           !this.closing &&

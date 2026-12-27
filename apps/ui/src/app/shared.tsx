@@ -7,6 +7,9 @@ import { failure } from "./commands.ts";
 import { useSettings } from "./settings.tsx";
 import { statusOf } from "./status.ts";
 import { text } from "./text.ts";
+import { clock, taskTime } from "./time.ts";
+
+export { clock, relative } from "./time.ts";
 
 export function agentName(id: string) {
   const key = id.toLowerCase();
@@ -48,23 +51,6 @@ export function Avatar({
     </span>
   );
 }
-export function clock(time: number, mode: AppSettings["clock"]) {
-  return new Date(time).toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: mode === "12",
-  });
-}
-export function relative(time: number, mode: AppSettings["clock"], now = Date.now()) {
-  const minutes = Math.floor((now - time) / 60000);
-  if (minutes < 1) return text.just;
-  if (minutes < 60) return text.minutes(minutes);
-  const day = new Date(now);
-  const date = new Date(time);
-  if (day.toDateString() === date.toDateString()) return clock(time, mode);
-  day.setDate(day.getDate() - 1);
-  return day.toDateString() === date.toDateString() ? text.yesterday : text.monthDay(date);
-}
 export function TaskTime({ task }: { task: Task }) {
   const { settings } = useSettings();
   const running = task.state === "running";
@@ -73,21 +59,10 @@ export function TaskTime({ task }: { task: Task }) {
     const tick = setInterval(() => setNow(Date.now()), running ? 1000 : 60000);
     return () => clearInterval(tick);
   }, [running]);
-  const seconds = Math.max(0, Math.floor((now - (task.startedAt ?? task.createdAt)) / 1000));
-  const value =
-    task.box === "snoozed"
-      ? task.wakeOnQuota
-        ? text.times.quota
-        : task.wakeAt
-          ? clock(task.wakeAt, settings.clock)
-          : text.times.never
-      : running
-        ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
-        : relative(task.updatedAt, settings.clock, now);
   return (
     <span className="k3 t12 f n oc-time">
       {task.pinned && <Icon name="pin" size="xs" />}
-      {value}
+      {taskTime(task, settings.clock, now)}
     </span>
   );
 }

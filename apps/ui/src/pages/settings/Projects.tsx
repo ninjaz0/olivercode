@@ -106,6 +106,8 @@ export function useProjectGroups(
   const { engine } = useClient();
   const store = useStore();
   const all = useApp((s) => s.projects);
+  const unavailable = useApp((s) => s.syncError || (s.missingLists && !s.projects.size));
+  const untrust = useAction(engine, w.untrustFailed);
   const { run, busy } = useAction(engine, w.projectFailed);
   const toast = useToast();
   const [opened, setOpened] = useState<string | null>();
@@ -160,7 +162,7 @@ export function useProjectGroups(
                     danger: true,
                   },
                   () =>
-                    run(async () => {
+                    untrust.run(async () => {
                       await issue(engine, { type: "untrust", projectDir });
                       toast(w.untrusted);
                     }),
@@ -280,14 +282,26 @@ export function useProjectGroups(
       ...actions.flatMap((a) => [a.name, a.command]),
     );
   });
+  const problem = item(w.projectsError, <Empty>{w.projectsError}</Empty>);
   return {
     trusted: group(
       w.trusted,
-      ...(trusted.length ? trusted : [item(w.noTrusted, <Empty>{w.noTrusted}</Empty>)]),
+      ...(unavailable
+        ? [problem]
+        : trusted.length
+          ? trusted
+          : [item(w.noTrusted, <Empty>{w.noTrusted}</Empty>)]),
     ),
     proj: [
       group("", tools),
-      group("", ...(folders.length ? folders : [item(w.noFolders, <Empty>{w.noFolders}</Empty>)])),
+      group(
+        "",
+        ...(unavailable
+          ? [problem]
+          : folders.length
+            ? folders
+            : [item(w.noFolders, <Empty>{w.noFolders}</Empty>)]),
+      ),
     ],
     dialog: edit && (
       <ActionDialog

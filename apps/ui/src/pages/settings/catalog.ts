@@ -38,6 +38,7 @@ export interface SettingRow {
   id: string;
   text: string;
   content: ReactNode;
+  target?: string;
 }
 export interface Group {
   label: string;
@@ -55,6 +56,7 @@ export function sectionOf(section?: string): Section {
     ["sfind", "general"],
   ]);
   const name = section?.replace(/^s_/, "") ?? "ai";
+  if (name.startsWith("ai/agent/")) return "ai";
   if (aliases.has(name)) return aliases.get(name) ?? "ai";
   return (
     navigation

@@ -1,0 +1,84 @@
+.win:has(.oc-overview):not(.noright) {
+  --rw: var(--oc-task-width, 372px);
+  transition: none;
+}
+@media (width < 1260px) {
+  .win:has(.oc-overview):not(.noright) {
+    --sw: 0px;
+  }
+  .win:has(.oc-overview):not(.noright) .side {
+    visibility: hidden;
+  }
+  .win:has(.oc-overview):not(.noright) .mid {
+    margin-left: 0;
+  }
+}
+.oc-overview .ph {
+  flex: none;
+}
+.oc-steps {
+  flex: 0 1 auto;
+  min-height: 88px;
+  max-height: 45%;
+}
+.oc-steps .ps {
+  min-height: 0;
+  overflow: auto;
+}
+.oc-steps .ps .f {
+  white-space: nowrap;
+}
+.oc-steps .ps .el {
+  user-select: text;
+}
+.oc-changes {
+  flex: 0 1 auto;
+  min-height: 96px;
+}
+.oc-duration {
+  padding-right: 6px;
+}
+.oc-change-list {
+  padding: 5px 0 7px;
+  overflow: auto;
+}
+.oc-skipped {
+  padding: 5px 14px;
+  overflow-wrap: anywhere;
+  color: var(--amberink);
+  user-select: text;
+}
+.oc-mini,
+.oc-overview .term-peek {
+  min-height: 150px;
+  flex: 1;
+}
+.oc-mini .tm .none {
+  color: inherit;
+}
+.oc-detail {
+  flex: 1;
+}
+.oc-detail > .ph:first-child {
+  padding-left: 8px;
+  gap: 4px;
+}
+.oc-grip {
+  right: calc(var(--rw) + 8px);
+  touch-action: none;
+}
+.noright .oc-grip {
+  display: none;
+}
+.oc-grip:focus-visible:after,
+.oc-grip:active:after {
+  opacity: 1;
+}
+.oc-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
