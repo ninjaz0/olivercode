@@ -18,7 +18,7 @@ jobs:
           package-manager-cache: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - run: pnpm --filter @olivercode/terminal... install --frozen-lockfile
-      - name: Measure first cmdlet execution with default and isolated PowerShell module paths
+      - name: Measure startup on system ConPTY and the bundled ConPTY 1.23
         working-directory: packages/terminal
         shell: bash
         run: |
@@ -33,31 +33,39 @@ jobs:
           import { endTree } from "./src/tree.ts";
 
           const resources = () => process.getActiveResourcesInfo().sort();
-          async function probe(mode, command, extra = [], init = []) {
+          async function probe(mode, dll, cursor, answer) {
+            const extra = [], init = [];
+            const command = "Microsoft.PowerShell.Utility\\Write-Output (21+21)";
             const cwd = await realpath(await mkdtemp(join(tmpdir(), "oc-pty-")));
             const env = {
               HOME: cwd, USERPROFILE: cwd, APPDATA: cwd, LOCALAPPDATA: cwd,
               PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: cwd, TMP: cwd, PS1: "$ ",
             };
             for (const name of extra) if (process.env[name]) env[name] = process.env[name];
-            if (mode.includes("system-modules")) env.PSModulePath = join(loginShell().file, "..", "Modules");
-            if (mode.includes("system-bin")) env.PATH = join(process.env.SystemRoot, "System32");
             const stats = {mode};
             const start = performance.now();
             const now = () => Math.round(performance.now() - start);
             const stamp = key => { stats[key] ??= now(); };
             const shell = spawn(loginShell().file, ["-NoLogo", "-NoProfile", ...init], {
-              name: "xterm-256color", cwd, cols: 100, rows: 30, env, useConpty: true,
+              name: "xterm-256color", cwd, cols: 100, rows: 30, env, useConpty: true, useConptyDll: dll, conptyInheritCursor: cursor,
             });
             const ended = Promise.withResolvers();
             let raw = "";
             const scrub = () => plain(raw).replaceAll(cwd, "<cwd>").replaceAll(process.env.SystemRoot, "<windows>");
+            let first = true;
+            const initial = Promise.withResolvers();
             shell.onData(part => {
+              if (first) {
+                first = false;
+                stats.initial = part.slice(0, 48);
+                if (answer && part.startsWith("\x1b[6n")) shell.write("\x1b[1;1R");
+                if (answer && part.includes("\x1b[c")) shell.write("\x1b[?1;0c");
+                initial.resolve();
+              }
               stamp("firstData");
               raw += part;
               if (/PS [^\r\n]*>/.test(scrub())) stamp("prompt");
-              if (/\b42\b/.test(scrub())) stamp("result");
-              if (/\b12345678\b/.test(scrub())) stamp("beforeCmdlet");
+              if (/(?:^|[^0-9])42(?![0-9])/.test(scrub())) stamp("result");
               if (/\x1b\[(?:0?c|6n)/.test(raw)) stamp("query");
             });
             shell.onExit(e => {
@@ -65,10 +73,11 @@ jobs:
               stamp("exited");
               ended.resolve();
             });
+            await initial.promise;
             shell.write(command + "\r");
             shell.resize(80, 20);
             try {
-              while (!stats.exited && !stats.result && now() < 55000) await delay(25);
+              while (!stats.exited && !stats.result && now() < 11000) await delay(25);
               await delay(120);
               stats.ran = (await readFile(join(cwd, "ran")).catch(() => null)) !== null;
               if (!stats.exited) {
@@ -80,23 +89,23 @@ jobs:
                 stamp("taskkill");
                 await endTree(shell.pid, () => !!stats.exited, ended.promise);
               }
-              stats.output = scrub().replace(/\s+/g, " ").slice(-540);
+              stats.output = scrub().replace(/\s+/g, " ").slice(-360);
             } finally {
+              // This auxiliary DLL is only for testing startup. It bypasses the OS
+              // ConPTY drain callback and is never enabled in the desktop service.
+              if (dll && stats.exited) {
+                shell._agent._inSocket.destroy();
+                shell._agent._conoutSocketWorker.dispose();
+              }
               await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
             }
             console.log("MEASURE " + JSON.stringify(stats));
           }
-          const cmd = "Write-Output (21+21)";
           console.log("BEFORE " + JSON.stringify(resources()));
-          await probe("system-modules", cmd);
-          await Promise.all([
-            probe("baseline", cmd),
-            probe("system-bin", cmd),
-            probe("qualified", "Microsoft.PowerShell.Utility\\Write-Output (21+21)"),
-            probe("timed", "[Console]::WriteLine(12345677+1);Write-Output (21+21)"),
-            probe("console", "[Console]::WriteLine(21+21)"),
-          ]);
-          await probe("system-modules-warm", cmd);
-          await delay(2300);
+          await probe("system", false, false, false);
+          await probe("DLL-no-response", true, false, false);
+          await probe("DLL-response", true, false, true);
+          await probe("DLL-response-cursor", true, true, true);
+          await delay(2500);
           console.log("AFTER " + JSON.stringify(resources()));
           SCRIPT
