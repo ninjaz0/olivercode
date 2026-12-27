@@ -668,7 +668,9 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
 test("同一开发资料只打开一次，第二次启动唤回原窗口", async () => {
   const desktop = await launch();
   await closeWindow(desktop);
-  const child = spawn(desktop.process().spawnfile, [join(dir, "dist"), `--user-data-dir=${data}`], {
+  // On Windows Playwright's launcher is cmd.exe. Start Electron itself again.
+  const executable = await desktop.evaluate(() => process.execPath);
+  const child = spawn(executable, [join(dir, "dist"), `--user-data-dir=${data}`], {
     env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
     stdio: "ignore",
     windowsHide: true,
