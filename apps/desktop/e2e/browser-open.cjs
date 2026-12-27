@@ -90,7 +90,7 @@ async function main() {
   for (let i = 0; i < (action === "login-timeout" ? 5500 : 550); i++) {
     if (action !== "root" && existsSync(join(root, "exit"))) process.exit(0);
     if (existsSync(join(root, "probe"))) {
-      const r = spawnSync(probe, [], { encoding: "utf8", windowsHide: true });
+      const r = spawnSync(probe, [], { encoding: "utf8", windowsHide: true, detached: true });
       write("members", r.stdout);
       require("node:fs").unlinkSync(join(root, "probe"));
     }

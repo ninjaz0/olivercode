@@ -7,7 +7,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ["chrome:terminal chrome:stop edge:engine edge:terminal edge:login-exit chrome:quit","start:terminal cmd:terminal rundll:login-exit vite:stop firefox:terminal headless:terminal profile:terminal automation:terminal"]
+        group: ["edge:engine chrome:engine edge:main chrome:main edge:terminal","headless:terminal profile:terminal automation:terminal cmd:engine rundll:login-exit chrome:login-exit"]
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
