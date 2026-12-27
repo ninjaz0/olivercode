@@ -27,7 +27,7 @@ pnpm dev:cli
 - 任务的 `title` 默认取首句，最多 80 个 Unicode 码点。`rename`、`pin`、`mark_read` 分别传入 `title`、`pinned`、`unread`。等待用户和任务结束时会标成未读。对已经停止或结束的任务发 `delete` 会移除任务、对话和独占的快照，保留工作目录文件和命令去重记录。收到 `task_deleted` 时移除该任务。
 - 按 `configOptions` 的 `category` 展示转接器实际提供的设置，支持布尔项和分组选项。`create`、`send` 和 `set_config` 的 `settings` 用选项 ID 作键，值为选项值或布尔值。若支持会话前查询，创建会话时传入设置，否则在会话建立后、首条消息发出前设置。进行中的任务立即提交更改，空闲任务在下一轮应用。未提供的选项返回 `unsupported_config`。
 - `create`、`send` 和 `steer` 可带 `attachments`。图片提供 `type: "image"`、`mimeType`、Base64 的 `data`，缺少图片能力时返回 `unsupported_image`。文件传 `type: "file"` 和 `path`，相对路径以工作目录为准。按 [ACP v1 初始化约定](https://agentclientprotocol.com/protocol/v1/initialization)发送 `resource_link`，不读取文件或嵌入文件内容。
-- 只对 `pending` 的条目发 `approve` 或 `answer`。同意前展示 `toolKind`、`command`、`paths`、`diffs` 和 `rawInput`。原始输入只保留前 16,384 个 UTF-16 码元，`rawInputTruncated` 表示截断。若 `detailsMissing` 为真，请明确提示没有提供细节。同意请求原样展示 `options`，回传选中的 `optionId`。表单按 `question.schema` 呈现，`answer:null` 表示拒答。停止时取消尚未答复的请求。
+- 只对 `pending` 的条目发 `approve` 或 `answer`。同意前展示 `toolKind`、`command`、`paths`、`diffs` 和 `rawInput`。原始输入只保留前 16,384 个 UTF-16 码元，`rawInputTruncated` 表示截断。若 `detailsMissing` 为真，请明确提示缺少操作细节。缺少有效原始输入时，执行操作需要命令，编辑需要 diff，删除或移动需要路径。仅提供位置无法说明要执行的命令或改动内容。同意请求原样展示 `options`，回传选中的 `optionId`。表单按 `question.schema` 呈现，`answer:null` 表示拒答。停止时取消尚未答复的请求。
 - 对话中的 `plan`、`usage` 以及轮次上的 `steps`、`usage` 提供进度、上下文用量和费用。新工具和轮次有 `startedAt`，结束或取消会写 `endedAt`。排队中的轮次暂用入队时间，实际调度时更新。
 - 未知额度显示「未知」。已知额度是多个池和计量窗口的完整快照，可选值缺失时不推算百分比。任务的 `resetsAt` 是带时区的时间字符串，其他时间均为 Unix 毫秒。达到限额没有自动重试或账号切换。
 

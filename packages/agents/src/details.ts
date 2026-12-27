@@ -39,21 +39,35 @@ export function mergeTool(patch: ToolCallUpdate, old?: Tool): Tool {
       ...diffs.map((d) => d.path),
     ]),
   ];
+  const toolKind = patch.kind ?? old?.toolKind;
+  const raw = rawInput?.trim();
+  const hasInput = !!raw && !/^(?:\{\s*\}|\[\s*\])$/.test(raw);
+  const hasDetails = () => {
+    if (hasInput) return true;
+    switch (toolKind) {
+      case "execute":
+        return !!command;
+      case "edit":
+        return diffs.length > 0;
+      case "delete":
+      case "move":
+        return paths.length > 0;
+      default:
+        return paths.length > 0 || diffs.length > 0;
+    }
+  };
   return {
     type: "tool",
     toolCallId: patch.toolCallId,
     title: patch.title?.trim() ? patch.title : old?.title,
     status: patch.status ?? old?.status,
-    toolKind: patch.kind ?? old?.toolKind,
+    toolKind,
     command,
     rawInput,
     rawInputTruncated,
     paths,
     diffs,
-    detailsMissing:
-      !paths.length &&
-      !diffs.length &&
-      (!rawInput?.trim() || rawInput === "{}" || rawInput === "[]"),
+    detailsMissing: !hasDetails(),
   };
 }
 
