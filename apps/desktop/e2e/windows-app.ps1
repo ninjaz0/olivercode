@@ -74,13 +74,6 @@ if (($items | Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoi
 $files = @($items | Where-Object { !$_.PSIsContainer })
 $sum = ($files | Measure-Object Length -Sum).Sum
 $longest = ($files.FullName | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
-$zip = Join-Path $env:RUNNER_TEMP 'oc-size-only.zip'
-try {
-  [IO.Compression.ZipFile]::CreateFromDirectory($destination, $zip, [IO.Compression.CompressionLevel]::Optimal, $true)
-  Write-Host "OC-size files=$($files.Count) bytes=$sum zipBytes=$((Get-Item $zip).Length) longest=$longest"
-} finally {
-  if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-}
 node apps/desktop/e2e/windows-resources.mjs "$exe"
 if ($LASTEXITCODE -ne 0) { throw 'Icon verification failed' }
 if ($info.ProductName -cne 'OliverCode' -or $info.FileDescription -cne 'OliverCode' -or $info.InternalName -cne 'OliverCode' -or $info.OriginalFilename -cne 'OliverCode.exe' -or $info.FileVersion -notmatch '^0\.1\.0(\.0)?$' -or $info.ProductVersion -notmatch '^0\.1\.0(\.0)?$') { throw 'Wrong package metadata' }

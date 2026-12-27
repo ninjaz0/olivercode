@@ -38,6 +38,8 @@ test.beforeEach(async () => {
   // name inside the app. macOS /var and /private/var also exercise this.
   home = await mkdtemp(join(tmpdir(), "oc-app-"));
   root = await realpath(home);
+  for (const dir of ["AppData/Roaming", "AppData/Local"])
+    await mkdir(join(root, dir), { recursive: true });
   data = join(root, mac ? "Library/Application Support" : "AppData/Roaming", "OliverCode");
   project = join(root, "活动准备");
   await mkdir(project);
