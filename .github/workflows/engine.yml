@@ -19,11 +19,11 @@ jobs:
       - name: Prepare Electron from the locked dependency
         run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
       - run: pnpm app:local
-      - name: Verify Windows shell launch, metadata and package sizes
+      - name: Compare shell and direct launch with identical files and different working directories
         working-directory: ${{ runner.temp }}
         run: |
           Copy-Item "$env:GITHUB_WORKSPACE\apps\desktop\e2e\windows-app.ps1" .\oc-check.ps1
           .\oc-check.ps1
-      - name: Check terminal descendants in the relocated application
+      - name: Check the bundled Git and the long project file at a deeper install path
         if: ${{ !cancelled() && env.OC_PACK_ROOT != '' }}
-        run: pnpm --filter @olivercode/desktop test:app --grep '原生终端'
+        run: pnpm --filter @olivercode/desktop test:app --grep '自带 Git|长文件'
