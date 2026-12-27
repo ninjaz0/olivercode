@@ -35,7 +35,7 @@ pnpm dev:cli
 
 [openEngine](../packages/engine/src/index.ts) 接收独立的 `dataDir`、绝对 `gitPath`、按 ID 登记的 `agents`，可选 `concurrency`、`probeConcurrency`、`maxFileBytes`、`idleTimeoutMs`、`eventLimit` 和 `snapshotRetentionDays`。同一个数据目录应由一个引擎实例管理。默认最多同时运行三个互不重叠的项目。保留单独的 `workDir`，当前等于 `projectDir`。关闭窗口只取消订阅，完全退出时等待 `close()`。默认 `idleTimeoutMs=0`，每轮结束时关闭转接器。正值允许完成的同一任务在指定毫秒内复用连接。停止、失败、退出、文件撤回或切换工作任务时舍弃相应连接。
 
-[SQLite 存储](../packages/engine/src/store.ts) 通过 `Store` 接口与任务逻辑隔开。升级使用 `PRAGMA user_version` 和顺序迁移。任务、轮次、执行计划、命令回执和事件在同一事务写入。进入运行状态的事务提交后，才拍快照并创建子进程。重启将未结束和仍在排队的任务标记为被中断，关闭遗留的工具和请求，不重放操作。默认只保留最近 10,000 条事件。删除任务会裁掉覆盖该任务的事件前缀，避免留存已删除的对话。启动和 `cleanup` 命令会清理早于保留期的无引用快照，默认 30 天。仍被轮次、撤回备份或待恢复日志使用的快照受保护。
+[SQLite 存储](../packages/engine/src/store.ts) 通过 `Store` 接口与任务逻辑隔开。升级使用 `PRAGMA user_version` 和顺序迁移。任务、轮次、执行计划、命令回执和事件在同一事务写入。进入运行状态的事务提交后，才拍快照并创建子进程。重启将未结束和仍在排队的任务标记为被中断，关闭遗留的工具和请求，不重放操作。默认只保留最近 10,000 条事件。删除任务会裁掉覆盖该任务的事件前缀，避免留存已删除的对话。启动和 `cleanup` 命令会清理早于保留期的无引用快照，默认 30 天。仍被轮次、撤回备份或待恢复日志使用的快照受保护。删除任务会在同一事务内记录待释放的快照编号和成功回执。项目目录已删除、改名或离线时，启动或下次 `cleanup` 会直接从独立 Git 库清理已释放的快照，无需接回原盘或等满保留期。清理失败时保留编号供重试。
 
 [统一接口](../packages/agents/src/port.ts)只描述能力和事件。[ACP 实现](../packages/agents/src/acp.ts)使用官方 SDK 的 `/unstable` 导出访问 v1 草案，握手明确要求协议 1。对照[初始化](https://agentclientprotocol.com/protocol/v1/initialization)、[额度草案](https://agentclientprotocol.com/rfds/quotas-and-limits)、[会话游标](https://agentclientprotocol.com/rfds/session-cursors)和[插话示例](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/examples/steering.ts)。没有声明支持的扩展不会调用。停止先答复取消并通知转接器，默认等待 1.5 秒，之后按进程组或 Windows 的指定 PID 进程树清理。
 

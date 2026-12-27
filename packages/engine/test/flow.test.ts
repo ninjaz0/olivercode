@@ -7,6 +7,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -973,3 +974,90 @@ test("unsupported images fail the turn explicitly and never reach the prompt", a
   assert.equal(result.task.reason, "unsupported_image");
   assert.ok(!trace(agentDir).includes("prompt"));
 });
+
+for (const change of ["removed", "renamed"] as const) {
+  test(`delete succeeds after project is ${change} and cleanup reclaims private objects offline`, async (t) => {
+    const { root, projectDir, trust, create, wait, send, reopen, conversation } = await fixture(t, {
+      turns: [
+        [{ op: "write", name: "user.txt", text: "first" }],
+        [{ op: "write", name: "later.txt", text: "second" }],
+      ],
+    });
+    writeFileSync(join(projectDir, "user.txt"), "exclusive original");
+    await trust();
+    await create();
+    const first = await wait("completed");
+    const before = first.turns[0]?.before,
+      shared = first.turns[0]?.after;
+    assert.ok(before && shared);
+    await create("second");
+    const other = await wait("completed", "second");
+    assert.equal(other.turns[0]?.before, shared);
+    const store = await Snapshots.open({
+      root: projectDir,
+      gitPath,
+      dataDir: join(root, "data", "snapshots"),
+    });
+    const gitOptions = {
+      cwd: store.directory,
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        PATH: process.env.PATH,
+        GIT_DIR: join(store.directory, "objects.git"),
+        GIT_WORK_TREE: join(store.directory, "empty"),
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+      },
+    };
+    const original = (await store.get(before)).files.find((f) => f.path === "user.txt");
+    assert.ok(original);
+    const inspectBlob = () =>
+      spawnSync(gitPath, ["cat-file", "-e", original.oid], gitOptions).status;
+    assert.equal(inspectBlob(), 0);
+    const moved = join(root, "moved");
+    if (change === "removed") rmSync(projectDir, { recursive: true });
+    else renameSync(projectDir, moved);
+    const del = { type: "delete", taskId: "t", commandId: "del" } as const;
+    const done = await send(del);
+    assert.ok(done.type === "receipt" && done.status === "done", JSON.stringify(done));
+    await assert.rejects(conversation(), /not_found/);
+    assert.equal((await store.get(before)).id, before, "defer removal until maintenance");
+    if (change === "renamed") {
+      await reopen();
+      await assert.rejects(store.get(before), { code: "ENOENT" });
+    } else {
+      const failure = t.mock.method(Snapshots, "cleanupStored", async () => {
+        throw new Error("locked snapshot");
+      });
+      const failed = await send({ type: "cleanup", commandId: "failed-cleanup" });
+      assert.ok(failed.type === "receipt" && failed.status === "failed");
+      failure.mock.restore();
+    }
+    const cleaned = await send({ type: "cleanup", commandId: "clean" });
+    assert.ok(cleaned.type === "receipt" && cleaned.status === "done", JSON.stringify(cleaned));
+    await assert.rejects(store.get(before), { code: "ENOENT" });
+    assert.ok((await store.get(shared)).files.some((f) => f.path === "user.txt"));
+    const refs = execFileSync(gitPath, ["for-each-ref", "--format=%(refname)"], {
+      ...gitOptions,
+      encoding: "utf8",
+    });
+    assert.ok(!refs.includes(before) && refs.includes(shared));
+    assert.equal(inspectBlob(), 1, "exclusive blob should be gone after GC");
+    assert.deepEqual(await send(del), done);
+    assert.equal(existsSync(projectDir), false);
+    if (change === "renamed") {
+      assert.equal(readFileSync(join(moved, "user.txt"), "utf8"), "first");
+      renameSync(moved, projectDir);
+      const changes = await send({ type: "changes", taskId: "second", turnId: other.task.turnId });
+      assert.ok(changes.type === "changes" && changes.changes[0]?.path === "later.txt");
+    } else {
+      await send({ type: "delete", taskId: "second", commandId: "delete-last" });
+      mkdirSync(projectDir);
+      writeFileSync(join(projectDir, "user.txt"), "replacement");
+      await send({ type: "cleanup", commandId: "clean-last" });
+      await assert.rejects(store.get(shared), { code: "ENOENT" });
+      assert.equal(existsSync(join(store.directory, "latest")), false);
+      assert.equal(readFileSync(join(projectDir, "user.txt"), "utf8"), "replacement");
+    }
+  });
+}

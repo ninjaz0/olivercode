@@ -139,6 +139,10 @@ export interface RestoreOptions {
 export type RestoreResult =
   { status: "conflict"; conflicts: string[] } | { status: "done"; journal: Journal };
 
+function storageDirectory(data: string, root: string) {
+  const key = createHash("sha256").update(keyForRoot(root)).digest("hex");
+  return join(data, key);
+}
 export class Snapshots {
   readonly root: string;
   readonly directory: string;
@@ -160,8 +164,7 @@ export class Snapshots {
   static async open(options: SnapshotOptions) {
     const root = await canonical(options.root);
     const data = await prepareDataDir(options.dataDir, root);
-    const key = createHash("sha256").update(keyForRoot(root)).digest("hex");
-    const snapshots = new Snapshots(root, join(data, key), options);
+    const snapshots = new Snapshots(root, storageDirectory(data, root), options);
     await snapshots.store.init();
     snapshots.links = await canCreateLinks(snapshots.directory);
     snapshots.ntfsDevice = await localNtfsDevice(root);
@@ -307,7 +310,30 @@ export class Snapshots {
       });
     });
   }
-  async cleanup(keep: ReadonlySet<string>, before: number, only?: ReadonlySet<string>) {
+  // The recorded canonical root is only a lookup key. Garbage collection must
+  // not depend on a removable drive or touch a replacement at the original path.
+  static async cleanupStored(
+    options: Pick<SnapshotOptions, "root" | "dataDir" | "gitPath">,
+    keep: ReadonlySet<string>,
+    before: number,
+    released: ReadonlySet<string>,
+  ) {
+    const directory = storageDirectory(options.dataDir, options.root);
+    const empty = join(directory, "empty");
+    for (const path of [options.dataDir, directory, empty, join(directory, "objects.git")]) {
+      const info = await stat(path);
+      if (!info && (path === options.dataDir || path === directory)) return [];
+      if (!info?.isDirectory() || info.isSymbolicLink())
+        throw new Error("unsafe_snapshot_directory");
+    }
+    // GIT_WORK_TREE points to the app's own empty directory for this operation.
+    const maintenance = new Snapshots(empty, directory, options);
+    return maintenance.prune(keep, (id, modified) => released.has(id) || modified < before);
+  }
+  cleanup(keep: ReadonlySet<string>, before: number, only?: ReadonlySet<string>) {
+    return this.prune(keep, (id, modified) => modified < before && (!only || only.has(id)));
+  }
+  private prune(keep: ReadonlySet<string>, eligible: (id: string, modified: number) => boolean) {
     return this.exclusive(async () => {
       const pending = await this.pending();
       const ids: string[] = [];
@@ -318,12 +344,11 @@ export class Snapshots {
           !z.uuid().safeParse(id).success ||
           keep.has(id) ||
           pending?.target === id ||
-          pending?.backup === id ||
-          (only && !only.has(id))
+          pending?.backup === id
         )
           continue;
         const info = await stat(this.manifest(id));
-        if (info && info.mtimeMs < before) ids.push(id);
+        if (info && eligible(id, info.mtimeMs)) ids.push(id);
       }
       if (ids.length) {
         const base = await this.base();

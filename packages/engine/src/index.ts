@@ -114,22 +114,43 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     }
     return keep;
   }
+  // Called under the project reservation. A DB commit survives unplugged
+  // storage, failed Git cleanup and shutdown before the first cleanup attempt.
+  async function cleanupStore(root: string, before: number) {
+    const key = pathKey(root);
+    const released = new Set(db.get("snapshotReleases", key));
+    // GC may remove refs before failing to prune a locked file. Never reuse
+    // a cached manifest from a partially completed cleanup.
+    try {
+      const removed = await Snapshots.cleanupStored(
+        { root, dataDir: join(data, "snapshots"), gitPath: options.gitPath },
+        references(),
+        before,
+        released,
+      );
+      if (removed.length) stores.delete(key);
+    } catch (error) {
+      stores.delete(key);
+      throw error;
+    }
+    if (released.size) db.transaction(() => db.put("snapshotReleases", key, []));
+  }
   async function cleanup(startup = false) {
+    let failed = false;
     for (const project of db.all("projects")) {
       if (!project.trusted || project.recoveryPending) continue;
       let release: (() => void) | undefined;
       try {
         release = scheduler.reserve(project.projectDir);
-        const root = await scheduler.trusted(project.projectDir);
-        const store = await snapshots(root);
-        await store.cleanup(references(), Date.now() - retention * 86400000);
-      } catch (error) {
-        // Offline volumes are retried at next open. A manual cleanup reports failure.
-        if (!startup) throw error;
+        await cleanupStore(project.projectDir, Date.now() - retention * 86400000);
+      } catch {
+        // Keep the release list on failure, and still reclaim unrelated projects.
+        failed = true;
       } finally {
         release?.();
       }
     }
+    if (failed && !startup) throw new Error("cleanup_failed");
   }
   try {
     ledger.interrupt();
@@ -449,17 +470,23 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         if (active(task.state) || task.state === "queued") throw new Error("task_busy");
         const release = scheduler.reserve(task.workDir);
         try {
-          const old = references(task.taskId);
-          db.transaction(() => {
+          const key = pathKey(task.workDir);
+          const done = db.transaction(() => {
+            const ids = new Set(db.get("snapshotReleases", key));
+            for (const id of references(task.taskId)) ids.add(id);
+            db.put("snapshotReleases", key, [...ids]);
             db.deleteTask(c.taskId);
-            ledger.receipt(c, "accepted");
+            return ledger.receipt(c, "done");
           });
-          await scheduler.discardProject(task.workDir);
-          const store = await snapshots(await scheduler.trusted(task.workDir));
-          await store.cleanup(references(), Infinity, old);
-          return db.transaction(() => ledger.receipt(c, "done"));
-        } catch {
-          return db.transaction(() => ledger.receipt(c, "failed", { error: "cleanup_failed" }));
+          try {
+            await scheduler.discardProject(task.workDir);
+            await scheduler.trusted(task.workDir);
+            await cleanupStore(task.workDir, 0);
+          } catch {
+            // Deletion already committed. Startup or cleanup can reclaim these
+            // IDs using only the private Git store, even if the project is gone.
+          }
+          return done;
         } finally {
           release();
         }

@@ -42,6 +42,7 @@ interface Records {
   entries: Entry;
   agents: Status;
   projects: Project;
+  snapshotReleases: string[];
   commands: { command: Command; receipt: Receipt };
   retired: { digest: string; receipt: Receipt };
 }
