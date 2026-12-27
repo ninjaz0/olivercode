@@ -277,11 +277,20 @@ test("文件页保存文本，外部改动触发冲突而不覆盖磁盘", async
   expect(await readFile(file, "utf8")).toBe("外部编辑");
 });
 
+// The column picker only exists in the wide layout. Use the desktop's default
+// content size even when the CI display is narrower, including after relaunch.
+async function openWideBoard() {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await navigation("指挥台").click();
+}
+async function showSidebar() {
+  if (await button("展开侧栏").isVisible()) await button("展开侧栏").click();
+}
 test("设置即时生效，清理只删过期副本，重开保留主题、天数和指挥台列数", async () => {
   const desktop = await launch();
   await create();
   await approve();
-  await navigation("指挥台").click();
+  await openWideBoard();
   await button("三列").click();
   await expect(button("三列")).toHaveAttribute("aria-pressed", "true");
   await shot("指挥台");
@@ -319,7 +328,7 @@ test("设置即时生效，清理只删过期副本，重开保留主题、天�
   expect(await saved()).toMatchObject({ theme: "dark", keepBackupsDays: 7, board: { columns: 3 } });
   await launch();
   await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
-  await navigation("指挥台").click();
+  await openWideBoard();
   await expect(button("三列")).toHaveAttribute("aria-pressed", "true");
   await navigation("任务").click();
   await button("设置").first().click();
@@ -387,6 +396,9 @@ const quitDialog = () => dialog("退出 OliverCode？");
 const draftDialog = () => dialog("工具还没存好，确定离开吗？");
 async function newDraft() {
   await navigation("工具箱").click();
+  const categories = button("分类");
+  await expect(categories.or(button("做一个工具"))).toBeVisible();
+  if (await categories.isVisible()) await categories.click();
   await button("做一个工具").click();
   await page.getByRole("textbox", { name: "工具名字" }).fill("我的草稿");
 }
@@ -426,6 +438,7 @@ for (const task of [true, false]) {
 test("关闭托盘后关窗可取消，确认一次后退出", async () => {
   const desktop = await launch();
   await create();
+  await showSidebar();
   await button("设置").first().click();
   await button("通用").click();
   await page.getByRole("switch", { name: "关掉窗口后留在托盘" }).click();
@@ -458,6 +471,7 @@ test("引擎被杀后页面自动显示中断，只有点继续才再运行", as
   await expect
     .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "promptMessage")))
     .toBe("任务引擎已重新启动");
+  await showSidebar();
   await expect(page.getByText("停在一半", { exact: true }).first()).toBeVisible();
   await expect(button("继续").first()).toBeVisible();
   await expect(approval()).toHaveCount(0);
