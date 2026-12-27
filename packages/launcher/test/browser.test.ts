@@ -39,12 +39,15 @@ if (process.platform === "win32" && (existsSync(fixture) || process.env.GITHUB_A
     const fake = join(root, "chrome.exe");
     await copyFile(fixture, fake);
     await copyFile(fixture, join(root, "helper.exe"));
+    // Node ends its direct children together with itself, through a job of its own. Real tools
+    // open a browser through the shell instead, so start these outside that job too.
     const program = `
       const {spawn}=require("node:child_process");
       const [app,fake]=process.argv.slice(1);
       for(const [role,...flags] of [["visible"],["hidden"],["automation","--enable-automation"],
           ["profile","--user-data-dir=tmp"],["headless","--headless=new"],["impostor"]])
-        spawn(role==="impostor"?fake:app,["fixture",role,...flags],{stdio:"ignore",windowsHide:true}).unref();
+        spawn(role==="impostor"?fake:app,["fixture",role,...flags],
+          {stdio:"ignore",windowsHide:true,detached:true}).unref();
       setTimeout(()=>{},15000);
     `;
     const plan = windowsJob(process.execPath, ["-e", program, fixture, fake]);
