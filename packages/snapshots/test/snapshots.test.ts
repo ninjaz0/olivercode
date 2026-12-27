@@ -265,3 +265,55 @@ test("Windows namespacing, invalid paths, file locks and mode handling", async (
     /locked/,
   );
 });
+
+test("an inaccessible file is listed and never restored as an accidental deletion", async (t) => {
+  const { path, write, snapshots } = await fixture(t);
+  write("locked", "original");
+  const left = await snapshots.take();
+  write("locked", "external");
+  const file = path("locked");
+  let release: () => Promise<void>;
+  if (win) {
+    const { spawn } = await import("node:child_process");
+    const lock = spawn(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        '$f = [IO.File]::Open($env:TEST_LOCK, "Open", "ReadWrite", "None"); [Console]::WriteLine("ready"); [Console]::ReadLine(); $f.Dispose()',
+      ],
+      { env: { ...process.env, TEST_LOCK: file }, windowsHide: true },
+    );
+    const done = new Promise<void>((resolve, reject) => {
+      lock.once("close", () => resolve());
+      lock.once("error", reject);
+    });
+    release = async () => {
+      lock.stdin.end("\n");
+      await done;
+    };
+    let ready = "";
+    lock.stdout.on("data", (chunk) => {
+      ready += chunk;
+    });
+    try {
+      await t.waitFor(() => assert.ok(ready.includes("ready")), { timeout: 10000 });
+    } catch (e) {
+      await release();
+      throw e;
+    }
+  } else {
+    chmodSync(file, 0);
+    release = async () => chmodSync(file, 0o600);
+  }
+  try {
+    const right = await snapshots.take();
+    assert.ok(right.skipped.some((s) => s.path === "locked" && s.reason === "unreadable"));
+    const delta = await snapshots.changes(left.id, right.id);
+    assert.deepEqual(delta.changes, []);
+  } finally {
+    await release();
+  }
+  assert.equal(readFileSync(file, "utf8"), "external");
+});

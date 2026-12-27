@@ -38,3 +38,38 @@ test("the Windows command interpreter is confined to batch launchers", () => {
   assert.deepEqual(killPlan(123, "win32").args, ["/PID", "123", "/T", "/F"]);
   assert.throws(() => killPlan(0, "darwin"));
 });
+
+test("native launcher round-trips literal arguments without invoking a project shell", async (t) => {
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { startChild } = await import("../src/process.ts");
+  const cwd = mkdtempSync(join(tmpdir(), "launcher-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 5 }));
+  const script = join(cwd, "脚本 文件.cjs");
+  writeFileSync(script, "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
+  const args = ["中文 空格", "a&b", "end\\", 'with"quote'];
+  const commands = [process.execPath];
+  if (process.platform === "win32") {
+    const wrapper = join(cwd, "包装 文件.cmd");
+    writeFileSync(wrapper, '@echo off\r\n"%TEST_RUNTIME%" %*\r\n');
+    commands.push(wrapper);
+  }
+  for (const command of commands) {
+    const child = startChild(
+      { id: "test", command, args: [script, ...args], env: { TEST_RUNTIME: process.execPath } },
+      cwd,
+    );
+    child.stdin.end();
+    let data = "";
+    child.stdout.setEncoding("utf8").on("data", (text) => {
+      data += text;
+    });
+    const exit = await new Promise<number | null>((resolve, reject) => {
+      child.once("error", reject);
+      child.once("close", resolve);
+    });
+    assert.equal(exit, 0);
+    assert.deepEqual(JSON.parse(data), args);
+  }
+});
