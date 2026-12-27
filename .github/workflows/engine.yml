@@ -26,6 +26,5 @@ jobs:
       - name: Build the Windows package for console checks
         if: ${{ !cancelled() }}
         run: pnpm app:local
-      - name: Test the shipped launcher, ConPTY and local shell windows
-        if: ${{ !cancelled() }}
-        run: node packages/launcher/test/measure.ts
+      - name: Check native application termination and browser window ownership
+        run: pnpm --filter @olivercode/desktop test:app --grep 'kill-app|浏览器隔离'
