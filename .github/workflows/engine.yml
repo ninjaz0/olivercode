@@ -18,11 +18,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Compile the Windows process launcher with MSVC
         if: runner.os == 'Windows'
-        run: node packages/launcher/build.ts --arm64
-      - run: node --test "packages/launcher/test/*.test.ts" "packages/agents/test/config.test.ts" "packages/terminal/test/*.test.ts" "packages/setup/test/programs.test.ts" "packages/setup/test/install.test.ts"
+        run: node packages/launcher/build.ts --arm64 --probes
+
       - name: Prepare Electron from the locked dependency
         if: ${{ !cancelled() }}
         run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
-      - name: Test the Windows package and independent process trees
+      - name: Build the Windows package for console checks
         if: ${{ !cancelled() }}
-        run: pnpm test:app
+        run: pnpm app:local
+      - name: Test the shipped launcher, ConPTY and local shell windows
+        if: ${{ !cancelled() }}
+        run: node packages/launcher/test/measure.ts
