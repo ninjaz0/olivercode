@@ -200,8 +200,21 @@ export function windowsJobs(base: string, open: Open) {
           } else {
             await terminal("T");
             if (action === "kill-app") {
-              expect(app.process().kill("SIGKILL")).toBe(true);
+              // Playwright launches through cmd.exe on Windows. The wrapper's
+              // PID is not the Electron main process observed by the worker.
+              const main = await app.evaluate(() => process.pid);
+              console.log(
+                "OC-owner",
+                "Playwright",
+                app.process().pid,
+                "main",
+                main,
+                "engine",
+                engine,
+              );
+              expect(process.kill(main, "SIGKILL")).toBe(true);
               forget();
+              await expect.poll(() => processState(main)).toBe("gone");
             } else await app.evaluate((_, pid) => process.kill(pid, "SIGKILL"), engine as number);
             await gone("T");
             await expect.poll(() => processState(engine as number)).toBe("gone");
