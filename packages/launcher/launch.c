@@ -111,6 +111,12 @@ int wmain(int argc, wchar_t **argv) {
     PROCESS_INFORMATION pi = {0};
     if (!launch(job, cmd + 4, &pi)) return ERROR_PROCESS_ABORTED;
     CloseHandle(pi.hThread);
+    // The child has inherited its working directory. Do not keep a user's
+    // project or temporary login directory locked after it changes directory.
+    wchar_t systemDir[MAX_PATH];
+    UINT length = GetSystemDirectoryW(systemDir, MAX_PATH);
+    if (!length || length >= MAX_PATH || !SetCurrentDirectoryW(systemDir))
+        return ERROR_DIRECTORY;
     wait[0] = pi.hProcess;
     DWORD code = ERROR_CANCELLED;
     if (WaitForMultipleObjects(n, wait, FALSE, INFINITE) == WAIT_OBJECT_0)
