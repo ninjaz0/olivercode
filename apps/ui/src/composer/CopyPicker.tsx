@@ -12,10 +12,18 @@ import { copyChoice, draftFor } from "./draft.ts";
 import { type CopyOptions, copyOptions, copyReason } from "./launch.ts";
 import { words } from "./text.ts";
 
-export function CopyPicker({ dir, suggested }: { dir: string; suggested?: "folder" | "copy" }) {
+export function CopyPicker({
+  dir,
+  suggested,
+  groupId,
+}: {
+  groupId?: string;
+  dir: string;
+  suggested?: "folder" | "copy";
+}) {
   const client = useClient();
   const { settings } = useSettings();
-  const draft = draftFor(client);
+  const draft = draftFor(client, undefined, false, groupId);
   const state = useSyncExternalStore(draft.subscribe, draft.get);
   const tasks = useApp((s) => s.tasks);
   const { fromTaskId: shared, separate: copy, base } = copyChoice(state, dir, settings.copies);

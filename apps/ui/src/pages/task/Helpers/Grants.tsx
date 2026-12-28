@@ -8,6 +8,10 @@ import { visible } from "../schema.ts";
 import { h } from "./text.ts";
 
 export function scopeText(scope: ToolScope) {
+  if (scope.tool === "external")
+    return [agentName(scope.agentId), visible(scope.serverName), visible(scope.operation)].join(
+      " · ",
+    );
   return [
     agentName(scope.agentId),
     h.via,
@@ -55,7 +59,7 @@ export function HelperGrants() {
       {rows.map((grant) => (
         <div className="sr" key={grant.grantId}>
           <span>
-            {h.scope} · {scopeText(grant)}
+            {grant.tool === "external" ? "外接工具" : h.scope} · {scopeText(grant)}
             <small>
               <bdi>{visible(grant.projectDir)}</bdi>
             </small>

@@ -89,3 +89,21 @@ test("同名文件属于不同任务，任务删除或换了工作目录就清�
   updated.set("b", { taskId: "b", projectDir: "/new", workDir: "/new" });
   assert.deepEqual(follow(s, { page: "new" }, updated).items, []);
 });
+
+import { dropPeer, splitRoute } from "./companion.ts";
+import { reopen } from "./model.ts";
+
+test("并排任务的右侧标签沿用任务路由，重开时跳过已移动或删除的目录", () => {
+  const route = splitRoute(splitRoute({ page: "task", taskId: "a" }, "b"), "c");
+  const left = dropPeer(route, "c");
+  assert.equal(left.beside, "b");
+  const state = follow(four(), left, tasks);
+  assert.deepEqual(destination(state.items[0]), left);
+  const removed = close(close(state, 1, "one"), 2, "one");
+  const current = new Map(tasks);
+  current.delete("b");
+  const next = reopen(removed, current);
+  assert.ok(next);
+  assert.deepEqual(destination(next.items.at(-1)), left);
+  assert.equal(reopen(next, current), undefined);
+});

@@ -1,4 +1,6 @@
 export const text = {
+  otherTasks: "其他任务",
+  archivedProjects: "已存档的项目",
   unpinned: "已取消置顶",
   didPin: "已置顶",
   marked: "已更改看过的标记",

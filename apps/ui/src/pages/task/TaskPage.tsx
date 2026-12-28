@@ -1,15 +1,18 @@
 import type { Task } from "@olivercode/contracts";
 import { useEffect, useState } from "react";
 import { useClient } from "../../app/client.tsx";
+import { frontPanel, useProactive } from "../../app/organize/Behavior.tsx";
 import { go, type Panel, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp, useStore } from "../../app/store.ts";
+import { Split } from "../../app/tabs/Split.tsx";
 import { useAction } from "../../composer/actions.ts";
 import { Composer } from "../../composer/Composer.tsx";
 import { baseName, isComposing, issue } from "../../composer/model.ts";
 import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
+import { BrowserActivity } from "../../panels/WebPanel/Activity.tsx";
 import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { useKeys } from "../../shortcuts/useKeys.ts";
 import { TaskLink } from "../pr/shared.tsx";
@@ -22,7 +25,7 @@ import { useBusyHelpers } from "./Helpers/index.tsx";
 import { h } from "./Helpers/text.ts";
 import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
 import { Needs } from "./Needs.tsx";
-import { Right, useChanges } from "./Overview.tsx";
+import { Detail, Right, useChanges } from "./Overview.tsx";
 import { relativeLabel } from "./path.ts";
 import { Rewind } from "./Rewind.tsx";
 import { visible } from "./schema.ts";
@@ -118,6 +121,7 @@ function Workspace({ task }: { task: Task }) {
   );
 
   const helping = useBusyHelpers(task);
+  useProactive(task, helping, count);
   const busy =
     helping ||
     task.state === "running" ||
@@ -169,6 +173,14 @@ function Workspace({ task }: { task: Task }) {
       if (!first || !saveAsTool(task, first)) toast(t.toolFailed);
     },
   };
+  if (frontPanel(route, settings) && panel)
+    return (
+      <TerminalSessions value={terminals}>
+        <main className="mid pn">
+          <Detail task={task} panel={panel} count={count} path={path} />
+        </main>
+      </TerminalSessions>
+    );
   return (
     <TerminalSessions value={terminals}>
       <main className="mid pn oc-task">
@@ -263,11 +275,24 @@ function Workspace({ task }: { task: Task }) {
         <TurnNotice task={task} turn={turn} />
         <Conversation {...{ task, turn, panel, count, web, actions }} />
         <div className="dock oc-dock">
+          <BrowserActivity
+            taskId={taskId}
+            show={(path) =>
+              settings.sidebar.rightOpen
+                ? openPanel(taskId, "web", path)
+                : setInline({ panel: "web", path })
+            }
+          />
           <Needs task={task} />
           <Composer taskId={taskId} projectDir={task.projectDir} />
         </div>
       </main>
-      {settings.sidebar.rightOpen && <Right {...{ task, turn, summary, panel, path }} />}
+      {settings.sidebar.rightOpen &&
+        (route.page === "task" && route.beside ? (
+          <Split route={route} />
+        ) : (
+          <Right {...{ task, turn, summary, panel, path }} />
+        ))}
       {open === "context" && <ContextSheet key={task.turnId} task={task} />}
       {inline && <InlinePanel {...inline} task={task} close={() => setInline(undefined)} />}
       {rewind && <Rewind task={task} entry={rewind} close={() => setRewind(undefined)} />}

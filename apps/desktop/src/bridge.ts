@@ -4,6 +4,8 @@ import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import {
   type AppSettings,
+  ConnectApi,
+  type ConnectPreview,
   type EngineRequest,
   type Handlers,
   type Response,
@@ -54,6 +56,7 @@ import {
 } from "./wire.ts";
 
 interface Options {
+  windows: import("./windows/index.ts").Windows;
   prompts: ReturnType<typeof promptInbox>;
   win: BrowserWindow;
   dataDir: string;
@@ -204,6 +207,7 @@ export function attachBridge(options: Options) {
   }
 
   const links = windowsPrompts(app, process.platform, app.isPackaged, process.execPath);
+  const { showApp, ...visuals } = visualHandlers(win, save);
   const handlers: Handlers<typeof ShellApi> = {
     async prompt({ ack }) {
       return options.prompts.read(ack);
@@ -335,7 +339,12 @@ export function attachBridge(options: Options) {
       }
     },
     ...preview.handlers,
-    ...visualHandlers(win, save),
+    ...visuals,
+    async previewRecordFinish(ticket) {
+      const result = await preview.handlers.previewRecordFinish(ticket);
+      if ("path" in result && result.path) files.add(result.path);
+      return result;
+    },
   };
 
   async function fromPicker(path: string, folder = false) {
@@ -481,7 +490,117 @@ export function attachBridge(options: Options) {
     }
   }
 
+  const plans = new Map<string, ConnectPreview>();
+  async function connect(call: Call) {
+    const api = ConnectApi.methods;
+    const page = navigation;
+    const ask = async (message: string, detail: string) => {
+      const result = await dialog.showMessageBox(win, {
+        type: "warning",
+        message,
+        detail,
+        buttons: [text.cancel, text.allow],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (result.response !== 1 || page !== navigation || !options.accepting())
+        throw new ServiceError("cancelled");
+    };
+    if (call.method === "preview") {
+      const preview = api.preview.output.parse(await host.call(call));
+      if (page !== navigation) throw new ServiceError("cancelled");
+      if (plans.size >= 24) plans.delete(plans.keys().next().value ?? "");
+      plans.set(preview.planId, preview);
+      return preview;
+    }
+    if (call.method === "save") {
+      const { planId } = api.save.input.parse(call.input);
+      const plan = plans.get(planId);
+      plans.delete(planId);
+      if (!plan || plan.expiresAt <= Date.now()) throw new ServiceError("plan_expired");
+      const { target, fields, name, start } = plan.draft;
+      await ask(
+        "允许使用这个外接工具？",
+        [
+          name,
+          target.kind === "local"
+            ? [plan.executable, ...target.args].map((v) => JSON.stringify(v)).join(" ")
+            : target.url,
+          target.kind === "local"
+            ? "这个程序以你的身份运行，可以读写文件或联网。"
+            : target.oauth &&
+              [
+                target.oauth.issuer,
+                target.oauth.authorize,
+                target.oauth.token,
+                target.oauth.clientId,
+                target.oauth.scope,
+              ]
+                .filter(Boolean)
+                .join("\n"),
+          fields.map((f) => `${f.name} ← ${f.variable ?? "单独保存的值"}`).join("\n"),
+          start === "session" ? "每次对话启用时启动" : "用时启动",
+        ]
+          .filter(Boolean)
+          .join("\n\n"),
+      );
+    }
+    if (call.method === "discover")
+      await ask(
+        "查找已有的外接工具？",
+        "列出来源、程序名、参数和网址路径。疑似密钥会留空，变量和请求头只保留名称。请逐个检查后再添加。",
+      );
+    if (call.method === "preferences" && api.preferences.input.parse(call.input).scanHome) {
+      const status = api.status.output.parse(
+        await host.call({ service: "connect", method: "status", input: {} }),
+      );
+      if (!status.preferences.scanHome)
+        await ask("查找这台电脑上的技能？", "读取 AI 和插件的技能说明，供输入菜单使用。");
+    }
+    if (call.method === "addFolder") {
+      const { folder } = api.addFolder.input.parse(call.input);
+      if (!folders.has(folder)) throw new ServiceError("folder_not_selected");
+      return host.call(call, { folder });
+    }
+    if (call.method === "showApp") {
+      const { dark } = api.showApp.input.parse(call.input);
+      const { document } = api.showApp.output.parse(await host.call(call));
+      if (!document || page !== navigation) throw new ServiceError("connect_expired");
+      await showApp(document, dark);
+      return {};
+    }
+    if (call.method === "login") {
+      const key = api.login.input.parse(call.input);
+      const status = api.status.output.parse(
+        await host.call({ service: "connect", method: "status", input: {} }),
+      );
+      const server = status.servers.find(
+        (s) => s.serverId === key.serverId && s.version === key.version,
+      );
+      if (!server?.loginSite || server.draft.target.kind !== "url" || page !== navigation)
+        throw new ServiceError("plan_expired");
+      const from = new URL(server.draft.target.url).origin;
+      const site = server.loginSite;
+      if (site !== from)
+        await ask(
+          "要到这个网站登录吗？",
+          `工具网站　${from}\n登录网站　${site}\n\n确认后会向登录网站登记或使用本机应用，并在浏览器打开登录页。`,
+        );
+      const { browser } = api.login.output.parse(
+        await host.call({ ...call, input: { ...key, expectedSite: site } }),
+      );
+      if (!browser) return {};
+      if (page !== navigation || new URL(browser).origin !== site)
+        throw new ServiceError("cancelled");
+      await shell.openExternal(webAddress(browser));
+      return {};
+    }
+    return host.call(call);
+  }
+
   async function dispatch(call: Call) {
+    if (call.service === "connect") return connect(call);
     if (call.service === "shell") return invoke(handlers, call);
     if (call.service === "terminal" && call.method === "login" && !host.realAI)
       throw new ServiceError("simulation_only");
@@ -678,16 +797,18 @@ export function attachBridge(options: Options) {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
     return respond(raw, (call) => {
       if (!secretCall(call)) throw new ServiceError("invalid_service");
+      if (call.service === "connect") return hold(() => connect(call));
       return host.call(call);
     });
   });
   ipcMain.handle(channel.call, async (event, raw: unknown) => {
-    if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
+    if (!options.accepting()) return { ok: false, code: "access_denied" };
     if (secretCall(raw)) return { ok: false, code: "access_denied" };
+    const scoped = (call: Call) => options.windows.call(event, call, route);
     // Even rejected requests can contain audio or a provider key. Keep them out of logging.
     if (raw && typeof raw === "object" && "service" in raw && raw.service === "speech")
-      return respond(raw, route);
-    const reply = await respond(raw, route);
+      return respond(raw, scoped);
+    const reply = await respond(raw, scoped);
     if (!reply.ok) void log.rejected(raw, new ServiceError(reply.code));
     else {
       const receipt = reply.value as Partial<Extract<Response, { type: "receipt" }>> | null;
@@ -728,6 +849,7 @@ export function attachBridge(options: Options) {
     files.clear();
     toolFolders.clear();
     programs.clear();
+    plans.clear();
     navigation++;
     tested = undefined;
     saves.clear();

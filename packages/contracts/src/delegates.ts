@@ -23,7 +23,7 @@ export const NativeHelper = z.strictObject({
 export type NativeHelper = z.infer<typeof NativeHelper>;
 
 // Closed list of local operations eligible for a persistent grant.
-export const ToolScope = z.strictObject({
+const delegate = z.strictObject({
   projectDir: id,
   agentId: id,
   tool: z.literal("delegate"),
@@ -31,8 +31,23 @@ export const ToolScope = z.strictObject({
   modelId: id.optional(),
   copy: z.boolean(),
 });
+const external = z.strictObject({
+  projectDir: id,
+  agentId: id,
+  tool: z.literal("external"),
+  serverId: id,
+  serverName: id,
+  operation: id,
+  revision: id,
+  readOnly: z.boolean(),
+});
+export const ToolScope = z.discriminatedUnion("tool", [delegate, external]);
 export type ToolScope = z.infer<typeof ToolScope>;
-export const ToolGrant = ToolScope.extend({ grantId: id, createdAt: time });
+const stamp = { grantId: id, createdAt: time };
+export const ToolGrant = z.discriminatedUnion("tool", [
+  delegate.extend(stamp),
+  external.extend({ ...stamp, readOnly: z.literal(true) }),
+]);
 export type ToolGrant = z.infer<typeof ToolGrant>;
 export const DelegatesApi = {
   methods: {

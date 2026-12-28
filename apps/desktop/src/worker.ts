@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { assemble } from "./assembly.ts";
+import { webClient } from "./browser/transport.ts";
 import { Runtime } from "./config.ts";
 import { HostMessage, type WorkerMessage } from "./transport.ts";
 import { vaultClient } from "./vault.ts";
@@ -14,6 +15,7 @@ const incoming = z.union([
 let opening: ReturnType<typeof assemble> | undefined;
 const stop = new AbortController();
 const { signal } = stop;
+const web = webClient(send, signal);
 const vault = vaultClient(send, signal);
 const pending = new Set<Promise<void>>();
 
@@ -22,6 +24,7 @@ const pending = new Set<Promise<void>>();
 async function receive(data: unknown) {
   if (signal.aborted) return;
   const message = incoming.parse(data);
+  if (message.type === "webResult") return web.receive(message);
   if (message.type === "vaultResult") return vault.receive(message);
   if (message.type === "close") {
     stop.abort();
@@ -38,6 +41,7 @@ async function receive(data: unknown) {
       (push) => send({ type: "push", push: parseEvent(push) }),
       signal,
       vault.call,
+      web.bridge,
     );
     const backend = await opening;
     if (!backend || signal.aborted) return;

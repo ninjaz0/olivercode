@@ -30,6 +30,11 @@ import { useClient } from "./client.tsx";
 import { command, failure } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Header } from "./Header.tsx";
+import { frontPanel } from "./organize/Behavior.tsx";
+import { useLinksMenu } from "./organize/copy.ts";
+import { o } from "./organize/text.ts";
+import { SideGrip } from "./organize/Width.tsx";
+import { owner, returnHere, useAway } from "./ownership.ts";
 import { usePrompts } from "./prompts.ts";
 import { currentRoute, go, hasLeaveGuard, type Route, requestQuit, useRoute } from "./route.ts";
 import { Search } from "./Search.tsx";
@@ -41,7 +46,10 @@ import type { ShortcutId } from "./shortcuts.ts";
 import { isBusy } from "./status.ts";
 import { useApp, useStore } from "./store.ts";
 import type { SaveTool } from "./TaskMenu.tsx";
+import { useTaskMenu } from "./TaskMenu.tsx";
+import { remember } from "./tabs/companion.ts";
 import { useWorkspaceNavigation } from "./tabs/navigation.ts";
+import { Switcher, type SwitchMode } from "./tabs/Switcher.tsx";
 import { openTaskAsTool } from "./taskTool.ts";
 import { text } from "./text.ts";
 import { UndoContext, useUndoHistory } from "./undo.ts";
@@ -66,6 +74,21 @@ function Page() {
   const route = useRoute();
   const store = useStore();
   const found = useApp((s) => route.page !== "task" || s.tasks.has(route.taskId));
+  const away = useAway(route.page === "task" ? route.taskId : undefined);
+  if (away && route.page === "task")
+    return (
+      <main className="mid pn">
+        <Empty>
+          {o.detached}{" "}
+          <Button size="sm" onClick={() => go({ page: "task", taskId: route.taskId })}>
+            {o.focus}
+          </Button>{" "}
+          <Button size="sm" onClick={() => void returnHere(route.taskId)}>
+            {o.return}
+          </Button>
+        </Empty>
+      </main>
+    );
   if (!found)
     return (
       <main className="mid pn">
@@ -83,7 +106,7 @@ function Page() {
     case "task":
       return <TaskPage key={route.taskId} taskId={route.taskId} />;
     case "new":
-      return <NewPage />;
+      return <NewPage key={route.groupId ?? ""} />;
     case "welcome":
       return <WelcomePage />;
     case "batch":
@@ -121,17 +144,20 @@ export function App(props: Hooks) {
   const client = useClient();
   const [info, setInfo] = useState<Info>();
   const [infoError, setInfoError] = useState(false);
-  const { page } = useRoute();
+  const current = useRoute();
+  const away = useAway(current.page === "task" ? current.taskId : undefined);
+  const { page } = current;
   const { settings } = useSettings();
   const { sidebar } = settings;
   const windowRef = useRef<HTMLDivElement>(null);
   const [systemDark, setSystemDark] = useMedia("(prefers-color-scheme: dark)");
   const [narrow] = useMedia("(width < 1260px)");
-  const right = page === "tools" || (page === "task" && sidebar.rightOpen);
+  const right = page === "tools" || (page === "task" && !away && sidebar.rightOpen);
   const side =
-    page === "tools" ||
-    page === "settings" ||
-    (page !== "welcome" && sidebar.open && !(right && narrow));
+    !owner &&
+    (page === "tools" ||
+      page === "settings" ||
+      (page !== "welcome" && sidebar.open && !(right && narrow)));
   const dark = settings.theme === "dark" || (settings.theme === "system" && systemDark);
   useEffect(() => {
     let active = true;
@@ -161,6 +187,7 @@ export function App(props: Hooks) {
     "--title-left": `${insets.left}px`,
     "--title-right": `${insets.right}px`,
     "--title-height": `${insets.height}px`,
+    "--oc-side-width": `${settings.organizer?.width ?? 272}px`,
     "--oc-width": `${page === "tools" ? 380 : (sidebar.rightWidth ?? 372)}px`,
     ...theme.vars,
   } as CSSProperties;
@@ -168,7 +195,12 @@ export function App(props: Hooks) {
     <div
       ref={windowRef}
       style={style}
-      className={cx("win", page === "board" && "pg-board", !side && "noside", !right && "noright")}
+      className={cx(
+        "win",
+        page === "board" && "pg-board",
+        !side && "noside",
+        (!right || frontPanel(current, settings)) && "noright",
+      )}
       data-os={mac ? "mac" : "win"}
       data-theme={dark ? "dark" : "light"}
       data-smoothing={settings.appearance?.smoothing === false ? "off" : "on"}
@@ -181,7 +213,7 @@ export function App(props: Hooks) {
       <ThemeContext.Provider value={theme}>
         <KeysContext.Provider value={keys}>
           <ToastHost>
-            <HealthNotices />
+            {!owner && <HealthNotices />}
             <Activity />
             <Workspace
               {...props}
@@ -228,7 +260,7 @@ function Workspace({
   const { sidebar } = settings;
   const save = useSave();
   useScheduleNotices();
-  usePrompts(ready && !syncError);
+  usePrompts(!owner && ready && !syncError);
   const playSound = useSounds();
   const route = useRoute();
   const { page } = route;
@@ -241,14 +273,24 @@ function Workspace({
     page === "pr" ||
     page === "issues";
   const toast = useToast();
+  useEffect(() => {
+    if (!owner || !ready) return;
+    const failed = () => toast(o.draftError);
+    window.addEventListener("oc-save-failed", failed);
+    void window.taskWindows?.request({ type: "ready" }).catch(failed);
+    return () => window.removeEventListener("oc-save-failed", failed);
+  }, [ready, toast]);
   // Keep pending receipts and the undo history alive across page changes.
   const [copiesLoaded, keepCopies] = useState(false);
   const withCopies = copiesLoaded || page === "task" || page === "batch" || page === "board";
+  const [switcher, setSwitcher] = useState<SwitchMode>();
+  const { copy } = useLinksMenu();
   const [search, setSearch] = useState(false);
   const [quit, setQuit] = useState(false);
   const [draftLoss, setDraftLoss] = useState(false);
   const [importing, setImporting] = useState(false);
   const { undo, undoNow, offerUndo } = useUndoHistory((e) => toast(failure(e)));
+  const markMenu = useTaskMenu({ mac, offerUndo, onFinished: () => {} });
   const remembered = useRef<Route>({ page: "new" });
   const launched = useRef(false);
   const lastRead = useRef<string>(undefined);
@@ -286,7 +328,9 @@ function Workspace({
       lastRead.current = undefined;
       return;
     }
-    if (next.panel && !sidebar.rightOpen) void save({ sidebar: { ...sidebar, rightOpen: true } });
+    remember(next.taskId);
+    if ((next.panel || next.beside) && !sidebar.rightOpen)
+      void save({ sidebar: { ...sidebar, rightOpen: true } });
     if (lastRead.current === next.taskId) return;
     lastRead.current = next.taskId;
     if (store.get().tasks.get(next.taskId)?.unread)
@@ -394,7 +438,19 @@ function Workspace({
     const editable =
       e.target instanceof HTMLElement &&
       (e.target.isContentEditable || !!e.target.closest("input,textarea,select,.xterm"));
-    if (match("search")) setSearch(true);
+    if (match("projects")) setSwitcher("projectSearch");
+    else if (match("recentTasks")) setSwitcher("recentTasks");
+    else if (match("reopen") && tabs.current?.reopen()) e.preventDefault();
+    else if (
+      route.page === "task" &&
+      (match("copyTaskLink") || match("copyPullLink") || match("pin") || match("read"))
+    ) {
+      const task = store.get().tasks.get(route.taskId);
+      if (!task) return;
+      if (match("pin")) markMenu.mark([route.taskId], "pin", !task.pinned);
+      else if (match("read")) markMenu.mark([route.taskId], "mark_read", !task.unread);
+      else void copy(task, match("copyTaskLink") ? "copyLink" : "copyPull");
+    } else if (match("search")) setSearch(true);
     else if (match("new")) go({ page: "new" });
     else if (match("scratch")) go({ page: "new", scratch: true });
     else if (match("task")) returnTask();
@@ -412,6 +468,12 @@ function Workspace({
         panel: right && panel === route.panel ? undefined : panel,
       });
     } else if (route.page === "task" && match("find")) go({ ...route, find: true });
+    else if (
+      route.page === "task" &&
+      route.beside &&
+      (match("close") || (!editable && e.key === "Escape"))
+    )
+      go({ page: "task", taskId: route.taskId });
     else if (route.page === "task" && route.panel && e.key === "Escape" && !editable)
       go({ page: "task", taskId: route.taskId });
     else if (!navigate(e)) return;
@@ -428,19 +490,44 @@ function Workspace({
   return (
     <>
       <SecretPasteGuard />
-      <Header
-        side={side}
-        right={right}
-        toggleSide={toggleSide}
-        toggleRight={() => void save({ sidebar: { ...sidebar, rightOpen: !right } })}
-        returnTask={returnTask}
-      />
-      {ready && taskArea && settings.showTabs && (
+      {owner ? (
+        <header className="hd">
+          <div>
+            <b className="brand">{text.brand}</b>
+          </div>
+          <div>
+            <Button
+              size="sm"
+              onClick={() => void save({ sidebar: { ...sidebar, rightOpen: !right } })}
+            >
+              {o.cards}
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                if (owner) void returnHere(owner);
+              }}
+            >
+              {o.return}
+            </Button>
+          </div>
+        </header>
+      ) : (
+        <Header
+          side={side}
+          right={right}
+          toggleSide={toggleSide}
+          toggleRight={() => void save({ sidebar: { ...sidebar, rightOpen: !right } })}
+          returnTask={returnTask}
+        />
+      )}
+      {!owner && ready && taskArea && <SideGrip side={side} />}
+      {!owner && ready && taskArea && settings.showTabs && (
         <Suspense fallback={null}>
           <TabBar ref={tabs} mac={mac} />
         </Suspense>
       )}
-      {ready && taskArea && (
+      {!owner && ready && taskArea && (
         <Sidebar
           search={() => setSearch(true)}
           mac={mac}
@@ -478,7 +565,9 @@ function Workspace({
         </main>
       )}
       <DraftStatus engine={client.engine} />
-      <StatusBar version={version} />
+      {!owner && <StatusBar version={version} />}
+      {markMenu.layer}
+      {switcher && <Switcher mode={switcher} close={() => setSwitcher(undefined)} />}
       {search && (
         <Search
           dark={dark}

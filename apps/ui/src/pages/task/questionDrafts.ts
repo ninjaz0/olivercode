@@ -42,3 +42,7 @@ export function answerDraft(client: AppClient, taskId: string, entryId: string) 
   }
   return store.get(taskId, entryId);
 }
+
+export function forgetQuestions(client: AppClient, taskId: string) {
+  stores.get(client)?.onEvent({ type: "task_deleted", taskId, seq: 0, at: 0 });
+}

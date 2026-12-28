@@ -6,6 +6,8 @@ import { Button, Icon, Key, Spinner } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
 import { type Anchor, Popover, useToast } from "../kit/overlay.tsx";
 import { viewSchedule } from "../pages/auto/shared/text.ts";
+import { taskTools } from "../pages/settings/tools/model.ts";
+import { w as connectWords } from "../pages/settings/tools/text.ts";
 import { workspaceReady } from "../pages/task/side.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
 import { useClient } from "./client.tsx";
@@ -20,19 +22,27 @@ import {
 } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
 import { pathKey } from "./list.ts";
+import { useLinksMenu } from "./organize/copy.ts";
+import { useAttachments } from "./organize/gestures.ts";
+import { defaults } from "./organize/model.ts";
+import { moveWithUndo } from "./organize/move.ts";
+import { o } from "./organize/text.ts";
+import { detach, isAway, owner, useAway } from "./ownership.ts";
 import { currentRoute, go } from "./route.ts";
 import { useSettings } from "./settings.tsx";
 import { composing, MenuItems, useOperation, useSave } from "./shared.tsx";
 
 import { useApp, useStore } from "./store.ts";
+import { alongside } from "./tabs/companion.ts";
 import { branch } from "./taskActions.ts";
 import { text } from "./text.ts";
 import { order } from "./undo.ts";
 import { apply, flow, query, type Result } from "./workflows.ts";
 
-type Menu = "context" | "manage" | "open" | "later" | "bulk";
-type Form = "rename" | "group" | "delete" | "date" | "move";
-type Layer = { kind: Menu | Form; ids: string[]; anchor: Anchor };
+const emptyAnchor = { left: 0, right: 0, top: 0, bottom: 0 };
+type Menu = "context" | "copy" | "manage" | "open" | "later" | "bulk";
+type Form = "unpin" | "archive" | "rename" | "group" | "delete" | "date" | "move";
+type Layer = { kind: Menu | Form; ids: string[]; anchor: Anchor; target?: string };
 export type SaveTool = (task: Task) => void | Promise<void>;
 export type OfferUndo = (message: string, undo: () => Promise<void>, id?: number) => void;
 type Callbacks = {
@@ -40,10 +50,13 @@ type Callbacks = {
   onSaveTool?: SaveTool;
   onFinished: (ids: string[]) => void;
   mac: boolean;
+  nudge?: (task: Task, up: boolean) => void;
 };
 
-export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callbacks) {
+export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: Callbacks) {
   const keys = useKeys();
+  const attach = useAttachments(offerUndo);
+  const { links, copy } = useLinksMenu();
   const [layer, setLayer] = useState<Layer>();
   const { busy, run } = useOperation();
   const { settings } = useSettings();
@@ -51,8 +64,9 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
   const oldest = useApp((s) =>
     layer?.kind === "context" ? s.details.get(layer.ids[0] ?? "")?.queue[0] : undefined,
   );
+  const away = useAway(layer?.ids[0]);
   const currentDraft =
-    layer?.kind === "context" && layer.ids[0] ? draftFor(client, layer.ids[0]) : undefined;
+    !away && layer?.kind === "context" && layer.ids[0] ? draftFor(client, layer.ids[0]) : undefined;
   const writing = useSyncExternalStore(
     currentDraft?.subscribe ?? (() => () => {}),
     currentDraft?.get ?? (() => undefined),
@@ -75,7 +89,49 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
     const route = currentRoute();
     if (route.page === "task" && ids.includes(route.taskId)) go({ page: "new" });
   }
-  function move(ids: string[], placement: Placement) {
+  function mark(ids: string[], kind: "pin" | "mark_read", value: boolean, confirmed = false) {
+    if (!ids.length) return close();
+    if (kind === "pin" && !value && !confirmed && settings.confirmUnpin)
+      return open("unpin", ids, emptyAnchor);
+    const id = order();
+    void run(async () => {
+      const tasks = resolve(ids).filter((t) => (kind === "pin" ? t.pinned : t.unread) !== value);
+      const { done, failed, error } = await batch(tasks, (t) =>
+        command(engine, {
+          ...(kind === "pin"
+            ? { type: "pin", pinned: value }
+            : { type: "mark_read", unread: value }),
+          taskId: t.taskId,
+          expectedRevision: t.sidebarRevision ?? 0,
+        }),
+      );
+      complete(failed.map((t) => t.taskId));
+      if (!done.length) {
+        if (error) toast(error);
+        return;
+      }
+      offerUndo(
+        error ?? (kind === "pin" ? (value ? text.didPin : text.unpinned) : text.marked),
+        async () => {
+          const result = await batch(done, (t) =>
+            inverse(
+              engine,
+              t,
+              kind === "pin"
+                ? { type: "pin", taskId: t.taskId, pinned: t.pinned, pinnedAt: t.pinnedAt }
+                : { type: "mark_read", taskId: t.taskId, unread: t.unread },
+            ),
+          );
+          toast(result.error ?? text.undoneBox);
+        },
+        id,
+      );
+    });
+  }
+  function move(ids: string[], placement: Placement, confirmed = false) {
+    if (placement.box === "archived" && (owner || ids.some(isAway))) return toast(o.returnFirst);
+    if (placement.box === "archived" && !confirmed && (settings.confirmArchive || ids.length > 1))
+      return open("archive", ids, emptyAnchor);
     const id = order();
     void run(async () => {
       if (placement.wakeAt !== undefined && placement.wakeAt <= Date.now())
@@ -125,54 +181,72 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
       toast(error ?? text.deleted);
     });
   }
-  function open(kind: Menu | Form, ids: string[], anchor: Anchor, confirm = false) {
-    if (busy) return;
+  function open(
+    kind: Menu | Form,
+    ids: string[],
+    anchor: Anchor,
+    confirm = false,
+    target?: string,
+  ) {
+    if (busy || !ids.length) return;
+    if (["move", "delete", "archive"].includes(kind) && (owner || ids.some(isAway)))
+      return toast(o.returnFirst);
     if (kind === "context" && ids[0]) void store.open(ids[0]).catch(() => {});
     if (kind === "delete" && !confirm && !settings.confirmDelete) remove(ids);
-    else setLayer({ kind, ids, anchor });
+    else setLayer({ kind, ids, anchor, target });
   }
   function content(current: Layer) {
     const { kind, ids, anchor } = current;
     const task = store.get().tasks.get(ids[0] ?? "");
     if (!task) return null;
     const { taskId } = task;
+    if (kind === "archive" || kind === "unpin") {
+      const label = kind === "archive" ? text.archive : text.unpin;
+      return (
+        <Dialog
+          title={o.confirm(label, ids.length)}
+          body={kind === "archive" ? o.archiveHint : undefined}
+          confirm={label}
+          busy={busy}
+          onClose={close}
+          onConfirm={() =>
+            kind === "archive"
+              ? move(ids, { box: "archived" }, true)
+              : mark(ids, "pin", false, true)
+          }
+        />
+      );
+    }
     const group = (groupId: string | null, name?: string, create = false) => {
       void run(async () => {
         const id = order();
-        const tasks = resolve(ids);
+        resolve(ids);
         if (create && groupId && name) await command(engine, { type: "save_group", groupId, name });
-        const { done, failed, error } = await batch(tasks, (t) =>
-          command(engine, {
-            type: "set_group",
-            taskId: t.taskId,
-            groupId,
-            expectedRevision: t.sidebarRevision ?? 0,
-          }),
+        const { receipt, warning, undo } = await moveWithUndo(engine, store.get(), {
+          type: "move_tasks",
+          taskIds: ids,
+          groupId,
+        });
+        const failed = receipt.results?.filter((r) => r.error).map((r) => r.taskId) ?? [];
+        if (!undo) throw new Error(receipt.results?.[0]?.error ?? "changed");
+        complete(failed);
+        offerUndo(
+          failed.length
+            ? text.partial(ids.length - failed.length, failed.length)
+            : warning
+              ? o.laterFailed
+              : name
+                ? text.moved(name)
+                : text.removedGroup,
+          undo,
+          id,
         );
-        if (done.length) complete(failed.map((t) => t.taskId));
-        const notice = error ?? (name ? text.moved(name) : text.removedGroup);
-        if (done.length)
-          offerUndo(
-            notice,
-            async () => {
-              const restored = await batch(done, (t) =>
-                inverse(engine, t, {
-                  type: "set_group",
-                  taskId: t.taskId,
-                  groupId: t.groupId ?? null,
-                }),
-              );
-              toast(restored.error ?? text.undoneBox);
-            },
-            id,
-          );
-        else toast(notice);
-        if (!error && groupId && settings.sidebar.group !== "group") {
+        if (!failed.length && groupId && settings.sidebar.group !== "group") {
           if (!(await save({ sidebar: { ...settings.sidebar, group: "group" } }))) return;
         }
       });
     };
-    if (kind === "move") return <MoveDialog task={task} close={close} />;
+    if (kind === "move") return <MoveDialog task={task} target={current.target} close={close} />;
     if (kind === "group") return <GroupDialog busy={busy} ids={ids} close={close} group={group} />;
     if (kind === "date")
       return (
@@ -256,6 +330,8 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
         await fn();
         close();
       }, fallback);
+    const here = currentRoute();
+    const prefs = settings.organizer ?? defaults;
     const board = settings.board;
     const inBoard = board.taskIds.includes(taskId);
     const openIn = (mode: "editor" | "folder") =>
@@ -282,68 +358,25 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
             <>
               {item("clock", text.remind, next("later"), true)}
               {item("list", text.moveGroup, next("group"))}
-              {item(
-                "eye",
-                text.read,
-                () =>
-                  void run(async () => {
-                    const id = order();
-                    const { done, failed, error } = await batch(resolve(ids), (t) =>
-                      command(engine, {
-                        type: "mark_read",
-                        taskId: t.taskId,
-                        unread: false,
-                        expectedRevision: t.sidebarRevision ?? 0,
-                      }),
-                    );
-                    if (done.length) complete(failed.map((t) => t.taskId));
-                    if (done.length)
-                      offerUndo(
-                        error ?? text.marked,
-                        async () => {
-                          const result = await batch(done, (t) =>
-                            inverse(engine, t, {
-                              type: "mark_read",
-                              taskId: t.taskId,
-                              unread: t.unread,
-                            }),
-                          );
-                          toast(result.error ?? text.undoneBox);
-                        },
-                        id,
-                      );
-                    else if (error) toast(error);
-                  }),
+              {item("eye", text.read, () => mark(ids, "mark_read", false))}
+              {item("msg", text.unread, () => mark(ids, "mark_read", true))}
+              {item("pin", text.pinned, () => mark(ids, "pin", true))}
+              {item("pin", text.unpin, () =>
+                mark(
+                  ids.filter((id) => store.get().tasks.get(id)?.pinned),
+                  "pin",
+                  false,
+                ),
               )}
+              {item("undo", text.restore, () => move(ids, { box: "active" }))}
               <div className="sep" />
               {item("trash", text.delete, next("delete"))}
             </>
           )}
           {kind === "context" && (
             <>
-              {item(
-                "pin",
-                task.pinned ? text.unpin : text.pinned,
-                action(async () => {
-                  const id = order();
-                  await command(engine, {
-                    type: "pin",
-                    taskId,
-                    pinned: !task.pinned,
-                    expectedRevision: task.sidebarRevision ?? 0,
-                  });
-                  offerUndo(
-                    task.pinned ? text.unpinned : text.didPin,
-                    () =>
-                      inverse(engine, task, {
-                        type: "pin",
-                        taskId,
-                        pinned: task.pinned,
-                        pinnedAt: task.pinned ? (task.pinnedAt ?? task.updatedAt) : undefined,
-                      }),
-                    id,
-                  );
-                }),
+              {item("pin", task.pinned ? text.unpin : text.pinned, () =>
+                mark(ids, "pin", !task.pinned),
               )}
               {task.box !== "active" ? (
                 item("undo", text.restore, () => move(ids, { box: "active" }))
@@ -378,8 +411,37 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                     if (undo) offerUndo(text.discarded, undo);
                   }),
                 )}
-              {item("list", text.manage, next("manage"), true)}
-              {item("ext", text.openFolder, next("open"), true)}
+              {window.taskWindows &&
+                !owner &&
+                !task.delegate &&
+                task.box !== "archived" &&
+                item("ext", away ? o.focus : o.detach, () => {
+                  close();
+                  void detach(client, taskId).then((message) => {
+                    if (message) toast(message);
+                  });
+                })}
+              {!owner && here.page === "task" && here.taskId !== taskId && (
+                <>
+                  {item("c2", o.alongside, () => {
+                    close();
+                    alongside(taskId);
+                  })}
+                  {item("msg", o.openMain, () => {
+                    close();
+                    go({ page: "task", taskId });
+                  })}
+                </>
+              )}
+              {!owner && item("list", text.manage, next("manage"), true)}
+              {item("copy", o.copy, next("copy"), true)}
+              {!owner && item("ext", text.openFolder, next("open"), true)}
+              {!owner &&
+                workspaceReady(task) &&
+                item("tool", connectWords.taskSettings, () => {
+                  close();
+                  taskTools(task);
+                })}
               {task.scheduleId &&
                 item("clock", viewSchedule, () => {
                   close();
@@ -410,14 +472,99 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                 go({ page: "task", taskId, find: true });
               })}
               <div className="sep" />
-              {item("trash", text.delete, next("delete"))}
+              {!owner && !away && item("trash", text.delete, next("delete"))}
+            </>
+          )}
+          {kind === "copy" && (
+            <>
+              {back(o.copy)}
+              {(["copyLink", "copyId", "copyPath"] as const).map((kind) => (
+                <div key={kind}>
+                  {item(
+                    "copy",
+                    o[kind],
+                    action(() => copy(task, kind)),
+                  )}
+                </div>
+              ))}
+              {links
+                .filter((l) => l.taskId === taskId)
+                .map((link) => (
+                  <div key={JSON.stringify([link.repo, link.number, link.account])}>
+                    {item(
+                      "merge",
+                      `${o.copyPull} #${link.number}`,
+                      action(() => copy(task, "copyPull", link)),
+                    )}
+                  </div>
+                ))}
             </>
           )}
           {kind === "manage" && (
             <>
               {back(text.manage)}
               {item("pen", text.rename, next("rename"))}
-              {task.box === "active" &&
+              {!away &&
+                !task.delegate &&
+                task.box !== "archived" &&
+                item(
+                  "file",
+                  o.attach,
+                  action(() => attach(task)),
+                )}
+              {!owner &&
+                !task.delegate &&
+                !task.folderMissing &&
+                !settings.projectSettings?.[task.projectDir] &&
+                item(
+                  "folder",
+                  o.asProject,
+                  action(async () => {
+                    const projectDir = task.projectDir;
+                    await command(engine, { type: "save_project", projectDir, pinned: true });
+                    if (
+                      await save({
+                        projectSettings: { ...settings.projectSettings, [projectDir]: {} },
+                        sidebar: {
+                          ...settings.sidebar,
+                          group: "folder",
+                          hiddenFolders: settings.sidebar.hiddenFolders.filter(
+                            (p) => pathKey(p) !== pathKey(projectDir),
+                          ),
+                        },
+                      })
+                    )
+                      toast(o.projectKept);
+                  }),
+                )}
+              {nudge &&
+                task.box === "active" &&
+                settings.sidebar.group === "group" &&
+                prefs.sort === "default" && (
+                  <>
+                    {item("up", o.up, () => {
+                      close();
+                      nudge(task, true);
+                    })}
+                    {item("cd", o.down, () => {
+                      close();
+                      nudge(task, false);
+                    })}
+                  </>
+                )}
+              {(task.state === "running" || task.state === "queued") &&
+                item(
+                  "list",
+                  prefs.outside.includes(taskId) ? o.enterDoing : o.leaveDoing,
+                  action(async () => {
+                    const outside = prefs.outside.includes(taskId)
+                      ? prefs.outside.filter((id) => id !== taskId)
+                      : [...prefs.outside, taskId];
+                    await save({ organizer: { ...prefs, outside } });
+                  }),
+                )}
+              {!away &&
+                task.box === "active" &&
                 !task.sideOf &&
                 !task.delegate &&
                 item("folder", flow.move, next("move"))}
@@ -465,7 +612,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                   );
                 }),
               )}
-              {item("box", text.archive, () => move(ids, { box: "archived" }))}
+              {!away && item("box", text.archive, () => move(ids, { box: "archived" }))}
             </>
           )}
           {kind === "open" && (
@@ -505,7 +652,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
       </Popover>
     );
   }
-  return { open, move, layer: layer && content(layer), busy };
+  return { open, move, mark, layer: layer && content(layer), busy };
 }
 
 type Common = { busy: boolean; close: () => void };
@@ -580,7 +727,8 @@ function GroupDialog({
   const tasks = useApp((s) => s.tasks);
   const counts = new Map<string, number>();
   for (const t of tasks.values())
-    if (!t.delegate && t.groupId) counts.set(t.groupId, (counts.get(t.groupId) ?? 0) + 1);
+    if (!t.delegate && t.groupId && t.box !== "archived" && t.box !== "settled")
+      counts.set(t.groupId, (counts.get(t.groupId) ?? 0) + 1);
   const create = () => {
     const name = value.trim();
     if (!name || busy) return;
@@ -590,20 +738,25 @@ function GroupDialog({
   return (
     <Dialog title={text.whichGroup} busy={busy} onClose={close}>
       <div className="oc-groups">
-        {[...groups.values()].map((g) => (
-          <button
-            key={g.groupId}
-            type="button"
-            className="pk"
-            disabled={busy}
-            onClick={() => group(g.groupId, g.name)}
-          >
-            <Icon name="list" />
-            <b className="el">{g.name}</b>
-            <span className="sp" />
-            <span className="k3 n">{counts.get(g.groupId) ?? 0}</span>
-          </button>
-        ))}
+        {[...groups.values()]
+          .filter(
+            (g) =>
+              counts.has(g.groupId) || ![...tasks.values()].some((t) => t.groupId === g.groupId),
+          )
+          .map((g) => (
+            <button
+              key={g.groupId}
+              type="button"
+              className="pk"
+              disabled={busy}
+              onClick={() => group(g.groupId, g.name)}
+            >
+              <Icon name="list" />
+              <b className="el">{g.name}</b>
+              <span className="sp" />
+              <span className="k3 n">{counts.get(g.groupId) ?? 0}</span>
+            </button>
+          ))}
         {ids.some((id) => tasks.get(id)?.groupId) && (
           <button type="button" className="pk" disabled={busy} onClick={() => group(null)}>
             <Icon name="x" />
@@ -676,11 +829,11 @@ function PresetTimes({ busy, choose }: { busy: boolean; choose: (id: string) => 
   );
 }
 
-function MoveDialog({ task, close }: { task: Task; close: () => void }) {
+function MoveDialog({ task, close, target }: { task: Task; close: () => void; target?: string }) {
   const client = useClient();
   const projects = useApp((s) => s.projects);
   const { run, busy } = useOperation();
-  const [dir, choose] = useState("");
+  const [dir, choose] = useState(target ?? "");
   const [untrusted, setUntrusted] = useState("");
   const [source] = useState(task);
   const toast = useToast();

@@ -885,6 +885,7 @@ export class Scheduler {
         : plan.text;
       this.delegates?.beforeStart(task);
       this.delegates?.started(task.taskId);
+      if (job.mode === "do" && !job.notice) this.delegates?.startTools(task.taskId);
       if (plan.notices) {
         // The user may have answered or stopped a helper during session startup.
         const notices = this.delegates?.relevant(job.taskId, plan.notices);
@@ -938,6 +939,13 @@ export class Scheduler {
       job.settling = true;
       this.delegates?.started(job.taskId);
       this.delegates?.revoke(job.taskId);
+      try {
+        await this.delegates?.drain(job.taskId);
+      } catch {
+        state = "failed";
+        cleanupFailed = true;
+        reason = "tree_termination_failed";
+      }
       const outcome = signals.finish(saveText);
       if (agentEndedAt !== undefined)
         this.ledger.agentEnded(job.taskId, job.turnId, agentEndedAt, before);

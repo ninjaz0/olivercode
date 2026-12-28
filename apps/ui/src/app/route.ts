@@ -14,11 +14,13 @@ export type Route =
       merge?: boolean;
     }
   | { page: "welcome" }
-  | { page: "new"; projectDir?: string; text?: string; scratch?: boolean }
+  | { page: "new"; groupId?: string; projectDir?: string; text?: string; scratch?: boolean }
   | {
       page: "task";
       taskId: string;
       panel?: Panel;
+      beside?: string;
+      peers?: string[];
       path?: string;
       filePosition?: FilePosition;
       entryId?: string;
@@ -72,9 +74,14 @@ export function requestQuit(quit: () => void) {
   beforeLeave("quit", quit);
 }
 
+let intercept: ((route: Route) => boolean) | undefined;
+export function redirect(fn: (route: Route) => boolean) {
+  intercept = fn;
+}
 export function go(next: Route) {
   if (next === route) return;
   beforeLeave(next, () => {
+    if (intercept?.(next)) return;
     if (next.page === "settings" && route.page !== "settings")
       settingsTask = route.page === "task" ? route.taskId : undefined;
     route = next;

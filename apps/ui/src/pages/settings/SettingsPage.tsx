@@ -19,8 +19,10 @@ import { type Ask, usePreferenceGroups } from "./Preferences.tsx";
 import { useProjectGroups } from "./Projects.tsx";
 import { projectGroups } from "./project";
 import { copySettings, sections, shared, words as w } from "./text.ts";
+import { ConnectSettings } from "./tools";
 import { useAction, usePreferences, useRead } from "./useAction.ts";
 import { useVoiceGroups } from "./voice";
+import { browserGroups } from "./web";
 import "./settings.css";
 
 function Rows({ rows }: { rows: SettingRow[] }) {
@@ -115,7 +117,25 @@ export default function SettingsPage() {
     ...groups,
     wt: copies.groups,
     issues: issueGroups(),
+    mcp: [
+      {
+        label: "",
+        rows: [
+          {
+            id: "connect",
+            text: "MCP 外接工具 技能 登录 提醒 插件 环境变量",
+            target: "mcp",
+            content: (
+              <button type="button" className="sr" onClick={() => open("mcp")}>
+                {sections.mcp}
+              </button>
+            ),
+          },
+        ],
+      },
+    ],
     voice: useVoiceGroups(preferences, key === "voice" || !!query),
+    web: browserGroups(preferences, ask),
     project: projectGroups(preferences, ask),
     proj: projects.proj,
     git: [{ label: "", rows: [{ id: "github", text: "GitHub", content: <GitHubSettings /> }] }],
@@ -249,6 +269,8 @@ export default function SettingsPage() {
                   ) : (
                     <Empty>{w.notFound}</Empty>
                   )
+                ) : key === "mcp" ? (
+                  <ConnectSettings />
                 ) : (
                   catalog[key].map(({ label, rows }) => (
                     <Fragment key={label || rows[0]?.id}>

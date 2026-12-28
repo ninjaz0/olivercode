@@ -1,5 +1,6 @@
 import { ServiceError } from "@olivercode/contracts";
 import { contextBridge, ipcRenderer, webUtils } from "electron";
+import { change, request, state, type TaskWindows, windowChannel } from "./windows/protocol.ts";
 import { channel, FilePath, type Layer, makeClient, Reply, secretCall } from "./wire.ts";
 
 if (process.isMainFrame) {
@@ -24,6 +25,19 @@ if (process.isMainFrame) {
     return FilePath.parse(reply.value);
   };
   contextBridge.exposeInMainWorld("olivercode", client);
+  const windows: TaskWindows = {
+    async request(input) {
+      return state.parse(await ipcRenderer.invoke(windowChannel, request.parse(input)));
+    },
+    subscribe(listener) {
+      const receive = (_sender: unknown, raw: unknown) => listener(change.parse(raw));
+      ipcRenderer.on(windowChannel, receive);
+      return () => {
+        ipcRenderer.removeListener(windowChannel, receive);
+      };
+    },
+  };
+  contextBridge.exposeInMainWorld("taskWindows", windows);
 
   // A native WebContentsView would otherwise paint over React dialogs. Track
   // the changing subtrees only, leaving ordinary status messages alone.

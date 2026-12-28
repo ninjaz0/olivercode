@@ -15,6 +15,7 @@ import { toolIcon } from "../app/Search.tsx";
 import { useApp } from "../app/store.ts";
 import { Icon } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
+import { useSkillMenu } from "../pages/settings/tools/SkillMenu.ts";
 import { openContext } from "../pages/task/ContextSheet.tsx";
 import { attachment, type DraftStore } from "./draft.ts";
 import { localCommand } from "./local.ts";
@@ -29,6 +30,7 @@ interface Item {
   icon: IconName;
   category?: Tool["manifest"]["category"];
   choose: () => void;
+  skill?: (from: number, to: number) => void;
 }
 interface Args {
   draft: DraftStore;
@@ -72,6 +74,7 @@ export function useSuggestions({
     enabled && state.start === state.end ? triggerAt(state.text, state.start) : undefined;
   const symbol = trigger?.symbol,
     query = trigger?.query ?? "";
+  const skills = useSkillMenu(symbol, query, draft, dir, task);
   const projects = useApp((s) => (symbol === "@" ? s.projects : undefined));
   const tasks = useApp((s) => (symbol === "@" ? s.tasks : undefined));
   const [response, setResponse] = useState<{ items: Item[]; retry?: () => void }>();
@@ -101,7 +104,7 @@ export function useSuggestions({
               category: t.manifest.category,
               choose: () => go({ page: "tools", toolId: t.toolId }),
             });
-      } else if (dir) {
+      } else if (symbol === "@" && dir) {
         const { paths } = await client.files.find({ projectDir: dir, query, limit: 8 });
         for (const path of paths)
           items.push({
@@ -222,6 +225,7 @@ export function useSuggestions({
         choose: () => context("disconnect"),
       });
     for (const c of task?.commands ?? []) {
+      if (/^(?:\$|\/?skill:)/i.test(c.name)) continue;
       const name = `/${c.name.replace(/^\//, "")}`;
       if (/^\/(?:goal|目标|clear|context|side|btw|plan|fork|logout|restart)$/i.test(name)) continue;
       if (match(name + c.description))
@@ -258,8 +262,10 @@ export function useSuggestions({
         choose: () => context("clear_context"),
       });
   }
-  const items = [
+  const items: Item[] = [
+    ...(query ? skills.items : []),
     ...first.slice(0, extra.length && !query ? Math.max(4, 8 - extra.length) : 8),
+    ...(!query ? skills.items : []),
     ...extra,
   ].slice(0, 24);
   if (symbol === "/" && query.toLowerCase() === "clear" && clear) {
@@ -310,6 +316,10 @@ export function useSuggestions({
       return;
     }
     dismiss();
+    if (item.skill) {
+      item.skill(trigger.from, trigger.to);
+      return;
+    }
     draft.insert("", trigger.from, trigger.to);
     item.choose();
   }
@@ -319,7 +329,7 @@ export function useSuggestions({
     else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && items.length)
       setActive((index + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length);
     else if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey && items.length) pick(index);
-    else if (e.key !== "Enter" || response) return false;
+    else if (e.key !== "Enter" || (response && !skills.loading)) return false;
     e.stopPropagation();
     e.preventDefault();
     return true;
@@ -335,7 +345,9 @@ export function useSuggestions({
       createPortal(
         <div className="ly">
           <div className="pop oc-suggestions oc-tools" style={position}>
-            {!response && <div className="lab">{words.loading}</div>}
+            {(!response || (skills.loading && !items.length)) && (
+              <div className="lab">{words.loading}</div>
+            )}
             {items.map((item, i) => (
               <button
                 type="button"
@@ -357,7 +369,7 @@ export function useSuggestions({
                 <span className="k3 t12 el">{item.info}</span>
               </button>
             ))}
-            {response && !items.length && !response.retry && (
+            {response && !skills.loading && !items.length && !response.retry && (
               <div className="lab">{words.noMatch}</div>
             )}
             {response?.retry && (

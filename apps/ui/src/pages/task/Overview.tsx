@@ -8,6 +8,8 @@ import {
   useState,
 } from "react";
 import { useClient } from "../../app/client.tsx";
+import { OrderedCards } from "../../app/organize/Behavior.tsx";
+import { o } from "../../app/organize/text.ts";
 import type { Panel } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { isBusy, isWaiting } from "../../app/status.ts";
@@ -185,7 +187,7 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
   const open = (path?: string) => openPanel(task.taskId, "changes", path);
   const trackers = useConnected();
   return (
-    <>
+    <OrderedCards>
       {(steps.length > 0 || isBusy(task)) && (
         <section className="pn oc-steps">
           <div className="ph">
@@ -291,7 +293,7 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
       </section>
       <Helpers task={task} />
       <MiniTerminal task={task} />
-    </>
+    </OrderedCards>
   );
 }
 const labels: Record<Panel, string> = {
@@ -304,7 +306,7 @@ const labels: Record<Panel, string> = {
   pr: pr.title,
   issues: issueText.linked,
 };
-function Detail({
+export function Detail({
   task,
   panel,
   path,
@@ -316,6 +318,8 @@ function Detail({
   count: number;
 }) {
   const helpers = useHasHelpers(task);
+  const hidden = useSettings().settings.organizer?.hiddenPanels ?? [];
+  const [reveal, show] = useState(false);
   const pulls = useLinks().some((l) => l.taskId === task.taskId);
   const trackers = useConnected();
   const side =
@@ -327,6 +331,7 @@ function Detail({
       <div className="ph">
         <div className="tabs">
           {(Object.keys(labels) as Panel[])
+            .filter((value) => reveal || value === panel || !hidden.includes(value))
             .filter((value) => value !== "helpers" || helpers)
             .filter((value) => value !== "side" || side)
             .filter((value) => value !== "pr" || pulls || panel === "pr")
@@ -346,6 +351,14 @@ function Detail({
             ))}
         </div>
         <span className="sp" />
+        {!!hidden.length && (
+          <IconButton
+            icon="more"
+            label={o.reveal}
+            aria-pressed={reveal}
+            onClick={() => show(!reveal)}
+          />
+        )}
         <IconButton icon="x" label={t.collapse} onClick={() => openPanel(task.taskId)} />
       </div>
       {panel === "pr" ? (

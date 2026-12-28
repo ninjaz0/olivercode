@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { useClient } from "../app/client.tsx";
-import { command, failure } from "../app/commands.ts";
+import { failure } from "../app/commands.ts";
 import { taskList } from "../app/list.ts";
+import { currentFilter } from "../app/organize/views.ts";
 import { go, type Route, useRoute } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
 import { useSave } from "../app/shared.tsx";
@@ -86,12 +87,11 @@ export function useNavigation(dark: boolean, takeOver?: (id: WorkspaceCommand) =
         match(`jump${n}` as ShortcutId),
       );
       if (jump || match("previous") || match("next")) {
-        const ids = taskList(
-          store.get(),
-          sidebar,
-          settings.folderOrder === "manual",
-          new Set(),
-        ).flatMap((row) => ("taskId" in row ? [row.taskId] : []));
+        const ids = taskList(store.get(), sidebar, settings.folderOrder === "manual", new Set(), {
+          prefs: settings.organizer,
+          filter: currentFilter(),
+          current: route.page === "task" ? route.taskId : undefined,
+        }).flatMap((row) => ("taskId" in row ? [row.taskId] : []));
         const current = route.page === "task" ? ids.indexOf(route.taskId) : -1;
         const index = jump
           ? jump - 1
@@ -119,13 +119,6 @@ export function useNavigation(dark: boolean, takeOver?: (id: WorkspaceCommand) =
         go(last.current);
       else if (match("expand") && sidebar.rightOpen)
         document.querySelector(".win")?.toggleAttribute("data-expanded");
-      else if (match("pin") || match("read"))
-        void command(
-          client.engine,
-          match("pin")
-            ? { type: "pin", taskId, pinned: !task.pinned }
-            : { type: "mark_read", taskId, unread: !task.unread },
-        ).catch((error) => toast(failure(error)));
       else if (match("web") || match("files") || match("side")) {
         const panel = match("side") ? "side" : match("files") ? "files" : "web";
         if (

@@ -6,7 +6,7 @@ type Side = "before" | "after";
 export function destination(row: ListItem): Target | undefined {
   if ("taskId" in row)
     return row.box === "active" ? { taskId: row.taskId, groupId: row.groupId ?? null } : undefined;
-  if (row.groupId !== undefined) return { groupId: row.groupId };
+  if (row.groupId !== undefined && !row.section) return { groupId: row.groupId };
 }
 
 export function selectionFor(

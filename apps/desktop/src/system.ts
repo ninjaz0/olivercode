@@ -27,6 +27,7 @@ import { text } from "./text.ts";
 
 type Go = Extract<z.infer<typeof ShellApi.events>, { type: "go" }>;
 type Hooks = {
+  watching?(taskId: string): boolean;
   open(route?: Go): void;
   quit(): void;
   rescue(): void;
@@ -149,7 +150,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
           submenu: [
             { role: "minimize" },
             { role: "zoom" },
-            { label: text.closeWindow, click: () => win.close() },
+            { label: text.closeWindow, role: "close" },
           ],
         },
       ]),
@@ -159,7 +160,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
   const queue = noticeQueue(({ taskId, title, body, action, kind }) => {
     const task = tasks.get(taskId);
     const settings = prefs();
-    if (!task || !allowsNotice(task, settings, kind)) return;
+    if (hooks.watching?.(taskId) || !task || !allowsNotice(task, settings, kind)) return;
     const { notify, sounds } = settings;
     const mode = noticeMode(notify, kind);
     if (mode === "off") return;

@@ -5,6 +5,7 @@
   "dependencies": {
     "@olivercode/agents": "workspace:*",
     "@olivercode/appearance": "workspace:*",
+    "@olivercode/connect": "workspace:*",
     "@olivercode/contracts": "workspace:*",
     "@olivercode/issues": "workspace:*",
     "@olivercode/render": "workspace:*",

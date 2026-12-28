@@ -1,0 +1,14 @@
+{
+  "name": "@olivercode/connect",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@olivercode/agents": "workspace:*",
+    "@olivercode/contracts": "workspace:*",
+    "@olivercode/mcp": "workspace:*",
+    "@olivercode/setup": "workspace:*",
+    "@olivercode/tools": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

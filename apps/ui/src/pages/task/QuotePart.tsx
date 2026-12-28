@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import { useClient } from "../../app/client.tsx";
+import { owner } from "../../app/ownership.ts";
 import { go } from "../../app/route.ts";
 import { useStore } from "../../app/store.ts";
-import { type DraftStore, draftFor, type Part } from "../../composer/draft.ts";
+import type { DraftStore, Part } from "../../composer/draft.ts";
 import { VoiceComment } from "../../composer/VoiceComment.tsx";
 import { Button, IconButton } from "../../kit/basic.tsx";
 import { anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
@@ -21,8 +21,7 @@ export function QuotePart({
   const [anchor, setAnchor] = useState<ReturnType<typeof anchorOf>>();
   const editor = useRef<HTMLTextAreaElement>(null);
   const toast = useToast(),
-    store = useStore(),
-    client = useClient();
+    store = useStore();
   const { source, label, comment } = part;
   if (!source) return null;
   function annotate(value: string) {
@@ -44,8 +43,7 @@ export function QuotePart({
     const data = store.get();
     const side = data.sides.get(source.taskId);
     const taskId = side?.sideOf ?? source.taskId;
-    if (!data.tasks.has(taskId)) return toast(t.sourceGone);
-    if (side) draftFor(client, JSON.stringify([taskId]), true).patch({ sideId: side.taskId });
+    if (!owner && !data.tasks.has(taskId)) return toast(t.sourceGone);
     go({ page: "task", taskId, panel: side ? "side" : undefined, citation: { ...source } });
   }
   return (

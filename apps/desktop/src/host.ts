@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { type EngineEvent, type Response, ServiceError } from "@olivercode/contracts";
 import { safeStorage, utilityProcess } from "electron";
+import type { BrowserBridge } from "./browser/transport.ts";
 import { engineEnvironment, type Runtime } from "./config.ts";
 import { type Grants, HostMessage, WorkerMessage } from "./transport.ts";
 import { createVault } from "./vault.ts";
@@ -16,6 +17,7 @@ import {
 
 type Snapshot = Extract<WorkerMessage, { type: "ready" }>;
 interface Hooks {
+  browser?: BrowserBridge;
   ready(snapshot: Snapshot): void;
   push(event: Push): void;
   reset(): void;
@@ -26,7 +28,7 @@ interface Hooks {
 function launch(
   config: Runtime,
   vault: ReturnType<typeof createVault>,
-  hooks: Pick<Hooks, "push" | "crashed" | "exit">,
+  hooks: Pick<Hooks, "push" | "crashed" | "exit" | "browser">,
 ) {
   const child = utilityProcess.fork(join(__dirname, "worker.mjs"), [], {
     serviceName: "OliverCode Engine",
@@ -34,6 +36,7 @@ function launch(
     stdio: "ignore",
     env: engineEnvironment(config.dataDir),
   });
+  const web = new AbortController();
   const ready = Promise.withResolvers<Snapshot>();
   const exited = Promise.withResolvers<number>();
   const pending = new Map<number, PromiseWithResolvers<Reply>>();
@@ -52,6 +55,22 @@ function launch(
     try {
       const message = WorkerMessage.parse(raw);
       switch (message.type) {
+        case "webStop":
+          hooks.browser?.revoke(message.taskId, message.turnId);
+          break;
+        case "webCall": {
+          const respond = (reply?: Awaited<ReturnType<BrowserBridge["call"]>>) => {
+            if (!stopping && child.pid)
+              child.postMessage({ type: "webResult", id: message.id, reply });
+          };
+          if (!started || stopping || !hooks.browser) respond();
+          else
+            void hooks.browser
+              .call(message.request, web.signal)
+              .then(respond, () => respond())
+              .catch(() => {});
+          break;
+        }
         case "vault": {
           if (config.ai.mode !== "external" || message.request.name.startsWith("speech/"))
             throw new Error("simulation_only");
@@ -85,6 +104,7 @@ function launch(
     }
   });
   child.once("exit", (code) => {
+    web.abort();
     const error = new ServiceError("engine_unavailable");
     ready.reject(error);
     for (const job of pending.values()) job.reject(error);
@@ -121,6 +141,7 @@ function launch(
     async close() {
       if (!stopping) {
         stopping = true;
+        web.abort();
         if (spawned) child.postMessage({ type: "close" });
       }
       if ((await exited.promise) !== 0 || !stopped) throw new ServiceError("close_failed");
@@ -168,6 +189,7 @@ export class Host {
     const config = { ...this.config, initialLaunch: this.initialLaunch };
     this.initialLaunch = false;
     const worker = launch(config, this.vault, {
+      browser: this.hooks.browser,
       push: (push) => {
         if (this.worker !== worker) return;
         if (buffer) buffer.push(push);

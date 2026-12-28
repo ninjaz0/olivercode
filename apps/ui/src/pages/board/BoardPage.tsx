@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
+import { useOwners } from "../../app/ownership.ts";
 import { useApp } from "../../app/store.ts";
 import { Button, Empty, Spinner } from "../../kit/basic.tsx";
 import { shared } from "../settings/text.ts";
@@ -18,7 +19,12 @@ export default function BoardPage() {
     saving,
   } = usePreferences();
   const ready = useApp((s) => s.ready);
-  const tasks = useApp((s) => s.tasks);
+  const all = useApp((s) => s.tasks);
+  const away = useOwners();
+  const tasks = useMemo(
+    () => (away.size ? new Map([...all].filter(([id]) => !away.has(id))) : all),
+    [all, away],
+  );
   const cells = useRef<HTMLDivElement>(null);
   const groups = useMemo(
     () => boardGroups(tasks, board.taskIds, board.arranged),

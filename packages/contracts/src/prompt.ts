@@ -49,3 +49,17 @@ export function promptUrl(input: Prompt) {
   if (!parsePrompt(url)) throw new Error("invalid_prompt");
   return url;
 }
+
+// A task link is navigation only: no text, path, command or model.
+export function parseTaskUrl(raw: string) {
+  if (raw.length > 3200 || !/^olivercode:\/\/task\/?\?id=[^&#]+$/iu.test(raw)) return;
+  try {
+    return identifier(new URL(raw).searchParams.get("id"));
+  } catch {
+    return;
+  }
+}
+export function taskUrl(id: string) {
+  if (!identifier(id)) throw new Error("invalid_task");
+  return `${promptScheme}://task?id=${encodeURIComponent(id)}`;
+}

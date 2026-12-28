@@ -1,24 +1,13 @@
 // What only the desktop main process can do: windows, dialogs, system, web preview.
 import { z } from "zod";
 import { ShortcutFile, SoundEvent, ThemeExport } from "./appearance.ts";
+import { BrowserApi, BrowserNotice } from "./browser.ts";
 import { Prompt } from "./prompt.ts";
 import { Visual } from "./render.ts";
 import { done, id, none, type ServiceDef, time } from "./service.ts";
 
+export * from "./browser.ts";
 export * from "./prompt.ts";
-
-export const PreviewState = z.object({
-  previewId: id,
-  url: z.string(),
-  title: z.string(),
-  loading: z.boolean(),
-  canGoBack: z.boolean(),
-  canGoForward: z.boolean(),
-  error: z.string().optional(),
-});
-export type PreviewState = z.infer<typeof PreviewState>;
-const bounds = z.strictObject({ x: z.number(), y: z.number(), width: time, height: time });
-const preview = { previewId: id };
 export const ShellApi = {
   methods: {
     info: {
@@ -96,21 +85,12 @@ export const ShellApi = {
       input: z.strictObject({ data: z.base64().min(1).max(4194304) }),
       output: z.strictObject({ saved: z.boolean() }),
     },
-    previewOpen: { input: z.strictObject({ ...preview, url: z.url() }), output: PreviewState },
-    previewBounds: {
-      input: z.strictObject({ ...preview, bounds, visible: z.boolean(), zoom: z.number() }),
-      output: done,
-    },
-    previewAct: {
-      input: z.strictObject({ ...preview, action: z.enum(["back", "forward", "reload", "stop"]) }),
-      output: done,
-    },
-    previewShot: { input: z.strictObject(preview), output: z.object({ data: z.base64() }) },
-    previewClose: { input: z.strictObject(preview), output: done },
+    ...BrowserApi.methods,
   },
   events: z.discriminatedUnion("type", [
     z.object({ type: z.literal("prompt_available") }),
-    z.object({ type: z.literal("preview"), state: PreviewState }),
+    BrowserApi.events,
+    BrowserNotice,
     // From notifications, the tray and the menu bar.
     z.object({
       type: z.literal("go"),

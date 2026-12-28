@@ -165,7 +165,7 @@ function resultMessages(entries: DisplayEntry[]) {
       contiguous = false;
       continue;
     }
-    if (e.visual) {
+    if (e.visual || e.appRef) {
       // A published chart is a result even if a later reply explains it.
       selected.add(e.entryId);
       contiguous = false;
@@ -216,6 +216,8 @@ export function timeline(
           roles.has(e.role) &&
           prev?.kind === "message" &&
           !e.visual &&
+          !e.appRef &&
+          !prev.entry.appRef &&
           !prev.entry.visual &&
           prev.entry.role === e.role &&
           prev.entry.background === e.background &&

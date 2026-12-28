@@ -6,16 +6,23 @@ import { failure } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
 import type { ListItem } from "./list.ts";
 import { destination, drop, type Motion, nudge, selectionFor } from "./ordering.ts";
+import { moveWithUndo } from "./organize/move.ts";
+import { o } from "./organize/text.ts";
 import { composing, useOperation } from "./shared.tsx";
-import { apply, flow } from "./workflows.ts";
+import { useStore } from "./store.ts";
+import type { OfferUndo } from "./TaskMenu.tsx";
+import { order } from "./undo.ts";
+import { flow } from "./workflows.ts";
 
 export function useOrdering(
   rows: ListItem[],
   selection: ReadonlySet<string>,
   select: (s: Set<string>) => void,
+  offerUndo: OfferUndo,
 ) {
   const { engine } = useClient();
   const keys = useKeys();
+  const store = useStore();
   const hint = flow.hint(keys.keys("orderUp").join(" "), keys.keys("orderDown").join(" "));
   const aria = [keys.map.orderUp, keys.map.orderDown]
     .filter(Boolean)
@@ -32,7 +39,9 @@ export function useOrdering(
   function send(m: Motion) {
     if (m.type === "move_tasks" && m.taskIds.length > 1000) return toast(flow.many);
     void run(async () => {
-      const r = await apply(engine, m);
+      const id = order();
+      const { receipt: r, undo, warning } = await moveWithUndo(engine, store.get(), m);
+      if (undo) offerUndo(warning ? o.laterFailed : flow.moved, undo, id);
       if (m.type === "move_tasks") {
         const titles = new Map(
           rows.flatMap((t) => ("taskId" in t ? [[t.taskId, t.title] as const] : [])),
@@ -49,7 +58,6 @@ export function useOrdering(
           return;
         }
       }
-      toast(flow.moved);
     });
   }
   function clear() {
@@ -107,7 +115,9 @@ export function useOrdering(
         marker.current = e.currentTarget;
         e.currentTarget.dataset.drop = move.anchor?.side ?? "group";
       },
-      onDragLeave: clear,
+      onDragLeave(_e: DragEvent<HTMLButtonElement>) {
+        clear();
+      },
       onDragEnd() {
         clear();
         source.current = undefined;
@@ -125,7 +135,14 @@ export function useOrdering(
   }
   return {
     bindings,
-    hint: () => toast(hint),
+    nudge(row: ListItem, up: boolean) {
+      const target = destination(row);
+      if (!target) return;
+      const from = selectionFor(rows, selection, target);
+      const next = from && nudge(rows, from, up ? "before" : "after");
+      if (next) send(next);
+      else toast(up ? flow.top : flow.bottom);
+    },
     dialog: failures && (
       <Dialog
         title={failures.moved ? flow.partial(failures.moved) : flow.refused}

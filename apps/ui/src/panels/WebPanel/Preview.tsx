@@ -1,7 +1,5 @@
-import type { PreviewState } from "@olivercode/contracts";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useClient } from "../../app/client.tsx";
-import { Button, Empty, Spinner } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { t } from "./text.ts";
 
@@ -55,54 +53,49 @@ export function Sample({ booking }: { booking: boolean }) {
   );
 }
 
-interface PreviewProps {
-  url: string;
-  report: (state: PreviewState | undefined) => void;
-  retry: () => void;
-}
-export function Preview({ url, report, retry }: PreviewProps) {
+export function Preview({ previewId, zoom }: { previewId: string; zoom: number }) {
   const { shell } = useClient();
   const host = useRef<HTMLDivElement>(null);
   const toast = useToast();
-  const [status, setStatus] = useState<"opening" | "ready" | "error">("opening");
-  useEffect(() => {
+  const placeNow = useRef<() => void>(() => {});
+  const factor = useRef(zoom);
+  useLayoutEffect(() => {
+    factor.current = zoom;
+    placeNow.current();
+  }, [zoom]);
+  useLayoutEffect(() => {
     const el = host.current;
     if (!el) return;
-    let disposed = false;
-    const previewId = crypto.randomUUID();
-    let frame = 0;
-    let last = "";
-    let ready = false;
-    let received = false;
+    let disposed = false,
+      frame = 0,
+      last = "";
     function bounds() {
       frame = 0;
-      if (!ready || !el || disposed) return;
+      if (!el || disposed) return;
       const rect = el.getBoundingClientRect();
       const x = Math.round(Math.max(0, rect.left)),
         y = Math.round(Math.max(0, rect.top));
       const width = Math.max(0, Math.round(Math.min(innerWidth, rect.right)) - x);
       const height = Math.max(0, Math.round(Math.min(innerHeight, rect.bottom)) - y);
-      const layers = document.querySelectorAll('.ly .shade, [role="dialog"],dialog[open]');
-      const covered = Array.from(layers).some(
-        (layer) =>
-          !layer.contains(el) && !layer.closest(".ly")?.contains(el) && layer.checkVisibility(),
-      );
+      // Dialogs are reported synchronously by preload. Keep the mounted page's
+      // rectangle so editing a frozen frame doesn't start the tab sleep timer.
       const visible =
         !!width &&
         !!height &&
         !document.hidden &&
-        !covered &&
         el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
       const box = { x, y, width, height };
-      const key = JSON.stringify([visible, box]);
+      const key = JSON.stringify([visible, box, factor.current]);
       if (key === last) return;
       last = key;
-      void shell.previewBounds({ previewId, bounds: box, visible, zoom: 1 }).catch(() => {
-        if (!disposed) {
-          last = "";
-          toast(t.sizeError);
-        }
-      });
+      void shell
+        .previewBounds({ previewId, bounds: box, visible, zoom: factor.current })
+        .catch(() => {
+          if (!disposed) {
+            last = "";
+            toast(t.sizeError);
+          }
+        });
     }
     const place = () => {
       if (!frame) frame = requestAnimationFrame(bounds);
@@ -115,43 +108,10 @@ export function Preview({ url, report, retry }: PreviewProps) {
     window.addEventListener("scroll", place, true);
     document.addEventListener("visibilitychange", place);
     document.addEventListener("transitionend", place);
-    function update(state: PreviewState) {
-      if (disposed || state.previewId !== previewId) return;
-      ready = !state.error;
-      setStatus(ready ? "ready" : "error");
-      report(state);
-      if (!ready) {
-        last = "";
-        void shell
-          .previewBounds({
-            previewId,
-            bounds: { x: 0, y: 0, width: 0, height: 0 },
-            visible: false,
-            zoom: 1,
-          })
-          .catch(() => {});
-      } else place();
-    }
-    const off = shell.subscribe((e) => {
-      if (e.type === "preview" && e.state.previewId === previewId) {
-        received = true;
-        update(e.state);
-      }
-    });
-    const close = () => void shell.previewClose({ previewId }).catch(() => {});
-    report(undefined);
-    void shell.previewOpen({ previewId, url }).then(
-      (state) => {
-        if (disposed) close();
-        else if (!received) update(state);
-      },
-      () => {
-        if (!disposed) setStatus("error");
-      },
-    );
+    placeNow.current = place;
+    place();
     return () => {
       disposed = true;
-      off();
       resize.disconnect();
       layers.disconnect();
       cancelAnimationFrame(frame);
@@ -159,24 +119,15 @@ export function Preview({ url, report, retry }: PreviewProps) {
       window.removeEventListener("scroll", place, true);
       document.removeEventListener("visibilitychange", place);
       document.removeEventListener("transitionend", place);
-      close();
+      void shell
+        .previewBounds({
+          previewId,
+          visible: false,
+          bounds: { x: 0, y: 0, width: 0, height: 0 },
+          zoom: factor.current,
+        })
+        .catch(() => {});
     };
-  }, [shell, url, report, toast]);
-  return (
-    <div className="web web-host" ref={host}>
-      {status === "opening" ? (
-        <Empty>
-          <Spinner />
-          {t.loading}
-        </Empty>
-      ) : (
-        status === "error" && (
-          <Empty>
-            {t.failed}
-            <Button onClick={retry}>{t.retry}</Button>
-          </Empty>
-        )
-      )}
-    </div>
-  );
+  }, [shell, previewId, toast]);
+  return <div className="web web-host" ref={host} />;
 }

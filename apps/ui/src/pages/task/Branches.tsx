@@ -2,6 +2,7 @@ import type { Task, Turn } from "@olivercode/contracts";
 import { useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { Dialog } from "../../app/Dialog.tsx";
+import { isAway, useAway } from "../../app/ownership.ts";
 import { currentRoute, go } from "../../app/route.ts";
 import { useApp, useStore } from "../../app/store.ts";
 import { useAction } from "../../composer/actions.ts";
@@ -97,6 +98,7 @@ export function ReturnConclusion({
           e.text.trim(),
       ),
   );
+  const away = useAway(original.taskId);
   if (
     task.state !== "completed" ||
     !turn ||
@@ -133,13 +135,13 @@ export function ReturnConclusion({
         current.undonePaths.length
       )
         throw new Error("changed");
-      if (currentRoute() !== route) return;
+      if (currentRoute() !== route || isAway(original.taskId)) return;
       appendConclusion(draft, result.text);
       go({ page: "task", taskId: original.taskId });
       draft.requestFocus(true);
     });
   return (
-    <Button size="sm" onClick={back} disabled={pending}>
+    <Button size="sm" onClick={back} disabled={pending || away}>
       {pending && <Spinner />}
       {t.backConclusion}
     </Button>

@@ -5,11 +5,13 @@ import "@xterm/xterm/css/xterm.css";
 import { type Ref, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
 import { composing, MenuItems } from "../../app/shared.tsx";
 import { Button, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, Sheet, useToast } from "../../kit/overlay.tsx";
 import { useAppearance } from "../../theme/Theme.tsx";
 import { openFileAt } from "../FilesPanel/location.ts";
+import { linkRoute } from "../WebPanel/address.ts";
 import { type Destination, destination, linkClick, linksFor } from "./links.ts";
 import { loginCode, pasteText } from "./loginInput.ts";
 import { findInTerminal, quoteTerminalSelection, selectedText } from "./selection.ts";
@@ -36,6 +38,7 @@ export function Console({
   ref?: Ref<ConsoleHandle>;
 }) {
   const client = useClient();
+  const { settings } = useSettings();
   const { terminal, shell, files } = client;
   const { colors, fonts } = useAppearance();
   const { terminalId, running, instance, projectDir, shellId, loginAgentId } = info;
@@ -48,6 +51,10 @@ export function Console({
   const resizeNow = useRef<() => void>(undefined);
   const [paste, setPaste] = useState<string>();
   const [target, setTarget] = useState<Destination>();
+  const webRoute =
+    target && "url" in target
+      ? linkRoute(target.url, login ? undefined : taskId, settings.browser.links)
+      : undefined;
   const [opening, setOpening] = useState(false);
   const [menu, setMenu] = useState<Anchor>();
   const [query, setQuery] = useState<string>();
@@ -112,7 +119,8 @@ export function Console({
     setOpening(true);
     const term = screen.current;
     try {
-      if ("url" in target) await shell.openUrl({ url: target.url });
+      if (webRoute) go(webRoute);
+      else if ("url" in target) await shell.openUrl({ url: target.url });
       else if (taskId && !login && shellId !== "wsl") {
         if ("outside" in target) go({ page: "task", taskId, panel: "files" });
         else {
@@ -465,7 +473,13 @@ export function Console({
             </Button>
             <Button disabled={opening} kind="primary" onClick={() => void open()}>
               {opening && <Spinner />}
-              {"outside" in target ? t.chooseFile : "url" in target ? t.openUrl : t.openFile}
+              {"outside" in target
+                ? t.chooseFile
+                : "url" in target
+                  ? webRoute
+                    ? "在软件里打开"
+                    : t.openUrl
+                  : t.openFile}
             </Button>
           </div>
         </Sheet>

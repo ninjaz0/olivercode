@@ -4,6 +4,7 @@ import { draftFor } from "../composer/draft.ts";
 import { words } from "../composer/text.ts";
 import { t } from "../pages/task/text.ts";
 import { appearanceMock } from "./appearance.ts";
+import { connectMock } from "./connect.ts";
 import { helpersMock } from "./delegates.ts";
 import { MockEngine } from "./engine.ts";
 import { filesMock } from "./files.ts";
@@ -69,6 +70,7 @@ export function sceneRoute(scene: string, mac = false): Route | undefined {
     split: "changes",
     note: "changes",
     web: "web",
+    webai: "web",
     files: "files",
     term: "terminal",
     tsplit: "terminal",
@@ -76,7 +78,7 @@ export function sceneRoute(scene: string, mac = false): Route | undefined {
   if (Object.hasOwn(panel, scene))
     return {
       page: "task",
-      taskId: "done",
+      taskId: scene === "webai" ? "form" : "done",
       panel: panel[scene],
       path: scene === "files" ? "脚本/价目.js" : undefined,
     };
@@ -215,6 +217,7 @@ export function createMockClient(): AppClient {
   const client: AppClient = {
     engine,
     git,
+    connect: connectMock(),
     forge: forgeMock(params, git, engine),
     appearance: appearanceMock(() => settings),
     ...helpersMock(engine.finishSecret.bind(engine)),

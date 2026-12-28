@@ -24,6 +24,13 @@ import { useKeys } from "../shortcuts/useKeys.ts";
 import { BatchRow } from "./BatchRow.tsx";
 import { folders, itemKey, pathKey, selectRange, taskList, toggle } from "./list.ts";
 import { type Bindings, useOrdering } from "./Ordering.tsx";
+import { useRows } from "./organize/gestures.ts";
+import { clear, defaults } from "./organize/model.ts";
+import { Preferences } from "./organize/Preferences.tsx";
+import { Row } from "./organize/Row.tsx";
+import { useRoots, useSections } from "./organize/Sections.tsx";
+import { o } from "./organize/text.ts";
+import { applyView, setFilter as setScope, useFilter } from "./organize/views.ts";
 import { go, useRoute } from "./route.ts";
 import { useSettings } from "./settings.tsx";
 import {
@@ -66,18 +73,33 @@ const TaskRow = memo(function TaskRow({
   ordering?: Bindings;
 }) {
   const { taskId: id } = task;
+  const {
+    settings: { organizer: prefs, sidebar },
+  } = useSettings();
+  const compact = sidebar.group === "folder" && prefs?.multiline === false;
+  const fields = prefs?.row ?? prefs?.suggestedRow;
+  const custom = compact || !!fields;
   return (
     <>
       <button
         type="button"
-        className={cx("row", current && "on", selected && "pick")}
+        className={cx("row", custom && "oc-custom", current && "on", selected && "pick")}
+        aria-label={custom ? task.title : undefined}
         aria-current={current ? "page" : undefined}
         aria-pressed={selecting ? selected : undefined}
         tabIndex={tab ? 0 : -1}
         data-task={id}
         {...ordering}
         title={ordering?.title ?? task.pending ?? task.progress?.label}
-        onClick={(e) => handle.current(id, e, "open")}
+        onAuxClick={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            go({ page: "task", taskId: id });
+          }
+        }}
+        onClick={(e) =>
+          e.altKey ? go({ page: "task", taskId: id }) : handle.current(id, e, "open")
+        }
         onKeyDown={(e) => {
           ordering?.onKeyDown(e);
           if (!e.defaultPrevented) handle.current(id, e, "keys");
@@ -91,21 +113,42 @@ const TaskRow = memo(function TaskRow({
             </span>
           </span>
         ) : (
-          <Avatar icon={agentIcon(task.agentId)} label={agentName(task.agentId)} />
+          !custom && <Avatar icon={agentIcon(task.agentId)} label={agentName(task.agentId)} />
         )}
-        <span
-          className={cx("el", (task.unread || task.state !== "completed") && "b")}
-          title={task.title}
-          dir={direction(task.title)}
-        >
-          <span className="pr-side-title">
-            <span className="el">{relativeLabel(task.workDir, task.title || text.untitled)}</span>
-            <TaskLink id={id} small />
-          </span>
-        </span>
-        <TaskTime task={task} />
-        <TaskStatus task={task} />
+        {custom ? (
+          <Row task={task} fields={fields} compact={compact} />
+        ) : (
+          <>
+            <span
+              className={cx("el", (task.unread || task.state !== "completed") && "b")}
+              title={task.title}
+              dir={direction(task.title)}
+            >
+              <span className="pr-side-title">
+                <span className="el">
+                  {relativeLabel(task.workDir, task.title || text.untitled)}
+                </span>
+                <TaskLink id={id} small />
+              </span>
+            </span>
+            <TaskTime task={task} />
+            <TaskStatus task={task} />
+          </>
+        )}
       </button>
+      {!selecting && (task.box === "snoozed" || task.box === "settled") && (
+        <span className="oc-hover">
+          <IconButton
+            icon="undo"
+            data-sweep={id}
+            size="sm"
+            label={text.restore}
+            disabled={busy}
+            tabIndex={-1}
+            onClick={(e) => handle.current(id, e, "settle")}
+          />
+        </span>
+      )}
       {!selecting && task.box === "active" && (
         <span className="oc-hover">
           <IconButton
@@ -120,6 +163,7 @@ const TaskRow = memo(function TaskRow({
             icon="check"
             size="sm"
             label={text.settle}
+            data-sweep={id}
             disabled={busy}
             tabIndex={-1}
             onClick={(e) => handle.current(id, e, "settle")}
@@ -153,12 +197,38 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
   const [focus, setFocus] = useState<string>();
   const anchor = useRef<string>(undefined);
   const area = useRef<HTMLDivElement>(null);
+  const current = route.page === "task" ? route.taskId : undefined;
+  const [limit, expand] = useState(40);
+  const prefs = settings.organizer ?? defaults;
+  const [preferences, customize] = useState<"row" | "view">();
+  const scope = useFilter();
+  const compact = sidebar.group === "folder" && !prefs.multiline;
+  const filtered = !!(scope.search || scope.unread);
+  const roots = useRoots(sidebar.group === "folder", prefs);
   const rows = useMemo(
     () =>
-      taskList({ tasks, projects, groups }, sidebar, settings.folderOrder === "manual", expanded),
-    [tasks, groups, projects, sidebar, settings.folderOrder, expanded],
+      taskList({ tasks, projects, groups }, sidebar, settings.folderOrder === "manual", expanded, {
+        prefs,
+        filter: scope,
+        current,
+        limit,
+        roots,
+      }),
+    [
+      tasks,
+      groups,
+      projects,
+      sidebar,
+      settings.folderOrder,
+      expanded,
+      prefs,
+      scope,
+      current,
+      limit,
+      roots,
+    ],
   );
-  const order = useOrdering(rows, selection, setSelection);
+  const order = useOrdering(rows, selection, setSelection, offerUndo);
   const positions = useMemo(() => {
     const map = new Map<string, number>();
     rows.forEach((r, i) => {
@@ -168,14 +238,16 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
   }, [rows]);
   const selected = [...selection].filter((id) => positions.has(id));
   const selecting = selected.length > 0;
-  const current = route.page === "task" ? route.taskId : undefined;
   const actions = useTaskMenu({
     mac,
     onSaveTool,
+    nudge: order.nudge,
     offerUndo,
     onFinished: (ids) => setSelection(new Set(ids)),
   });
   const { busy } = actions;
+  const sweep = useRows(positions, actions, offerUndo);
+  const sections = useSections(rows, actions, order, offerUndo);
   useEffect(() => {
     if (!current || busy || !keys.map.settle) return;
     function settle(event: globalThis.KeyboardEvent) {
@@ -199,19 +271,22 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
     getItemKey: (i) => itemKey(rows[i] as (typeof rows)[number]),
     estimateSize: (i) =>
       rows[i] && ("taskId" in rows[i] || rows[i].batch)
-        ? settings.textSize === "large"
-          ? 59
-          : 56
+        ? compact && "taskId" in rows[i]
+          ? 38
+          : settings.textSize === "large"
+            ? 59
+            : 56
         : settings.textSize === "large"
           ? 35
           : 32,
     overscan: 3,
   });
-  const measured = useRef(settings.textSize);
+  const heightKey = settings.textSize + String(compact);
+  const measured = useRef(heightKey);
   useLayoutEffect(() => {
-    if (measured.current !== settings.textSize) list.measure();
-    measured.current = settings.textSize;
-  }, [list, settings.textSize]);
+    if (measured.current !== heightKey) list.measure();
+    measured.current = heightKey;
+  }, [list, heightKey]);
   // Also reveal tasks opened from the waiting menu, search or a notification.
   const revealed = useRef<string>(undefined);
   useLayoutEffect(() => {
@@ -278,7 +353,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
       return;
     }
     if (action === "settle") {
-      actions.move([id], { box: "settled" });
+      actions.move([id], { box: tasks.get(id)?.box === "active" ? "settled" : "active" });
       return;
     }
     if (action === "open") {
@@ -347,48 +422,54 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
         </Button>
         <IconButton icon="search" label={text.search} onClick={search} />
       </div>
-      <nav className="tiles oc-tiles" aria-label={text.pages}>
+      <nav className={cx("tiles oc-tiles", !!prefs.entries && "oc-chosen")} aria-label={text.pages}>
         {(
-          [
-            { page: "auto", icon: "flow" },
-            { page: "usage", icon: "chart" },
-          ] as const
-        ).map(({ page, icon }) => (
+          prefs.entries ??
+          (["auto", "usage", "pr", "issues"] as const).filter(
+            (page) =>
+              (page !== "pr" || route.page === "pr" || pulls) &&
+              (page !== "issues" || route.page === "issues" || trackers),
+          )
+        ).map((page) => (
           <button
             type="button"
             key={page}
-            className={cx(route.page === page && "on")}
+            className={cx(page === "pr" && "pr-tile", route.page === page && "on")}
             aria-current={route.page === page ? "page" : undefined}
             onClick={() => go({ page })}
           >
-            <Icon name={icon} />
-            {text[page]}
+            <Icon
+              name={
+                (
+                  {
+                    auto: "flow",
+                    usage: "chart",
+                    pr: "merge",
+                    issues: "issue",
+                    board: "c2",
+                    tools: "cube",
+                  } as const
+                )[page]
+              }
+            />
+            {page === "pr" ? pr.title : text[page]}
           </button>
         ))}
-        {(route.page === "pr" || pulls) && (
-          <button
-            type="button"
-            className={cx("pr-tile", route.page === "pr" && "on")}
-            aria-current={route.page === "pr" ? "page" : undefined}
-            onClick={() => go({ page: "pr" })}
-          >
-            <Icon name="merge" />
-            {pr.title}
-          </button>
-        )}
-        {(route.page === "issues" || trackers) && (
-          <button
-            type="button"
-            className={cx(route.page === "issues" && "on")}
-            aria-current={route.page === "issues" ? "page" : undefined}
-            onClick={() => go({ page: "issues" })}
-          >
-            <Icon name="issue" />
-            {text.issues}
-          </button>
-        )}
       </nav>
-      <div className="lst" ref={area}>
+      {filtered && (
+        <Button
+          size="sm"
+          className="oc-filtered"
+          aria-label={o.clear}
+          onClick={() => setScope(clear)}
+        >
+          <span className="el">
+            {[scope.search, scope.unread && o.unread].filter(Boolean).join(" · ")}
+          </span>
+          <Icon name="x" size="s" />
+        </Button>
+      )}
+      <div className="lst" ref={area} {...sweep.handlers}>
         {!rows.length && <Empty>{hidden.size ? text.noVisible : text.noTask}</Empty>}
         <div className="oc-items" style={{ height: list.getTotalSize() }}>
           {visible.map((v) => {
@@ -413,13 +494,20 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
             return (
               <div
                 className="oc-item"
+                data-sweep-active={"taskId" in row && sweep.range.has(row.taskId) ? "" : undefined}
                 key={v.key}
                 style={{ height: v.size, transform: `translateY(${v.start}px)` }}
               >
                 {"taskId" in row ? (
                   <TaskRow
                     task={row}
-                    ordering={sidebar.group === "group" ? order.bindings(row) : undefined}
+                    ordering={
+                      sidebar.group === "group" && prefs.sort === "default"
+                        ? order.bindings(row)
+                        : sidebar.group === "folder"
+                          ? sections.projectDrag(row)
+                          : undefined
+                    }
                     current={row.taskId === current}
                     selecting={selecting}
                     selected={selection.has(row.taskId)}
@@ -448,15 +536,12 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
                   >
                     {title}
                   </button>
-                ) : row.groupId !== undefined ? (
-                  <button
-                    type="button"
-                    className="gh"
-                    {...order.bindings(row)}
-                    onClick={order.hint}
-                  >
-                    {title}
+                ) : row.load ? (
+                  <button type="button" className="gh bl" onClick={() => expand((n) => n + 40)}>
+                    {o.more} · {row.length}
                   </button>
+                ) : row.groupId !== undefined || row.path ? (
+                  sections.render(row)
                 ) : (
                   <div className="gh">{title}</div>
                 )}
@@ -518,7 +603,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
             size="sm"
             icon="filter"
             label={text.filter}
-            aria-pressed={!!hidden.size}
+            aria-pressed={!!hidden.size || filtered}
             onClick={(e) => setFilter(anchorOf(e.currentTarget))}
           />
           <IconButton
@@ -529,6 +614,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
           />
         </div>
       )}
+      {preferences && <Preferences initialTab={preferences} close={() => customize(undefined)} />}
       {filter && (
         <Popover
           label={text.filter}
@@ -537,6 +623,49 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
           onClose={() => setFilter(undefined)}
         >
           <MenuItems label={text.filter}>
+            {(["view", "row"] as const).map((tab) => (
+              <button
+                type="button"
+                className="mi"
+                key={tab}
+                onClick={() => {
+                  setFilter(undefined);
+                  customize(tab);
+                }}
+              >
+                {tab === "view" ? o.view : o.customize}
+              </button>
+            ))}
+            {prefs.views.slice(0, 4).map((v) => (
+              <button
+                type="button"
+                key={v.id}
+                className="mi el"
+                onClick={async () => {
+                  if (await save(applyView(settings, v))) {
+                    setScope(v);
+                    setFilter(undefined);
+                  }
+                }}
+              >
+                {v.name}
+              </button>
+            ))}
+            <div className="sep" />
+            {sidebar.group === "folder" &&
+              [...tasks.values()].some((t) => t.box === "archived") && (
+                <button
+                  type="button"
+                  className="mi"
+                  aria-pressed={expanded.has("archived")}
+                  onClick={() => {
+                    setExpanded(toggle(expanded, "archived"));
+                    setFilter(undefined);
+                  }}
+                >
+                  {o.archived}
+                </button>
+              )}
             <div className="lab">{text.folder}</div>
             {hidden.size > 0 && (
               <button
@@ -578,6 +707,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
           </MenuItems>
         </Popover>
       )}
+      {sections.layer}
       {order.dialog}
       {actions.layer}
     </aside>

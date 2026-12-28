@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { WorkspaceCommand } from "../../shortcuts/navigation.ts";
 
-export type TabKeys = { cycle(reverse: boolean): boolean };
+export type TabKeys = { reopen(): boolean; cycle(reverse: boolean): boolean };
 const selector = ".win > :is(.hd,.oc-tabs,.side,main,.right)";
 const visible = (el: HTMLElement) =>
   el.getClientRects().length > 0 &&

@@ -79,7 +79,19 @@ export function usePreferenceGroups(
   props: Props,
 ): Omit<
   Catalog,
-  "git" | "issues" | "project" | "proj" | "ai" | "wt" | "voice" | "arc" | "health" | "mnt" | "about"
+  | "git"
+  | "web"
+  | "issues"
+  | "project"
+  | "proj"
+  | "ai"
+  | "wt"
+  | "mcp"
+  | "voice"
+  | "arc"
+  | "health"
+  | "mnt"
+  | "about"
 > {
   const { settings: s, save, agents, ask, space, trusted } = props;
   const toast = useToast();
@@ -215,6 +227,8 @@ export function usePreferenceGroups(
           s.confirmCloseTerminal,
           (v) => void save({ confirmCloseTerminal: v }),
         ),
+        toggle(w.beforeArchive, s.confirmArchive, (v) => void save({ confirmArchive: v })),
+        toggle(w.beforeUnpin, s.confirmUnpin, (v) => void save({ confirmUnpin: v })),
         choice(
           w.quit,
           s.quitShortcut,

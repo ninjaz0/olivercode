@@ -58,6 +58,9 @@ test("慢回执不能清掉新文字或附件，重来不丢旧草稿", () => {
 test("只认光标前独立的 @ 或开头的 /，选字回车走输入法", () => {
   assert.deepEqual(triggerAt("参考 @价目 继续", 6), { symbol: "@", from: 3, to: 6, query: "价目" });
   assert.equal(triggerAt("a@b", 3), undefined);
+  assert.deepEqual(triggerAt("使用 $总结", 6), { symbol: "$", from: 3, to: 6, query: "总结" });
+  assert.deepEqual(triggerAt(":总结", 3), { symbol: ":", from: 0, to: 3, query: "总结" });
+  assert.equal(triggerAt("14:25", 5), undefined);
   assert.equal(triggerAt("D:/目录", 5), undefined);
   assert.deepEqual(triggerAt("/填表", 3), { symbol: "/", from: 0, to: 3, query: "填表" });
   assert.ok(isComposing({ keyCode: 229, isComposing: false }));

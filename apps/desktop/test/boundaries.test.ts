@@ -48,6 +48,14 @@ test("密钥不能走普通调用，专用通道拒绝其他服务和文件授�
   assert.ok(!HostMessage.safeParse({ ...envelope, grants: {} }).success);
   assert.ok(!HostMessage.safeParse({ ...envelope, type: "call", grants: {} }).success);
   assert.ok(!HostMessage.safeParse({ ...envelope, call: { ...call, service: "files" } }).success);
+  const save = {
+    service: "connect",
+    method: "save",
+    input: { planId: "plan", values: [{ name: "VALUE", value: "fake-only" }] },
+  };
+  assert.ok(HostMessage.safeParse({ ...envelope, call: save }).success);
+  assert.ok(!HostMessage.safeParse({ ...envelope, type: "call", grants: {}, call: save }).success);
+  assert.ok(!HostMessage.safeParse({ ...envelope, call: { ...save, method: "probe" } }).success);
   assert.throws(() => parseEvent({ service: "secrets", event: input }));
   assert.deepEqual(
     await respond(call, async () => {
@@ -97,6 +105,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
   );
   assert.deepEqual(Object.keys(client).sort(), [
     "appearance",
+    "connect",
     "delegates",
     "engine",
     "files",

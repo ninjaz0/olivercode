@@ -1,3 +1,4 @@
+import { o } from "../app/organize/text.ts";
 import { text } from "../app/text.ts";
 import { flow } from "../app/workflows.ts";
 import { words } from "../composer/text.ts";
@@ -40,6 +41,10 @@ export const shortcuts = [
   row("scratch", text.scratch, common, "Mod+Alt+N"),
   row("background", text.background, common, "Mod+Enter", fresh),
   row("search", text.search, common, "Mod+K"),
+  row("projects", o.projectSearch, common, "Mod+P"),
+  row("recentTasks", o.recentTasks, common, "Mod+E"),
+  row("copyTaskLink", o.copyLink, doing, "Mod+Shift+L", work),
+  row("copyPullLink", o.copyPull, doing, "Mod+Alt+L", work),
   row("find", text.find, common, "Mod+F", work),
   row("task", text.task, common, "Mod+1"),
   row("board", text.board, common, "Mod+2"),

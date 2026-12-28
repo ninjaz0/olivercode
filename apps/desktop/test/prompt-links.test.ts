@@ -96,3 +96,23 @@ test("Windows 登记仅限打包版主动启用，关闭时不删除已改由另
   assert.equal(changes, 3);
   assert.equal(registered, "b");
 });
+
+import { parseTaskUrl, taskUrl } from "@olivercode/contracts";
+
+test("任务直达链接只导航，不改变草稿或附加命令", () => {
+  const app = new EventEmitter(),
+    queue = promptInbox(),
+    seen: string[] = [];
+  const id = "一个任务?+#";
+  queue.listen(
+    app,
+    [taskUrl(id)],
+    () => assert.fail(),
+    (taskId) => seen.push(taskId),
+  );
+  assert.deepEqual(seen, [id]);
+  assert.equal(parseTaskUrl(taskUrl(id)), id);
+  for (const invalid of ["&send=1", "&id=x", "#cmd"])
+    assert.equal(parseTaskUrl(taskUrl(id) + invalid), undefined);
+  assert.equal(queue.read().item, null);
+});

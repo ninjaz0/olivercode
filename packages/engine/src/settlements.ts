@@ -10,7 +10,13 @@ type Confirm = Extract<EngineCommand, { type: "confirm_settlement" }>;
 type Undo = Extract<EngineCommand, { type: "undo_settlement" }>;
 type Preview = { days: number; expires: number; revisions: Map<string, string> };
 
+export interface SettlementPolicy {
+  allowed(id: string, merged: boolean): boolean;
+  listen(fn: (merged?: Set<string>) => Promise<void>): () => void;
+}
 export class Settlements {
+  private readonly policy?: SettlementPolicy;
+  private unsubscribe?: () => void;
   private readonly ledger: Ledger;
   private readonly changing: Set<string>;
   private readonly copies: () => Promise<Response>;
@@ -20,7 +26,13 @@ export class Settlements {
   private days = 0;
   private generation = 0;
   private closed = false;
-  constructor(ledger: Ledger, changing: Set<string>, copies: () => Promise<Response>) {
+  constructor(
+    ledger: Ledger,
+    changing: Set<string>,
+    copies: () => Promise<Response>,
+    policy?: SettlementPolicy,
+  ) {
+    this.policy = policy;
     this.ledger = ledger;
     this.changing = changing;
     this.copies = copies;
@@ -49,15 +61,30 @@ export class Settlements {
           this.running = undefined;
         });
     };
+    this.unsubscribe = this.policy?.listen(async (merged) => {
+      if (!merged) return tick();
+      while (this.running) await this.running;
+      if (this.closed) return;
+      this.running = this.apply(undefined, undefined, merged)
+        .then(
+          () => {},
+          () => {},
+        )
+        .finally(() => {
+          this.running = undefined;
+        });
+      await this.running;
+    });
     this.timer = setInterval(tick, 30 * 60000).unref();
     tick();
   }
   async close() {
     this.closed = true;
+    this.unsubscribe?.();
     clearInterval(this.timer);
     await this.running;
   }
-  private eligible(days: number, clean?: Set<string>) {
+  private eligible(days: number, clean?: Set<string>, merged?: Set<string>) {
     const { db } = this.ledger;
     const all = db.all("tasks");
     const parents = busyParents(all, this.changing);
@@ -69,6 +96,8 @@ export class Settlements {
     const cutoff = Date.now() - days * day;
     return all.filter(
       (t) =>
+        (!merged || merged.has(t.taskId)) &&
+        (!this.policy || this.policy.allowed(t.taskId, !!merged)) &&
         !t.sideOf &&
         !t.delegate &&
         !parents.has(t.taskId) &&
@@ -92,10 +121,12 @@ export class Settlements {
           (t.workspace?.state === "ready" && (!clean || clean.has(pathKey(t.workDir))))),
     );
   }
-  private async cleanCopies(days: number) {
+  private async cleanCopies(days: number, merged?: Set<string>) {
     const clean = new Set<string>();
     if (
-      this.eligible(days).some((t) => t.workspace?.kind === "copy" && t.workspace.state === "ready")
+      this.eligible(days, undefined, merged).some(
+        (t) => t.workspace?.kind === "copy" && t.workspace.state === "ready",
+      )
     ) {
       const result = await this.copies();
       if (result.type === "copies")
@@ -155,13 +186,14 @@ export class Settlements {
     if (!receipt) throw new Error("stale_preview");
     return receipt;
   }
-  private async apply(command?: Confirm, preview?: Preview) {
-    const { ledger, days, generation } = this;
-    const clean = await this.cleanCopies(days);
+  private async apply(command?: Confirm, preview?: Preview, merged?: Set<string>) {
+    const { ledger, generation } = this;
+    const days = merged ? 0 : this.days;
+    const clean = await this.cleanCopies(days, merged);
     if (
       this.closed ||
       generation !== this.generation ||
-      (preview ? preview.expires <= Date.now() : !this.enabled())
+      (preview ? preview.expires <= Date.now() : !merged && !this.enabled())
     )
       return;
     return ledger.db.transaction(() => {
@@ -169,7 +201,7 @@ export class Settlements {
       const settlementId = randomUUID();
       const affected: string[] = [];
       const now = Date.now();
-      for (const task of this.eligible(days, clean)) {
+      for (const task of this.eligible(days, clean, merged)) {
         if (preview && preview.revisions.get(task.taskId) !== this.revision(task)) continue;
         ledger.saveTask(
           { ...task, box: "settled", settledBy: settlementId, settledAt: now },

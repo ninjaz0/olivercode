@@ -1,15 +1,12 @@
-import type { AppSettings, Task } from "@olivercode/contracts";
+import type { AppSettings, Organizer, Task } from "@olivercode/contracts";
 import { type Batch, batches } from "./batches.ts";
+import { clear, defaults, type Filter, scope } from "./organize/model.ts";
+import { pathKey } from "./organize/paths.ts";
 import { isWaiting } from "./status.ts";
 import type { AppState } from "./store.ts";
 import { text } from "./text.ts";
 
-// A drive root or a UNC path identifies Windows even in a browser on another OS.
-export function pathKey(path: string) {
-  return /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path)
-    ? path.replaceAll("/", "\\").replace(/\\+$/, "").toLowerCase()
-    : path.replace(/\/+$/, "") || "/";
-}
+export { pathKey };
 export function folderName(path: string) {
   return (
     path
@@ -43,13 +40,19 @@ export function folders({ tasks, projects }: Pick<Lists, "projects" | "tasks">, 
     (a, b) => Number(b.pinned) - Number(a.pinned) || (manual ? 0 : b.at - a.at),
   );
 }
-type Heading = {
+export type Heading = {
+  members?: Task[];
+  urgent?: number;
+  collapsed?: boolean;
+  load?: "settled" | "archived";
+  paths?: string[];
+  section?: "settled" | "archived" | "snoozed";
   key: string;
   title: string;
   length: number;
   icon?: "folder" | "list";
   batch?: Batch;
-  fold?: "settled" | "snoozed";
+  fold?: "settled" | "snoozed" | "archived";
   path?: string;
   groupId?: string | null;
 };
@@ -63,10 +66,34 @@ export function taskList(
   sidebar: AppSettings["sidebar"],
   manual: boolean,
   expanded: ReadonlySet<string>,
+  options: {
+    prefs?: Organizer;
+    current?: string;
+    filter?: Filter;
+    limit?: number;
+    roots?: ReadonlyMap<string, string>;
+  } = {},
 ) {
-  const { group, hiddenFolders } = sidebar;
-  const hidden = new Set(hiddenFolders.map(pathKey));
-  const grouped = batches(lists.tasks);
+  const { group } = sidebar;
+  const { prefs = defaults, current, filter = clear, limit = 40, roots } = options;
+  const visible = scope(sidebar, filter);
+  const filtered = new Map([...lists.tasks].filter(([, t]) => visible(t)));
+  const grouped = batches(filtered);
+  const outside = new Set(prefs.outside);
+  const collapsed = new Set(prefs.collapsed);
+  const waitingParents = new Set(
+    [...lists.tasks.values()].flatMap((t) =>
+      t.delegate && isWaiting(t) ? [t.delegate.rootTaskId] : [],
+    ),
+  );
+
+  const otherGroups = new Set<string>();
+  const projectKey = (path: string) => {
+    const key = pathKey(path);
+    return (prefs.badges[`folder-${key}`]?.grouping ?? prefs.grouping) === "repository"
+      ? (roots?.get(key) ?? path)
+      : path;
+  };
   if (group === "group") {
     // Collapse a batch only if doing so respects its members' chosen positions.
     for (const [id, batch] of grouped) {
@@ -86,18 +113,30 @@ export function taskList(
   const sections = new Map<string, Task[]>();
   const rows: ListItem[] = [];
   const paths = new Map<string, string>();
-  if (group === "folder")
-    for (const f of folders(lists, manual)) paths.set(pathKey(f.path), f.path);
-  for (const t of lists.tasks.values()) {
-    if (t.delegate || t.sideOf || t.box === "archived" || hidden.has(pathKey(t.projectDir)))
-      continue;
+  const members = new Map<string, Set<string>>();
+  function project(path: string) {
+    const root = projectKey(path),
+      id = pathKey(root);
+    if (!paths.has(id)) paths.set(id, root);
+    const set = members.get(id) ?? new Set<string>();
+    set.add(path);
+    members.set(id, set);
+    return id;
+  }
+  if (group === "folder") {
+    const hidden = new Set(sidebar.hiddenFolders.map(pathKey));
+    for (const f of folders(lists, manual)) if (!hidden.has(pathKey(f.path))) project(f.path);
+  }
+  for (const t of filtered.values()) {
+    if (t.delegate || t.sideOf) continue;
+    if (t.groupId && t.box !== "active") otherGroups.add(t.groupId);
+    if (t.box === "archived" && group !== "folder") continue;
     const batch = t.box === "active" && t.batchId ? grouped.get(t.batchId) : undefined;
     if (batch && batch.first !== t) continue;
     let key: string = t.box;
     if (t.box === "active") {
       if (group === "folder") {
-        key = `folder-${pathKey(t.projectDir)}`;
-        if (!paths.has(pathKey(t.projectDir))) paths.set(pathKey(t.projectDir), t.projectDir);
+        key = `folder-${project(t.projectDir)}`;
       } else if (group === "group")
         key = t.groupId && lists.groups.has(t.groupId) ? `group-${t.groupId}` : "other";
       else if (batch)
@@ -116,7 +155,9 @@ export function taskList(
             : isWaiting(t)
               ? "waiting"
               : t.state === "running" || t.state === "queued"
-                ? "doing"
+                ? outside.has(t.taskId)
+                  ? "other"
+                  : "doing"
                 : t.state === "completed"
                   ? "completed"
                   : "stopped";
@@ -128,31 +169,107 @@ export function taskList(
   function add(
     key: string,
     title: string,
-    options: Partial<Pick<Heading, "icon" | "fold" | "path" | "groupId">> = {},
+    options: Partial<
+      Pick<Heading, "icon" | "fold" | "path" | "groupId" | "paths" | "section">
+    > = {},
   ) {
     const tasks = sections.get(key) ?? [];
     if (
       !tasks.length &&
-      (options.groupId === undefined || (options.groupId === null && !lists.groups.size))
+      (options.groupId === undefined ||
+        (options.groupId === null &&
+          (!lists.groups.size || filter.search || filter.unread || sidebar.hiddenFolders.length)) ||
+        (options.groupId &&
+          (otherGroups.has(options.groupId) ||
+            filter.search ||
+            filter.unread ||
+            sidebar.hiddenFolders.length)))
     )
       return;
-    rows.push({ key, title, length: tasks.length, ...options });
+    const children = tasks.flatMap(
+      (t) => (t.box === "active" && t.batchId && grouped.get(t.batchId)?.members) || [t],
+    );
+    const canFold = options.groupId !== undefined || !!options.path;
+    const folded = canFold && collapsed.has(key);
+    rows.push({
+      key,
+      title,
+      length: children.length,
+      ...options,
+      members: children,
+      collapsed: canFold ? folded : undefined,
+      urgent: children.filter(
+        (t) => isWaiting(t) || waitingParents.has(t.taskId) || t.state === "failed",
+      ).length,
+    });
     if (options.fold && !expanded.has(options.fold)) return;
-    for (const task of tasks.sort(
-      options.groupId !== undefined
+    if (folded) {
+      const here = children.find((t) => t.taskId === current);
+      if (here) rows.push(here);
+      return;
+    }
+    if (options.fold && (group === "group" || options.fold === "archived")) {
+      const groups = new Map<string, Task[]>();
+      for (const task of tasks) {
+        const name = group === "group" ? (task.groupId ?? "") : project(task.projectDir);
+        const list = groups.get(name) ?? [];
+        list.push(task);
+        groups.set(name, list);
+      }
+      let shown = 0;
+      for (const [id, bucket] of groups) {
+        const sub = `${options.fold}-${group === "group" ? "group-" : "folder-"}${id}`;
+        sections.set(sub, bucket);
+        if (group === "group")
+          add(sub, lists.groups.get(id)?.name ?? text.noGroup, {
+            icon: "list",
+            groupId: id || null,
+            section: options.fold,
+          });
+        else
+          add(sub, folderName(paths.get(id) ?? id), {
+            icon: "folder",
+            path: paths.get(id),
+            paths: [...(members.get(id) ?? [])],
+            section: options.fold,
+          });
+        shown += bucket.length;
+        if (shown >= limit && shown < tasks.length && options.fold !== "snoozed") {
+          rows.push({
+            key: `more-${key}`,
+            length: tasks.length - shown,
+            title: "",
+            load: options.fold,
+          });
+          break;
+        }
+      }
+      return;
+    }
+    const sorted = tasks.sort(
+      options.groupId !== undefined && prefs.sort === "default"
         ? byOrder
         : (a, b) =>
             Number(b.pinned) - Number(a.pinned) ||
-            (b.pinnedAt ?? b.updatedAt) - (a.pinnedAt ?? a.updatedAt),
-    )) {
+            (prefs.sort === "created"
+              ? b.createdAt - a.createdAt
+              : prefs.sort === "recent"
+                ? b.updatedAt - a.updatedAt
+                : (b.pinnedAt ?? b.updatedAt) - (a.pinnedAt ?? a.updatedAt)),
+    );
+    for (const task of sorted) {
+      if (options.fold === "settled" && task === sorted[limit]) {
+        rows.push({ key: `more-${key}`, length: tasks.length - limit, title: "", load: "settled" });
+        break;
+      }
       const batch = task.box === "active" && task.batchId ? grouped.get(task.batchId) : undefined;
       if (!batch) {
         rows.push(task);
         continue;
       }
-      const key = `batch-${batch.id}`;
-      rows.push({ key, title: task.title, length: batch.members.length, batch });
-      if (expanded.has(key)) rows.push(...batch.members);
+      const batchKey = `batch-${batch.id}`;
+      rows.push({ key: batchKey, title: task.title, length: batch.members.length, batch });
+      if (expanded.has(batchKey)) rows.push(...batch.members);
     }
   }
   if (group === "progress") {
@@ -163,11 +280,21 @@ export function taskList(
       add(`group-${g.groupId}`, g.name, { icon: "list", groupId: g.groupId });
     add("other", text.noGroup, { groupId: null });
   } else {
-    for (const [key, path] of paths)
-      add(`folder-${key}`, folderName(path), { icon: "folder", path });
+    const rank = new Map(prefs.order.map((key, i) => [key, i]));
+    const dirs = [...paths];
+    if (manual) dirs.sort(([a], [b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
+    for (const [key, path] of dirs)
+      add(`folder-${key}`, folderName(path), {
+        icon: "folder",
+        path,
+        paths: [...(members.get(key) ?? [])],
+      });
   }
+  if (group === "progress") add("other", text.otherTasks);
   add("snoozed", text.snoozed, { fold: "snoozed" });
   add("settled", text.settled, { fold: "settled" });
+  if (group === "folder" && expanded.has("archived"))
+    add("archived", text.archivedProjects, { fold: "archived" });
   return rows;
 }
 export function selectRange(ids: string[], anchor: string | undefined, id: string) {

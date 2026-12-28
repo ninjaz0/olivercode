@@ -3,7 +3,10 @@ import Markdown from "react-markdown";
 import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { useClient } from "../../app/client.tsx";
+import { currentRoute, go } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { linkRoute } from "../../panels/WebPanel/address.ts";
 import { useFormatted } from "../../render/Formula.tsx";
 import { CopyTable } from "./CopyAnswer.tsx";
 import { typography } from "./direction.ts";
@@ -15,6 +18,7 @@ export const MarkdownText = memo(function MarkdownText({ text }: { text: string 
   const formatted = useFormatted(text);
   const { shell } = useClient();
   const toast = useToast();
+  const { settings } = useSettings();
   if (text.length > 32768) return <LongText text={text} renderSlice={formatted.page} />;
   return (
     <div className="say oc-say">
@@ -32,7 +36,16 @@ export const MarkdownText = memo(function MarkdownText({ text }: { text: string 
                 className="bl oc-link"
                 type="button"
                 title={url}
-                onClick={() => void shell.openUrl({ url }).catch(() => toast(t.openFailed))}
+                onClick={() => {
+                  const r = currentRoute();
+                  const target = linkRoute(
+                    url,
+                    r.page === "task" ? r.taskId : undefined,
+                    settings.browser.links,
+                  );
+                  if (target) go(target);
+                  else void shell.openUrl({ url }).catch(() => toast(t.openFailed));
+                }}
               >
                 {children}
               </button>

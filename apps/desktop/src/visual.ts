@@ -13,7 +13,12 @@ export function applyVisualTheme(parent: BrowserWindow, dark: boolean) {
   charts.get(parent)?.(dark);
 }
 
-export function visualHandlers(parent: BrowserWindow, save: Save): Methods {
+export function visualHandlers(
+  parent: BrowserWindow,
+  save: Save,
+): Methods & {
+  showApp(html: string, dark: boolean): Promise<{ ok: true }>;
+} {
   let current: BrowserWindow | undefined;
   const partition = session.fromPartition(`chart-${randomUUID()}`, { cache: false });
   lockSession(partition);
@@ -32,9 +37,8 @@ export function visualHandlers(parent: BrowserWindow, save: Save): Methods {
   parent.webContents.on("did-start-navigation", (e) => {
     if (e.isMainFrame && !e.isSameDocument) close();
   });
-  return {
-    async showVisual({ visual, dark }) {
-      const html = visualPage(visual, dark);
+  const viewer = {
+    async showDocument(html: string, dark: boolean) {
       if (Buffer.byteLength(html) > 256 * 1024) throw new ServiceError("invalid_visual");
       close();
       const win = new BrowserWindow({
@@ -90,13 +94,26 @@ export function visualHandlers(parent: BrowserWindow, save: Save): Methods {
             .catch(() => "");
         });
         win.show();
-        return { ok: true };
+        return { ok: true as const };
       } catch {
         destroy();
         throw new ServiceError("visual_failed");
       } finally {
         if (current === win || !current) documentURL = undefined;
       }
+    },
+  };
+  return {
+    showApp(html, dark) {
+      const policy =
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; object-src 'none'";
+      return viewer.showDocument(
+        `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${html}`,
+        dark,
+      );
+    },
+    async showVisual({ visual, dark }) {
+      return viewer.showDocument(visualPage(visual, dark), dark);
     },
     async saveVisual({ data }) {
       const bytes = Buffer.from(data, "base64");

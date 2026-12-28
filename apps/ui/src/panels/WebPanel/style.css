@@ -63,3 +63,197 @@
     grid-template-columns: 1fr;
   }
 }
+.web-banner {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  background: var(--bluebg);
+  color: var(--blueink);
+  padding: 4px 8px;
+}
+.web-menu select {
+  color: var(--ink);
+  background: var(--bg2);
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.web-tabs,
+.web-strip,
+.web-tab,
+.web-tools,
+.web-menu {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.web-tabs,
+.web-tools,
+.web-menu {
+  border-bottom: 1px solid var(--line2);
+  padding: 4px 8px;
+  flex: none;
+}
+.web-strip {
+  flex: 1;
+  overflow: auto;
+  scrollbar-width: thin;
+}
+.web-tab {
+  min-width: 86px;
+  max-width: 162px;
+  border-radius: 9px;
+  padding-left: 8px;
+  color: var(--ink2);
+  flex-shrink: 0;
+}
+.web-tab.active {
+  background: var(--bg3);
+  color: var(--ink);
+  font-weight: 600;
+}
+.web-tab .el {
+  flex: 1;
+  text-align: left;
+  height: 26px;
+}
+.web-menu,
+.web-tools {
+  flex-wrap: wrap;
+  max-height: 165px;
+  overflow: auto;
+}
+.web-panel .web-tools input {
+  width: 64px;
+  border: 1px solid var(--line);
+  padding: 4px;
+  border-radius: 7px;
+  background: var(--bg);
+}
+.web-panel .web-find input {
+  min-width: 0;
+}
+.web-panel.web-float {
+  position: fixed;
+  inset: 78px 20px auto auto;
+  width: min(510px, 55vw);
+  height: min(650px, 70vh);
+  background: var(--bg);
+  box-shadow: var(--shadow);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  overflow: hidden;
+  z-index: 12;
+}
+.web-panel.web-left {
+  right: auto;
+  left: 20px;
+}
+.web-page {
+  position: relative;
+}
+.web-docked {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+}
+@container (width < 405px) {
+  .web-panel .web-address .seg {
+    display: none;
+  }
+}
+.web-panel .web-address .addr {
+  min-width: 48px;
+}
+.web-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 90vh;
+}
+.web-editor .f {
+  gap: 8px;
+}
+.web-editor select {
+  max-width: 44%;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--ink);
+  background: var(--bg2);
+  border: 1px solid var(--line);
+}
+.web-frame {
+  position: relative;
+  width: fit-content;
+  align-self: center;
+  cursor: crosshair;
+  touch-action: none;
+}
+.web-frame img,
+.web-frame canvas {
+  display: block;
+  max-height: 58vh;
+  max-width: 100%;
+}
+.web-frame span {
+  position: absolute;
+  border: 2px solid var(--blue);
+  pointer-events: none;
+  background: var(--bluebg);
+  opacity: 0.72;
+}
+
+.web-grant,
+.web-handoff {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.web-grant > span,
+.web-draft {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.web-draft {
+  max-height: 75px;
+  overflow: auto;
+}
+.web-activity {
+  margin: 6px 0;
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  color: var(--ink);
+  line-height: 1.5;
+  max-height: 36vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.web-activity p {
+  margin: 0;
+}
+.web-activity .web-origin {
+  color: var(--blueink);
+  font-weight: 600;
+}
+.web-fields {
+  border-left: 2px solid var(--line);
+  padding-left: 10px;
+  white-space: pre-wrap;
+}
+.web-buttons {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.web-buttons .el {
+  flex: 1;
+  min-width: 72px;
+}

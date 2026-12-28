@@ -1,4 +1,4 @@
-import type { AppClient, SearchHit, Tool } from "@olivercode/contracts";
+import { type AppClient, parseTaskUrl, type SearchHit, type Tool } from "@olivercode/contracts";
 import { useEffect, useId, useRef, useState } from "react";
 import { Icon, Key, Spinner } from "../kit/basic.tsx";
 import { type IconName, icons } from "../kit/icons.ts";
@@ -149,7 +149,8 @@ export function Search({
   const [attempt, retry] = useState(0);
   const [active, setActive] = useState<string>();
   const query = value.trim();
-  const remote = useResults(query, attempt);
+  const jump = parseTaskUrl(query);
+  const remote = useResults(jump ? "" : query, attempt);
   const tasks = useApp((s) => s.tasks);
   const client = useClient();
   const toast = useToast();
@@ -183,6 +184,8 @@ export function Search({
       run: () => go({ page: "task", taskId: id }),
     });
   }
+  if (jump) taskRow(jump);
+  if (tasks.has(query)) taskRow(query);
   for (const t of [...tasks.values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
     if (
       (query || t.box === "active") &&
@@ -295,7 +298,7 @@ export function Search({
             );
           }}
         />
-        {query && (!remote || remote.pending > 0) && <Spinner />}
+        {query && !jump && (!remote || remote.pending > 0) && <Spinner />}
         <Key>Esc</Key>
       </label>
       <div className="res" id={listId} ref={list} role="listbox" aria-label={text.search}>
@@ -329,7 +332,7 @@ export function Search({
         ))}
       </div>
       {!rows.length && !remote?.errors.length && (
-        <div className="none">{remote?.pending === 0 ? text.nothing : text.loading}</div>
+        <div className="none">{jump || remote?.pending === 0 ? text.nothing : text.loading}</div>
       )}
       {!!remote?.errors.length && (
         <button type="button" className="mi rd" onClick={() => retry((n) => n + 1)}>

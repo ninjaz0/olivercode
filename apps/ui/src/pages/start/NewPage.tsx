@@ -4,6 +4,7 @@ import { useClient } from "../../app/client.tsx";
 import { command } from "../../app/commands.ts";
 import { Dialog } from "../../app/Dialog.tsx";
 import { folderName, folders } from "../../app/list.ts";
+import { afterSend } from "../../app/organize/Behavior.tsx";
 import { meters } from "../../app/quota.ts";
 import { currentRoute, go, type Route, useRoute } from "../../app/route.ts";
 import { toolIcon } from "../../app/Search.tsx";
@@ -172,6 +173,8 @@ export default function NewPage() {
   const client = useClient();
   const route = useRoute();
   const store = useStore();
+  const groupId = route.page === "new" ? route.groupId : undefined;
+  const group = useApp((s) => (groupId ? s.groups.get(groupId) : undefined));
   const { settings } = useSettings();
   const projects = useApp((s) => s.projects);
   const tasks = useApp((s) => s.tasks);
@@ -203,7 +206,13 @@ export default function NewPage() {
     if (next.page !== "new" || next === last.current || busy) return;
     const first = !last.current;
     last.current = next;
-    if (next.scratch) return prepare();
+    if (next.scratch || (!next.projectDir && settings.organizer?.startIn === "scratch"))
+      return prepare();
+    if (!next.projectDir && settings.organizer?.startIn === "choose") {
+      setSelected(undefined);
+      setTemporary(false);
+      return;
+    }
     const previous = drafts.get(client);
     const dir =
       next.projectDir ??
@@ -223,8 +232,9 @@ export default function NewPage() {
     <main className="mid pn">
       <div className="ctr oc-new">
         <div>
-          <h1 className="hi">{text.newHeading}</h1>
+          <h1 className="hi">{group?.name ?? text.newHeading}</h1>
           <Composer
+            groupId={groupId}
             projectDir={projectDir}
             initialText={route.page === "new" ? route.text : undefined}
             onProjectChange={(dir) =>
@@ -232,7 +242,8 @@ export default function NewPage() {
             }
             onStarted={(taskId) => {
               drafts.delete(client);
-              if (currentRoute().page === "new") go({ page: "task", taskId });
+              if (currentRoute().page === "new" && !afterSend(taskId, settings, store.get()))
+                go({ page: "task", taskId });
             }}
           />
           <LaunchBudget />
@@ -265,7 +276,12 @@ export default function NewPage() {
               {text.noFolder}
             </button>
             {projectDir && (
-              <CopyPicker key={projectDir} dir={projectDir} suggested={suggestion?.place} />
+              <CopyPicker
+                groupId={groupId}
+                key={projectDir}
+                dir={projectDir}
+                suggested={suggestion?.place}
+              />
             )}
             <ProjectActions />
             {projectDir && !temporary && (

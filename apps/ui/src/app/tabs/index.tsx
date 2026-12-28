@@ -8,10 +8,12 @@ import { settingsPatch } from "../../pages/settings/project/model.ts";
 import { visible } from "../../pages/task/schema.ts";
 import { useClient } from "../client.tsx";
 import { folderName } from "../list.ts";
+import { o } from "../organize/text.ts";
 import { go, type Route, useRoute } from "../route.ts";
 import { useSettings } from "../settings.tsx";
 import { composing } from "../shared.tsx";
 import { useApp } from "../store.ts";
+import { alongside } from "./companion.ts";
 import {
   activate,
   type Close,
@@ -22,6 +24,7 @@ import {
   fullPath,
   initial,
   keep,
+  reopen,
   select,
   step,
   type Tab,
@@ -124,7 +127,14 @@ export default function TabBar({ ref, mac }: { ref: Ref<TabKeys>; mac: boolean }
     if (active === next.active) setState(next);
     else navigate(next);
   }
+  function restore() {
+    const next = reopen(state, tasks);
+    if (!next) return false;
+    navigate(next);
+    return true;
+  }
   useImperativeHandle(ref, () => ({
+    reopen: restore,
     cycle(reverse) {
       const next = step(state, reverse);
       if (!next) return false;
@@ -277,6 +287,7 @@ export default function TabBar({ ref, mac }: { ref: Ref<TabKeys>; mac: boolean }
           );
         })}
       </div>
+      {!!state.closed?.length && <IconButton label={o.reopenTab} icon="undo" onClick={restore} />}
       {!items.length && <span className="oc-tab-empty k2 el">{t.empty}</span>}
       <IconButton label={t.new} icon="plus" onClick={() => go({ page: "new" })} />
       <span className="sp" />
@@ -318,6 +329,9 @@ export default function TabBar({ ref, mac }: { ref: Ref<TabKeys>; mac: boolean }
                   ),
                 "copy",
               )}
+              {route.page === "task" &&
+                route.taskId !== context.taskId &&
+                action(o.alongside, () => alongside(context.taskId), "c2")}
               {action(t.duplicate, () => navigate(duplicate(state, context)), "c2")}
               {action(quiet(context) ? t.unmute : t.mute, () => void toggleMute(context), "bell")}
               <div className="sep" />

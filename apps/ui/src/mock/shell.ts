@@ -1,5 +1,6 @@
 import { type AppClient, parsePrompt } from "@olivercode/contracts";
 import { t } from "../pages/task/text.ts";
+import { browserMock } from "./browser.ts";
 import { missing } from "./missing.ts";
 
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
@@ -7,6 +8,7 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
   let links = false,
     consumed = false;
   return missing<AppClient["shell"]>("shell", {
+    ...browserMock(),
     prompt: async ({ ack }) => {
       if (ack === "sample") consumed = true;
       const url =

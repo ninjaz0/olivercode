@@ -160,7 +160,7 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
             <div className="t12">
               <bdi>{visible(approval.scope.projectDir)}</bdi>
             </div>
-            <div className="k2 t12">{h.grantHint}</div>
+            {approval.scope.tool === "delegate" && <div className="k2 t12">{h.grantHint}</div>}
           </div>
         )}
         <Details info={approval} cwd={task.workDir} warnOutside compact={approval.detailsMissing} />

@@ -375,6 +375,20 @@ function ProjectPage({ settings: s, save, ask }: Preferences & { ask: Ask }) {
             ),
           )}
           {field(
+            "browserAccess",
+            "允许 AI 操作网页",
+            pick(
+              "允许 AI 操作网页",
+              current.browserAccess,
+              [
+                ["off", "关"],
+                ["ask", "新网站先问"],
+                ["local", "本机网页不用问"],
+              ],
+              (browserAccess) => set({ browserAccess }),
+            ),
+          )}
+          {field(
             "resumeAfterRestart",
             w.resume,
             pick(

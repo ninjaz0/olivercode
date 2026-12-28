@@ -1,5 +1,6 @@
 import type { AppClient, AppSettings, PermissionMode } from "@olivercode/contracts";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
+import { owner } from "./ownership.ts";
 import { settingsWriter } from "./settingsWriter.ts";
 
 interface Value {
@@ -21,7 +22,7 @@ export function SettingsProvider({
   const [settings, setSettings] = useState(initial);
   const { foreground, hidden } = settings.aiHealth ?? {};
   useEffect(() => {
-    if (!foreground && !hidden) return;
+    if (owner || (!foreground && !hidden)) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let closed = false;
     function schedule() {
@@ -57,7 +58,22 @@ export function SettingsProvider({
     };
   }, [client]);
   const { sync, update } = useMemo(
-    () => settingsWriter(client.settings, initial, setSettings),
+    () =>
+      owner
+        ? {
+            sync: (next: AppSettings) =>
+              setSettings((old) => ({
+                ...next,
+                sidebar: {
+                  ...next.sidebar,
+                  rightOpen: old.sidebar.rightOpen,
+                  rightWidth: old.sidebar.rightWidth,
+                },
+              })),
+            update: async (patch: Partial<AppSettings>) =>
+              setSettings((old) => ({ ...old, ...patch })),
+          }
+        : settingsWriter(client.settings, initial, setSettings),
     [client, initial],
   );
   useEffect(() => client.settings.subscribe((e) => sync(e.settings)), [client, sync]);

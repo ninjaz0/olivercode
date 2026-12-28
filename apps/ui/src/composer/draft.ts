@@ -194,13 +194,25 @@ export class DraftStore {
     this.save?.cancel();
     this.state = { ...content(), stack: [], settings: {} };
   }
-  constructor(client?: AppClient, slot?: string, side = false, question?: string) {
+  constructor(
+    client?: AppClient,
+    slot?: string,
+    side = false,
+    question?: string,
+    groupId?: string,
+  ) {
     if (!client) return;
     const taskId = side && slot ? JSON.parse(slot)[0] : slot;
     this.save = new Autosave(
       client.engine,
       taskId,
-      question ? `answer/${question}` : side ? `side${slot}` : "main",
+      groupId
+        ? `group/${groupId}`
+        : question
+          ? `answer/${question}`
+          : side
+            ? `side${slot}`
+            : "main",
       () => serialize(this.state, this.beforeEdit),
       (r, edited) => {
         if (this.retired) return;
@@ -470,7 +482,18 @@ export class DraftStore {
 }
 const clients = new WeakMap<AppClient, Map<string | undefined, DraftStore>>();
 const sideClients = new WeakMap<AppClient, Map<string | undefined, DraftStore>>();
-export function draftFor(client: AppClient, taskId?: string, side = false) {
+const grouped = new WeakMap<AppClient, Map<string, DraftStore>>();
+export function draftFor(client: AppClient, taskId?: string, side = false, groupId?: string) {
+  if (!taskId && groupId) {
+    const map = grouped.get(client) ?? new Map<string, DraftStore>();
+    grouped.set(client, map);
+    let draft = map.get(groupId);
+    if (!draft) {
+      draft = new DraftStore(client, undefined, false, undefined, groupId);
+      map.set(groupId, draft);
+    }
+    return draft;
+  }
   return getDraft(side ? sideClients : clients, client, taskId);
 }
 function getDraft(
@@ -489,4 +512,17 @@ function getDraft(
     drafts.set(taskId, draft);
   }
   return draft;
+}
+
+export function forgetDraft(client: AppClient, id: string) {
+  const main = clients.get(client);
+  main?.get(id)?.retire();
+  main?.delete(id);
+  const sides = sideClients.get(client);
+  if (sides)
+    for (const [key, draft] of sides)
+      if (key && JSON.parse(key)[0] === id) {
+        draft.retire();
+        sides.delete(key);
+      }
 }

@@ -1,5 +1,6 @@
 import type { EnginePort, Task } from "@olivercode/contracts";
 import { issue, once } from "../composer/model.ts";
+import { inheritReminder } from "./organize/move.ts";
 import { currentRoute, go } from "./route.ts";
 
 // Works on the same files as the original. Only when its separate copy is gone does the new
@@ -16,6 +17,7 @@ export async function branch(engine: EnginePort, task: Task, entryId?: string) {
       entryId,
       copy: task.workspace.kind === "copy" && task.workspace.state !== "ready" ? {} : undefined,
     });
+    if (task.groupId) await inheritReminder(engine, task.groupId, [newTaskId]).catch(() => {});
     if (currentRoute() === source) go({ page: "task", taskId: newTaskId });
   });
 }

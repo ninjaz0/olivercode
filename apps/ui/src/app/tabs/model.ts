@@ -10,6 +10,8 @@ export interface Tab {
   position?: FilePosition;
   name?: string;
   temporary: boolean;
+  beside?: string;
+  peers?: string[];
 }
 
 export interface Tabs {
@@ -18,6 +20,7 @@ export interface Tabs {
   selected: number[];
   anchor?: number;
   serial: number;
+  closed?: Tab[];
 }
 export type Close = "one" | "selected" | "others" | "right" | "all";
 export const initial: Tabs = { items: [], selected: [], serial: 0 };
@@ -32,7 +35,11 @@ export function destination(tab?: Tab): Route {
         path: tab.path,
         filePosition: tab.position,
       }
-    : { page: "task", taskId: tab.taskId };
+    : {
+        page: "task",
+        taskId: tab.taskId,
+        ...(tab.beside && { beside: tab.beside, peers: tab.peers }),
+      };
 }
 
 export function fullPath({ workDir, path }: Tab) {
@@ -62,6 +69,13 @@ export function follow(state: Tabs, route: Route, tasks: ReadonlyMap<string, Tar
   const matches = (t: Tab) => t.taskId === task.taskId && t.path === path;
   const seen = live.find((t) => t.id === state.active && matches(t)) ?? live.find(matches);
   if (seen) {
+    if (!path && (seen.beside !== route.beside || seen.peers !== route.peers))
+      state = {
+        ...state,
+        items: live.map((t) =>
+          t === seen ? { ...t, beside: route.beside, peers: route.peers } : t,
+        ),
+      };
     if (path && route.filePosition && seen.position !== route.filePosition)
       state = {
         ...state,
@@ -78,6 +92,8 @@ export function follow(state: Tabs, route: Route, tasks: ReadonlyMap<string, Tar
     path,
     position: path ? route.filePosition : undefined,
     temporary: !!path,
+    beside: route.beside,
+    peers: route.peers,
   };
   const preview = path && live.find((t) => t.temporary);
   const items = preview ? live.map((t) => (t === preview ? tab : t)) : [...live, tab];
@@ -136,10 +152,23 @@ export function close(state: Tabs, id: number, what: Close): Tabs {
   const kept = new Set(items.map((t) => t.id));
   const next =
     old < 0 ? undefined : (state.items.slice(old).find((t) => kept.has(t.id)) ?? items.at(-1));
-  return activate({ ...state, items }, next?.id);
+  const closed = [...(state.closed ?? []), ...state.items.filter((t) => !kept.has(t.id))].slice(
+    -20,
+  );
+  return activate({ ...state, items, closed }, next?.id);
 }
 export function step(state: Tabs, reverse: boolean) {
   const i = state.items.findIndex((t) => t.id === state.active);
   const n = state.items.length;
   return state.items[reverse ? (i <= 0 ? n - 1 : i - 1) : (i + 1) % n];
+}
+
+export function reopen(state: Tabs, tasks: ReadonlyMap<string, Target>) {
+  const closed = [...(state.closed ?? [])];
+  for (let next = closed.pop(); next; next = closed.pop()) {
+    const task = tasks.get(next.taskId);
+    if (!task || task.projectDir !== next.projectDir || task.workDir !== next.workDir) continue;
+    const tab = { ...next, temporary: false };
+    return activate({ ...state, closed, items: [...state.items, tab] }, tab.id);
+  }
 }

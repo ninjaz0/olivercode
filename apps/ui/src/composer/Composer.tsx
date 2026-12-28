@@ -12,11 +12,14 @@ import {
 } from "react";
 import { agentName } from "../app/agents.ts";
 import { useClient } from "../app/client.tsx";
+import { afterSend } from "../app/organize/Behavior.tsx";
+import { inheritReminder } from "../app/organize/move.ts";
+import { o as organizerText } from "../app/organize/text.ts";
 import { useCopyPrompt } from "../app/prompts.ts";
 import { currentRoute, go } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
 import { menuKeys } from "../app/shared.tsx";
-import { useApp } from "../app/store.ts";
+import { useApp, useStore } from "../app/store.ts";
 import { branch } from "../app/taskActions.ts";
 import { flow } from "../app/workflows.ts";
 import { Button, Icon, IconButton, Key, Spinner } from "../kit/basic.tsx";
@@ -55,6 +58,7 @@ import { useVoice } from "./Voice.tsx";
 import "./composer.css";
 
 export interface ComposerProps {
+  groupId?: string;
   taskId?: string;
   projectDir?: string;
   onProjectChange?: (projectDir: string | undefined) => void;
@@ -118,6 +122,7 @@ export async function trust(client: AppClient, projectDir: string) {
   await issue(client.engine, { type: "trust", projectDir });
 }
 function TaskComposer({
+  groupId,
   taskId,
   projectDir,
   onProjectChange,
@@ -128,12 +133,13 @@ function TaskComposer({
 }: ComposerProps) {
   const client = useClient(),
     toast = useToast();
+  const store = useStore();
   const { settings, update, permissionCeiling } = useSettings();
   const keys = useKeys();
   const { engine } = client;
   const task = useApp((s) => (taskId ? s.tasks.get(taskId) : undefined));
   const agents = useApp((s) => s.agents);
-  const draft = draftFor(client, taskId);
+  const draft = draftFor(client, taskId, false, groupId);
   const copyLink = useCopyPrompt();
   const state = useSyncExternalStore(draft.subscribe, draft.get);
   const [menu, setMenu] = useState<{ type: Menu; anchor: Anchor }>();
@@ -602,7 +608,7 @@ function TaskComposer({
       return toast(words.unsupportedFile);
     const source = currentRoute();
     setSuggest(false);
-    await run(async () => {
+    const operation = run(async () => {
       for (const part of original.parts) {
         if (!("reference" in part) || !part.id.startsWith("project.")) continue;
         const project = await engine
@@ -714,7 +720,8 @@ function TaskComposer({
             suggest: requestSuggestion(),
           });
         draft.sent(original);
-        if (source === currentRoute()) draft.requestFocus();
+        if (source === currentRoute() && (background || !afterSend(taskId, settings, store.get())))
+          draft.requestFocus();
         return;
       }
       let folder = trustedDir ?? dir;
@@ -740,6 +747,7 @@ function TaskComposer({
         if (base && !supported.branches.includes(base)) return toast(words.invalidChoice);
       }
       const common = {
+        groupId,
         projectDir: folder,
         text,
         attachments,
@@ -773,6 +781,10 @@ function TaskComposer({
           })
           .join("、");
         if (!started.length) return toast(words.noStart(names));
+        if (groupId)
+          await inheritReminder(engine, groupId, started).catch(() =>
+            toast(organizerText.reminderFailed),
+          );
         if (!failed.length) draft.sent(original);
         else if (draft.get().multi === multi) {
           // A retry should only launch the AI that didn't start, in its own copy.
@@ -830,6 +842,10 @@ function TaskComposer({
         modelId,
       });
       draft.sent(original);
+      if (groupId)
+        await inheritReminder(engine, groupId, [id]).catch(() =>
+          toast(organizerText.reminderFailed),
+        );
       if (background || currentRoute() !== source)
         toast({
           text: words.background,
@@ -838,6 +854,7 @@ function TaskComposer({
       else if (onStarted) onStarted(id);
       else go({ page: "task", taskId: id });
     }, words.failed);
+    await prepare(engine, operation);
   }
   function format(kind: Format) {
     const el = input.current;

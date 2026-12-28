@@ -1,5 +1,6 @@
 import { AppSettings, PowerState, SetupApi, Task } from "@olivercode/contracts";
 import { z } from "zod";
+import { WebCall, WebResult, WebStop } from "./browser/transport.ts";
 import { VaultCall, VaultResult } from "./vault.ts";
 import { Call, Push, Reply, secretCall } from "./wire.ts";
 
@@ -26,6 +27,7 @@ export const HostMessage = z.discriminatedUnion("type", [
     id,
     call: Call.refine(secretCall),
   }),
+  WebResult,
   VaultResult,
   z.strictObject({ type: z.literal("close") }),
 ]);
@@ -38,6 +40,8 @@ export const WorkerMessage = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("reply"), id, reply: Reply }),
   z.strictObject({ type: z.literal("push"), push: Push }),
+  WebCall,
+  WebStop,
   VaultCall,
   z.strictObject({ type: z.literal("closed") }),
 ]);

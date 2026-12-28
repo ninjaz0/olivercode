@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type AgentFactory, acpFactory } from "@olivercode/agents";
 import { createAppearance } from "@olivercode/appearance/storage";
+import { createConnect } from "@olivercode/connect";
 import {
   type AgentStatus,
   AppSettings,
@@ -36,6 +37,7 @@ import { type Script, type Step, testingModes } from "@olivercode/testing-agent"
 import { createTools } from "@olivercode/tools";
 import { createUsage } from "@olivercode/usage";
 import { z } from "zod";
+import type { BrowserBridge } from "./browser/transport.ts";
 import { adapterEnvironment, modePaths, type Runtime } from "./config.ts";
 import { authorizeEnginePaths } from "./engine-consent.ts";
 import { fileTarget, inside, localPath, safePart, selectedFolder } from "./policy.ts";
@@ -43,6 +45,7 @@ import { agentProvider, setupOptions } from "./programs.ts";
 import { modeSeeds } from "./seeds.ts";
 import { atomic, createSettings, readJson } from "./storage.ts";
 import type { Grants } from "./transport.ts";
+import { linkPolicy } from "./windows/links.ts";
 import { type Call, invoke, type Push } from "./wire.ts";
 
 async function simulation({ adapter, dataDir }: Runtime): Promise<AgentFactory> {
@@ -89,6 +92,7 @@ export async function assemble(
   emit: (push: Push) => void,
   signal: AbortSignal,
   vault?: Vault,
+  browser?: BrowserBridge,
 ) {
   const root = config.dataDir;
   const scratchDir = join(root, "scratch");
@@ -150,16 +154,61 @@ export async function assemble(
     await Promise.all([settings.close(), tools.close()]);
     return;
   }
+  const projects = new Set<string>();
+  const workers = new Set<Promise<void>>();
+  const baseSetup = setupOptions(
+    config,
+    projects,
+    (input) => engine.importConversation(input),
+    workers,
+  );
+  const connect = await createConnect({
+    system: baseSetup.system,
+    dir: join(root, demo ? "connect-demo" : "connect"),
+    variables: config.ai.mode === "external" ? config.ai.terminalEnv : {},
+    vault: demo ? undefined : vault,
+    async resolve({ projectDir, taskId }) {
+      let task: Task | undefined;
+      if (taskId) {
+        const list = await engine.request({ type: "tasks" });
+        task = list.type === "tasks" ? list.tasks.find((t) => t.taskId === taskId) : undefined;
+        if (!task || (projectDir && task.projectDir !== projectDir))
+          throw new ServiceError("task_changed");
+        projectDir = task.projectDir;
+      }
+      const workDir = task?.workDir ?? projectDir;
+      if (
+        (projectDir && (!known.has(projectDir) || !(await isTrusted(projectDir)))) ||
+        (workDir && workDir !== projectDir && !(await isTrusted(workDir)))
+      )
+        throw new ServiceError("untrusted_project");
+      const agentId = task?.agentId ?? effectiveSettings(current, projectDir, taskId).agentId;
+      return {
+        projectDir,
+        workDir,
+        taskId,
+        commands: task?.commands,
+        injectable: agentId ? injection.get(agentId) : undefined,
+      };
+    },
+  });
   // Startup recovery owns the toolbox until openEngine resolves. No page can
   // enqueue a new prepare operation during the orphan scan.
+  const settlementPolicy = linkPolicy(() => current.organizer);
   engine = await openEngine({
+    gateway: demo ? undefined : connect.gateway,
+    settlementPolicy,
     dataDir: paths.engine,
     taskLimit: current.health.parallel || (await capacity(current.health.protectLinux)).recommended,
     beforeTurn,
     appSettings: () => current,
     handoffChars: () => current.handoffChars,
     permissionCeiling: config.permissionCeiling,
-    mcp: { command: config.adapter.executable, script: join(import.meta.dirname, "bridge.mjs") },
+    mcp: {
+      browser,
+      command: config.adapter.executable,
+      script: join(import.meta.dirname, "bridge.mjs"),
+    },
     gitPath: config.gitPath,
     setupCopy: (task, id, signal) => git.setupCopy(task, id, signal),
     agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
@@ -198,7 +247,7 @@ export async function assemble(
     try {
       await engine.close();
     } finally {
-      await Promise.all([settings.close(), tools.close()]);
+      await Promise.all([settings.close(), tools.close(), connect.close()]);
     }
     return;
   }
@@ -230,17 +279,17 @@ export async function assemble(
     );
   }
 
-  const projects = new Set([...known, ...tasks.flatMap((task) => [task.projectDir, task.workDir])]);
+  for (const dir of [...known, ...tasks.flatMap((task) => [task.projectDir, task.workDir])])
+    projects.add(dir);
   const stored = await engine.request({ type: "projects" });
   if (stored.type === "projects") for (const item of stored.projects) projects.add(item.projectDir);
-  const workers = new Set<Promise<void>>();
   let provider: ReturnType<typeof agentProvider> | undefined;
 
   const confirmedArguments = new WeakSet<object>();
   const setup = createSetup({
     confirmedArguments,
     permissionCeiling: config.permissionCeiling,
-    ...setupOptions(config, projects, engine.importConversation, workers),
+    ...baseSetup,
     vault: demo ? undefined : vault,
     async tasks() {
       const result = await engine.request({ type: "tasks" });
@@ -256,8 +305,10 @@ export async function assemble(
       ? agentProvider(config.ai, config.adapter.executable, setup, projects)
       : undefined;
   const available = new Map<string, boolean | "login_required">();
+  const injection = new Map<string, boolean | undefined>();
   if (demo) available.set("test", true);
   function rememberAgent(status: AgentStatus) {
+    injection.set(status.agentId, status.capabilities.mcp);
     available.set(
       status.agentId,
       status.installed === false
@@ -381,6 +432,7 @@ export async function assemble(
   });
   const issuesFile = join(root, demo ? "issues-demo.json" : "issues.json");
   const services = {
+    connect,
     usage,
     health,
     appearance: createAppearance(root, () => current, atomic),
@@ -421,7 +473,11 @@ export async function assemble(
     files: createFiles({ scratchDir, isTrusted }),
     terminal,
   };
+  const readLinks = () => settlementPolicy.refresh(async () => forge.handlers.links({}));
   const unsubscribe = [
+    forge.subscribe((e) => {
+      if (e.type === "links") void readLinks();
+    }),
     settings.subscribe(() => health.refresh()),
     services.terminal.subscribe((event) => {
       if (event.type === "terminal") {
@@ -432,7 +488,10 @@ export async function assemble(
     }),
     engine.subscribe((event) => {
       if (event.type === "agent") rememberAgent(event.status);
-      if (event.type === "agent_removed") available.delete(event.agentId);
+      if (event.type === "agent_removed") {
+        available.delete(event.agentId);
+        injection.delete(event.agentId);
+      }
       if (event.type === "project") projects.add(event.projectDir);
       if (event.type === "task_deleted") health.observe(event.taskId);
       if (event.type === "task") {
@@ -455,6 +514,7 @@ export async function assemble(
     ),
   ];
 
+  await readLinks();
   async function beginLogin(id: string, key: string, grants: Grants, logout = false) {
     if (!grants.login?.agentIds.includes(id)) throw new ServiceError("cancelled");
     if (
@@ -600,6 +660,15 @@ export async function assemble(
       if (demo && call.service === "issues" && call.method === "connect")
         throw new ServiceError("simulation_only");
       if (call.service === "shell") throw new ServiceError("invalid_service");
+      if (call.service === "connect") {
+        if (demo && !["status", "skills", "change", "preferences"].includes(call.method))
+          throw new ServiceError("simulation_only");
+        if (call.method === "addFolder") {
+          const { folder } = call.input as { folder: string };
+          if (grants.folder !== folder || (await selectedFolder(folder, root)) !== folder)
+            throw new ServiceError("folder_not_selected");
+        }
+      }
       if (call.service === "schedules" && call.method === "save") {
         const {
           schedule: { condition, projectDir },
@@ -729,6 +798,7 @@ export async function assemble(
         services.issues.close(),
         settings.close(),
         forge.close(),
+        connect.close(),
         services.appearance.close(),
         git.close(),
         services.files.close(),

@@ -187,8 +187,14 @@ export function PanelBody({
       return (
         <WebPanel
           {...props}
-          onAttach={(file) => {
-            onAttach(file);
+          onAttach={(file, reference) => {
+            if (onAttach(file) === false) return false;
+            if (reference)
+              draft.add({
+                id: crypto.randomUUID(),
+                label: reference.label,
+                reference: reference.text,
+              });
           }}
         />
       );

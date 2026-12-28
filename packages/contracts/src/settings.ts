@@ -1,6 +1,7 @@
 // App settings, one JSON file. Every field has a default, so an old or partial file still opens.
 import { z } from "zod";
 import { Appearance, KeyMap, Sounds } from "./appearance.ts";
+import { BrowserAccess, BrowserSettings } from "./browser.ts";
 import { HealthSettings } from "./health.ts";
 import {
   CopyCleanup,
@@ -66,7 +67,75 @@ export const TextModel = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("model"), agentId: id, modelId: id }),
 ]);
 export type TextModel = z.infer<typeof TextModel>;
+// Per-device display preferences. Membership, reminders and manual task/group
+// positions stay in the engine. A saved view contains a query, never task rows.
+const grouping = z.enum(["folder", "repository"]);
+const sort = z.enum(["default", "created", "recent"]);
+const view = z.object({
+  group: z.enum(["progress", "folder", "group"]),
+  sort,
+  grouping,
+  hiddenFolders: z.array(id),
+  folderOrder: z.enum(["recent", "manual"]),
+  search: z.string().max(200),
+  unread: z.boolean(),
+});
+const label = id.trim().min(1).max(64);
+const badge = z.object({
+  icon: z.enum(["folder", "list", "branch", "spark", "goal", "cube", "people", "gift"]).optional(),
+  text: id.max(8).optional(),
+  image: z
+    .string()
+    .max(16384)
+    .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/)
+    .optional(),
+  tint: z.enum(["blue", "amber", "green", "none"]).optional(),
+  grouping: grouping.optional(),
+});
+const unique = <T>(items: T[]) => new Set(items).size === items.length;
+const rowFields = z
+  .array(z.enum(["title", "status", "agent", "project", "time", "pull"]))
+  .refine(unique)
+  .optional();
+export const Organizer = z.object({
+  badges: z.record(id, badge).default({}),
+  order: z.array(id).refine(unique).default([]),
+  grouping: grouping.default("folder"),
+  sort: sort.default("default"),
+  collapsed: z.array(id).default([]),
+  outside: z.array(id).default([]),
+  views: z
+    .array(view.extend({ id, name: label }))
+    .max(100)
+    .default([]),
+  row: rowFields,
+  suggestedRow: rowFields,
+  cards: z
+    .array(z.enum(["steps", "changes", "helpers", "terminal"]))
+    .min(1)
+    .refine(unique)
+    .optional(),
+  entries: z
+    .array(z.enum(["auto", "usage", "pr", "issues", "board", "tools"]))
+    .refine(unique)
+    .optional(),
+  multiline: z.boolean().default(true),
+  width: z.int().min(245).max(440).optional(),
+  hiddenPanels: z
+    .array(z.enum(["changes", "files", "web", "terminal", "side", "helpers", "pr", "issues"]))
+    .default([]),
+  proactive: z.array(z.enum(["helpers", "pr", "changes"])).default([]),
+  inMain: z.array(z.enum(["helpers", "side"])).default([]),
+  afterSend: z.enum(["stay", "next", "new"]).default("stay"),
+  startIn: z.enum(["recent", "choose", "scratch"]).default("recent"),
+  settleMerged: z.boolean().default(false),
+  keepLinked: z.boolean().default(false),
+});
+export type Organizer = z.infer<typeof Organizer>;
 export const AppSettings = z.object({
+  organizer: Organizer.optional(),
+  browser: BrowserSettings.prefault({}),
+  browserAccess: BrowserAccess.default("ask"),
   gitAuthor: z.strictObject({ name: id.max(200), email: id.max(320) }).optional(),
   // Enabling a purpose can send a short excerpt to a model and consume quota.
   textModels: z.partialRecord(TextPurpose, TextModel).default({}),
@@ -89,6 +158,9 @@ export const AppSettings = z.object({
   folderOrder: z.enum(["recent", "manual"]).default("recent"),
   confirmDelete: z.boolean().default(true),
   confirmCloseTerminal: z.boolean().default(true),
+  // Both can be undone for a few seconds, so asking first is a choice.
+  confirmUnpin: z.boolean().default(false),
+  confirmArchive: z.boolean().default(false),
   terminalActions: z.array(TerminalAction).max(50).optional(),
   quitShortcut: z.enum(["hold", "twice", "once"]).default("hold"),
   theme: z.enum(["light", "dark", "system"]).default("system"),

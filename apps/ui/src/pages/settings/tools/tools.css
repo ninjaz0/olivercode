@@ -1,0 +1,112 @@
+.oc-connect,
+.oc-connect-sheet fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.oc-connect-scope {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin: -42px 0 14px auto;
+  min-height: 28px;
+  max-width: 65%;
+}
+.oc-connect-scope .settings-select {
+  min-width: 0;
+}
+.oc-connect-scope .k3 {
+  flex: none;
+}
+.oc-connect .sr .sr {
+  padding: 0;
+  min-height: 0;
+}
+.oc-connect-name {
+  min-width: 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.oc-connect-name:hover {
+  color: var(--blueink);
+}
+.oc-connect-options {
+  margin: 14px 2px 0;
+}
+.oc-connect summary,
+.oc-connect-sheet summary {
+  cursor: pointer;
+  color: var(--ink2);
+}
+.oc-connect-options > summary {
+  font-size: 12px;
+}
+.oc-connect-sheet {
+  max-width: calc(100% - 32px);
+  overflow-wrap: anywhere;
+}
+.oc-connect-sheet h3 {
+  margin: 0 0 14px;
+}
+.oc-connect-sheet .fg {
+  min-width: 0;
+}
+.oc-connect-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.oc-connect-field {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 0 12px;
+  margin-bottom: 10px;
+}
+.oc-connect-tool {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  align-items: flex-start;
+  border-top: 1px solid var(--line2);
+  padding: 10px 0;
+}
+.oc-connect-tool details {
+  min-width: 0;
+  flex: 1;
+}
+.oc-connect-tool p {
+  white-space: pre-wrap;
+  user-select: text;
+  margin-top: 8px;
+}
+.oc-connect-sheet > .ib {
+  float: right;
+}
+@media (max-width: 940px) {
+  .oc-connect-scope {
+    justify-content: flex-start;
+    max-width: 100%;
+    margin: 0 0 12px;
+  }
+  .oc-connect .sr {
+    flex-wrap: wrap;
+  }
+}
+
+.oc-connect-sheet p + .seg,
+.oc-connect-sheet p + p,
+.oc-connect-sheet .path + p {
+  margin-top: 12px;
+}
+
+.oc-connect-catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(98px, 100%), 1fr));
+  gap: 7px;
+  margin-bottom: 16px;
+}
+.oc-connect-sheet details[open] > summary {
+  margin-bottom: 10px;
+}

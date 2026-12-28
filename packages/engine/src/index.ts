@@ -69,7 +69,7 @@ import { finishRewind, range, selection as rewindSelection, truncate } from "./r
 import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
 import type { Secrets } from "./secrets.ts";
 import type { SeedHooks } from "./seeds.ts";
-import { Settlements } from "./settlements.ts";
+import { type SettlementPolicy, Settlements } from "./settlements.ts";
 import { archiveSides, stopSides } from "./sides.ts";
 import { active, transition } from "./state.ts";
 import { StepRetention } from "./steps.ts";
@@ -103,10 +103,12 @@ export interface EngineSettings
 }
 export { rebuildSearch } from "./store.ts";
 export interface EngineOptions extends EngineSettings, SeedHooks {
+  gateway?: import("../../connect/src/gateway.ts").Provider;
   // Called in the same transaction as enqueue, including outbox, retries, goals and schedules.
   beforeTurn?: (agentId: string) => void;
   handoffChars?: () => number | undefined;
   appSettings?: () => AppSettings;
+  settlementPolicy?: SettlementPolicy;
   permissionCeiling?: Task["permission"];
   copyInUse?: (workDir: string) => boolean;
   setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
@@ -300,13 +302,27 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     scheduler,
     changing,
     bridge: options.mcp,
+    gateway: options.gateway,
+    externalPermission(task) {
+      const settings = options.appSettings?.();
+      const project = settings && effectiveSettings(settings, task.projectDir);
+      const ceiling = project?.sources.permission === "project" ? project.permission : undefined;
+      return limitPermission(limitPermission(task.permission, options.permissionCeiling), ceiling);
+    },
     start: enqueue,
     answer: execute,
   });
+  listeners.add((event) => {
+    if (event.type === "task_deleted") delegates.grants.forgetTask(event.taskId);
+    if (event.type === "task") delegates.grants.observe(event.task);
+  });
   delegates.grants.clearStale();
   if (options.mcp) scheduler.delegates = delegates;
-  const settlements = new Settlements(ledger, changing, () =>
-    copies.query({ type: "copies" }, scheduler),
+  const settlements = new Settlements(
+    ledger,
+    changing,
+    () => copies.query({ type: "copies" }, scheduler),
+    options.settlementPolicy,
   );
   const launchQueued = (message: QueuedMessage, restarted = false) =>
     enqueue(

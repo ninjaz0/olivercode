@@ -1,6 +1,7 @@
 // Only the user's private settings participate in inheritance. Repository advice is
 // deliberately not a layer, even for a trusted project.
 import { z } from "zod";
+import { BrowserAccess } from "./browser.ts";
 import { id } from "./service.ts";
 import type { AppSettings } from "./settings.ts";
 
@@ -28,6 +29,7 @@ export const PrepareCommand = z
   .max(8192)
   .refine((s) => !s.includes("\0"));
 export const ProjectSettings = z.strictObject({
+  browserAccess: BrowserAccess.optional(),
   agentId: id.optional(),
   modelId: id.nullable().optional(),
   permission: PermissionMode.optional(),
@@ -113,6 +115,7 @@ export function effectiveSettings(settings: AppSettings, projectDir = "", taskId
   }
   return {
     agentId,
+    browserAccess: choose("browserAccess", settings.browserAccess) ?? "ask",
     modelId: modelId ?? undefined,
     permission: choose("permission", settings.newTask.permission) ?? "ask",
     place: choose("place", settings.copies.place) ?? "folder",

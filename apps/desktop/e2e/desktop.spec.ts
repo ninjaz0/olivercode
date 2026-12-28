@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import {
@@ -22,13 +22,26 @@ import { type AppClient, AppSettings, type NativeEnginePort } from "@olivercode/
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment, devDirectory } from "../src/config.ts";
+import type { TaskWindows } from "../src/windows/protocol.ts";
 import { channel } from "../src/wire.ts";
 import { checkBoundaries, checkDrop } from "./boundaries.ts";
+import {
+  assist,
+  editPage,
+  identities,
+  localSite,
+  measure,
+  restored,
+  scaled,
+  sideBySide,
+  socketFixture,
+} from "./browser.ts";
 import { type Fixture, fixture, readLog } from "./fixture.ts";
 
 declare global {
   interface Window {
     olivercode: AppClient;
+    taskWindows?: TaskWindows;
   }
 }
 
@@ -70,11 +83,12 @@ test.beforeEach(async () => {
     JSON.stringify({ notify: { system: false, inApp: false } }),
   );
 });
-async function boot(kind?: Fixture) {
+async function boot(kind?: Fixture, scale?: number) {
   app = await _electron.launch({
     args: [
       kind ? await fixture(dir, data, kind) : join(dir, "dist"),
       `--user-data-dir=${data}`,
+      ...(scale ? [`--force-device-scale-factor=${scale}`] : []),
       "--use-mock-keychain",
       "--password-store=basic",
     ],
@@ -101,8 +115,8 @@ async function boot(kind?: Fixture) {
   }, project);
   return desktop;
 }
-async function launch(kind?: Fixture) {
-  const desktop = await boot(kind);
+async function launch(kind?: Fixture, scale?: number) {
+  const desktop = await boot(kind, scale);
   page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => errors.push(e.message));
@@ -973,6 +987,63 @@ test("软件内提醒出现在共享提示条，点击只能定位到任务", as
   await expect(approval()).toBeVisible();
   expect(existsSync(output())).toBe(false);
 });
+test("浏览器长期身份清除、隐私销毁、登录弹窗隔离与重启确认", async () => {
+  await localSite(async (url, requests) => {
+    const desktop = await launch();
+    await start();
+    await identities(desktop, page, url);
+    await requestQuit(desktop);
+    await finish(desktop);
+    expect(JSON.parse(await readFile(join(data, "browser-demo.json"), "utf8"))).toEqual([
+      { taskId: "history", url: `${url}article`, title: "本机测试" },
+    ]);
+    requests.length = 0;
+    const restarted = await launch();
+    await restored(restarted, page, url, requests);
+  });
+});
+for (const scale of [1.25, 1.5])
+  test(`浏览器高 DPI 真窗口 ${scale}，遮挡和移动`, async () => {
+    const desktop = await launch(undefined, scale);
+    await start();
+    await localSite((url) => scaled(desktop, page, url, scale));
+  });
+test("浏览器模拟授权、表单接口、报错、跨站确认、重验和接手", async () => {
+  await writeFile(
+    join(data, "settings.json"),
+    JSON.stringify({ browserAccess: true, notify: { system: false, inApp: false } }),
+  );
+  const desktop = await launch("engine");
+  await create();
+  await approve();
+  await button("文件").first().click();
+  await button("预览").first().click();
+  await localSite((url, requests) => assist(desktop, page, url, requests));
+});
+test("浏览器里两个任务各测各的网页，互不占用", async () => {
+  await writeFile(
+    join(data, "settings.json"),
+    JSON.stringify({ browserAccess: "local", notify: { system: false, inApp: false } }),
+  );
+  const desktop = await launch("engine");
+  await create();
+  await approve();
+  await completed();
+  await localSite((url) => sideBySide(desktop, page, url));
+});
+test("浏览器同站独立缩放、身份隔离、跨屏布局、限制与休眠", async () => {
+  const desktop = await launch("engine");
+  await start();
+  await localSite((url) => measure(desktop, page, url));
+});
+test("浏览器点选、还原样式、打码撤销、无声回放和登录接手", async () => {
+  const desktop = await launch();
+  await create();
+  await approve();
+  await button("文件").first().click();
+  await button("预览").first().click();
+  await localSite((url) => editPage(desktop, page, url));
+});
 test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见", async () => {
   const server = createServer((req, res) => {
     if (req.url === "/file") {
@@ -981,7 +1052,7 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
       return;
     }
     res.writeHead(200, { "Content-Type": "text/html;charset=utf-8" });
-    res.end(`<title>预览</title><h1>本地预览</h1><a download href="/file">下载</a>
+    res.end(`<title>预览</title><h1>本地预览</h1><input name="draft"><a download href="/file">下载</a>
       <img id="pixel" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==">
       <script>
         const socket = new WebSocket("ws://" + location.host + "/socket");
@@ -991,25 +1062,7 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
         document.body.append(script);
       </script>`);
   });
-  server.on("upgrade", (req, socket) => {
-    const key = req.headers["sec-websocket-key"];
-    if (req.url !== "/socket" || !key) return socket.destroy();
-    const accept = createHash("sha1")
-      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`)
-      .digest("base64");
-    socket.on("error", () => socket.destroy());
-    socket.write(
-      [
-        "HTTP/1.1 101 Switching Protocols",
-        "Upgrade: websocket",
-        "Connection: Upgrade",
-        `Sec-WebSocket-Accept: ${accept}`,
-        "",
-        "",
-      ].join("\r\n"),
-    );
-    socket.end(Buffer.from([0x81, 2, 111, 107, 0x88, 0]));
-  });
+  socketFixture(server);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   try {
@@ -1098,17 +1151,22 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
     await expect
       .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "downloadAsked")))
       .toBe(true);
-    await button("刷新").first().click();
+    const draft = (script: string) =>
+      desktop.evaluate(
+        ({ webContents }, [url, script]) =>
+          webContents
+            .getAllWebContents()
+            .find((w) => w.getURL() === url)
+            ?.executeJavaScript(script ?? ""),
+        [url, script],
+      );
+    await draft("document.querySelector('input').value='还没填完'");
     await button("文件").last().click();
-    await expect
-      .poll(() =>
-        desktop.evaluate(
-          ({ webContents }, url) =>
-            webContents.getAllWebContents().some((wc) => wc.getURL() === url),
-          url,
-        ),
-      )
-      .toBe(false);
+    await expect.poll(visible).toBe(false);
+    await page.waitForTimeout(10000);
+    await button("预览").first().click();
+    await expect.poll(visible).toBe(true);
+    expect(await draft("document.querySelector('input').value")).toBe("还没填完");
   } finally {
     server.closeAllConnections();
     server.close();
@@ -1394,4 +1452,181 @@ test("高级样式只作用于内容，不能覆盖同意、身份、权限、�
     window.dispatchEvent(new ErrorEvent("error", { message: "模拟渲染错误" })),
   );
   await expect.poll(async () => (await saved()).cssEnabled).toBe(false);
+});
+
+async function windowMemory(desktop: ElectronApplication) {
+  return desktop.evaluate(async ({ app, BrowserWindow }) => {
+    const pids = BrowserWindow.getAllWindows().map((w) => w.webContents.getOSProcessId());
+    const samples = [];
+    for (let i = 0; i < 3; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const metrics = app.getAppMetrics();
+      samples.push({
+        total: metrics.reduce((n, m) => n + m.memory.workingSetSize, 0),
+        windows: pids.map((pid) => metrics.find((m) => m.pid === pid)?.memory.workingSetSize),
+      });
+    }
+    return { pids, samples };
+  });
+}
+async function detachWindow(desktop: ElectronApplication) {
+  await desktop.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async (first, second?: Electron.MessageBoxOptions) => {
+      const options = second ?? (first as Electron.MessageBoxOptions);
+      return { response: options.buttons?.includes("继续打开") ? 1 : 0, checkboxChecked: false };
+    };
+  });
+  await page.locator(".oc-side [data-task]").first().click({ button: "right" });
+  const next = desktop.waitForEvent("window", { timeout: 8000 });
+  await button("在独立窗口打开").click();
+  const child = await next;
+  child.on("pageerror", (e) => errors.push(e.message));
+  await expect(child.locator(".oc-task")).toBeVisible({ timeout: 8000 });
+  await expect(button("前往任务窗口")).toBeVisible();
+  return child;
+}
+test("独立任务窗口交接审批和草稿，只创建一个窗口", async () => {
+  const desktop = await launch();
+  await create();
+  const edit = (p: Page) => p.locator(".oc-task textarea").first();
+  await edit(page).fill("分离时保存");
+  const id = await page.locator(".oc-side [data-task]").first().getAttribute("data-task");
+  if (!id) throw new Error("missing task");
+  const before = await windowMemory(desktop);
+  const child = await detachWindow(desktop);
+  await expect(edit(child)).toHaveValue("分离时保存");
+  console.log("任务窗口工作集 KiB", JSON.stringify({ before, after: await windowMemory(desktop) }));
+  const write = await page.evaluate(
+    async (taskId) =>
+      window.olivercode.engine
+        .request({
+          type: "draft",
+          taskId,
+          key: "main",
+          write: {
+            revision: 0,
+            images: [],
+            body: {
+              kind: "composer",
+              text: "不能写入",
+              start: 0,
+              end: 0,
+              direction: "none",
+              scroll: 0,
+              parts: [],
+              stack: [],
+              settings: {},
+            },
+          },
+        })
+        .then(
+          () => "ok",
+          () => "blocked",
+        ),
+    id,
+  );
+  expect(write).toBe("blocked");
+  await button("前往任务窗口").click();
+  expect(desktop.windows()).toHaveLength(2);
+  await child.getByRole("button", { name: /^仅这一次/ }).click();
+  await expect(child.getByRole("region", { name: "对话记录" })).toContainText("写好了。");
+  await edit(child).fill("窗口收回时保存");
+  await child.getByRole("button", { name: "收回主窗口" }).click();
+  await expect(edit(page)).toHaveValue("窗口收回时保存");
+  await completed();
+  await requestQuit(desktop);
+  await finish(desktop);
+  await checkStopped();
+});
+test("独立任务窗口沿用终端，点关闭后仍是同一进程", async () => {
+  // Without one, zsh opens a setup questionnaire that swallows the first key.
+  await writeFile(join(data, ".zshrc"), "");
+  const desktop = await launch("engine");
+  await create();
+  await approve();
+  await button("新开一个终端").first().click();
+  const see = async (p: Page, tag: string) => {
+    await p.locator(".xterm-screen").click();
+    await p.keyboard.type(
+      process.platform === "win32" ? `[Console]::WriteLine("${tag} $PID")` : `echo "${tag} $$"`,
+    );
+    await p.keyboard.press("Enter");
+    const rows = p.locator(".xterm-rows");
+    const result = new RegExp(`${tag} (\\d+)`);
+    // PowerShell alone can take many seconds to open on a busy machine.
+    await expect(rows).toContainText(result, { timeout: 25_000 });
+    return (await rows.textContent())?.match(result)?.[1];
+  };
+  const pid = await see(page, "before");
+  const before = await windowMemory(desktop);
+  const child = await detachWindow(desktop);
+  await expect(child.locator(".xterm-rows")).toContainText(`before ${pid}`);
+  console.log("终端窗口工作集 KiB", JSON.stringify({ before, after: await windowMemory(desktop) }));
+  await button("前往任务窗口").click();
+  expect(await see(child, "during")).toBe(pid);
+  const childWindow = await desktop.browserWindow(child);
+  await childWindow.evaluate((win) => win.close());
+  expect(await see(page, "after")).toBe(pid);
+  await requestQuit(desktop);
+  await finish(desktop);
+  await checkStopped();
+});
+test("独立任务窗口打开网页时携带草稿回到主窗口", async () => {
+  const desktop = await launch();
+  await create();
+  await approve();
+  const child = await detachWindow(desktop);
+  await child.locator(".oc-task textarea").first().fill("查看网页后继续");
+  await child.getByRole("button", { name: "文件", exact: true }).first().click();
+  const preview = (p: Page) =>
+    p.locator(".oc-detail .tabs").getByRole("button", { name: "预览", exact: true });
+  await preview(child).click();
+  await expect(preview(page)).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".oc-task textarea").first()).toHaveValue("查看网页后继续");
+  expect(desktop.windows()).toHaveLength(1);
+  await requestQuit(desktop);
+  await finish(desktop);
+  await checkStopped();
+});
+test("独立任务窗口定位主窗引用，应用退出后重开保留未发草稿", async () => {
+  const desktop = await launch();
+  await create();
+  await approve();
+  const citation = await page
+    .locator("[data-source]")
+    .filter({ hasText: "写好了。" })
+    .last()
+    .evaluate((el) => {
+      const { source, turn, task } = (el as HTMLElement).dataset;
+      if (!source || !turn || !task) throw new Error("missing source");
+      return {
+        taskId: task,
+        entryId: source,
+        turnId: turn,
+        start: 0,
+        text: "写好了。",
+        before: "",
+        after: "",
+      };
+    });
+  const child = await detachWindow(desktop);
+  await page.evaluate(async (citation) => {
+    const api = window.taskWindows;
+    if (!api) throw new Error("missing task window bridge");
+    await api.request({
+      type: "focus",
+      route: { page: "task", taskId: citation.taskId, citation },
+    });
+  }, citation);
+  await expect.poll(() => child.evaluate(() => CSS.highlights.has("quote"))).toBe(true);
+  await child.locator(".oc-task textarea").first().fill("下次接着写");
+  await requestQuit(desktop);
+  await finish(desktop);
+  await checkStopped();
+  const reopened = await launch();
+  await page.locator(".oc-side [data-task]").first().click();
+  await expect(page.locator(".oc-task textarea").first()).toHaveValue("下次接着写");
+  await requestQuit(reopened);
+  await finish(reopened);
+  await checkStopped();
 });

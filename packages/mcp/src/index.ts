@@ -3,14 +3,37 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type BrowserReply, type BrowserRequest, ServiceError } from "@olivercode/contracts";
 import { z } from "zod";
-import { type Access, type Call, declarations, parseCall } from "./tools.ts";
+import { browserContent } from "./browser.ts";
+import { type Access, type Call, declarations, parseCall, type ToolMenu } from "./tools.ts";
 
 export { createRenderTool } from "@olivercode/render";
-export type { Access, Call } from "./tools.ts";
+export type { Access, Call, ToolMenu } from "./tools.ts";
 export { acceptsAnswer } from "./tools.ts";
 
-// Only these two fixed capacity messages can cross the error boundary.
+// Only fixed text may cross the bridge, never an upstream exception or response.
+function toolFailure(error: unknown) {
+  const code = error instanceof ServiceError ? error.code : "";
+  switch (code) {
+    case "denied":
+      return "用户没有同意这次调用。请等待用户决定。";
+    case "login_required":
+    case "login_failed":
+    case "connect_missing":
+      return "需要用户先登录外接工具或补齐私密值。";
+    case "connect_review":
+    case "plan_expired":
+      return "工具说明或设置已变化，请用户重新试连并确认清单。";
+    case "connect_input":
+      return "调用参数不合要求，请核对工具编号、参数类型、大小和私密值。";
+    case "connect_failed":
+    case "connect_unavailable":
+      return "外接工具没有回应或等待超时，请先检查是否已执行。";
+    default:
+      return "操作未获允许或已失效。不要重试。";
+  }
+}
 export class HelperLimit extends Error {
   readonly reason: "busy" | "turn";
   constructor(reason: "busy" | "turn") {
@@ -22,6 +45,10 @@ export class HelperLimit extends Error {
 export interface Bridge {
   command: string;
   script: string;
+  browser?: {
+    call(request: BrowserRequest, signal: AbortSignal): Promise<BrowserReply>;
+    revoke(taskId: string, turnId: string): void;
+  };
 }
 type Handler = (call: Call, id: string, signal: AbortSignal) => Promise<unknown>;
 const rpcId = z.union([z.int(), z.string().max(128)]);
@@ -34,7 +61,7 @@ const envelope = z.object({
 const protocols = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const digest = (value: string) => createHash("sha256").update(value).digest();
 
-function rpc(socket: Socket, access: Access, handle: Handler) {
+function rpc(socket: Socket, access: Access, handle: Handler, menu?: ToolMenu) {
   const pending = new Map<string, AbortController>();
   const seen = new Set<string>();
   let initialized = false;
@@ -78,14 +105,30 @@ function rpc(socket: Socket, access: Access, handle: Handler) {
       });
     }
     if (!initialized) return fail(-32600);
-    if (method === "tools/list") return send({ result: { tools: declarations(access) } });
+    if (method === "tools/list") return send({ result: { tools: declarations(access, menu) } });
     if (method !== "tools/call") return fail(-32601);
-    const call = parseCall(params, access);
+    const call = parseCall(params, access, menu);
+    if (
+      !call &&
+      menu?.gateway &&
+      access === "write" &&
+      z.object({ name: z.enum(["tool_call", "tool_search"]) }).safeParse(params).success
+    )
+      return send({
+        result: {
+          isError: true,
+          content: [{ type: "text", text: toolFailure(new ServiceError("connect_input")) }],
+        },
+      });
     if (!call || pending.size >= 8) return fail();
     const control = new AbortController();
     pending.set(key, control);
     try {
-      const result = JSON.stringify(await handle(call, key, control.signal));
+      const value = await handle(call, key, control.signal);
+      if (call.name === "browser" && !control.signal.aborted) {
+        return send({ result: browserContent(value) });
+      }
+      const result = JSON.stringify(value);
       if (!control.signal.aborted && result && Buffer.byteLength(result) < 28000)
         send({ result: { content: [{ type: "text", text: result }] } });
       else fail();
@@ -95,7 +138,9 @@ function rpc(socket: Socket, access: Access, handle: Handler) {
           ? error.reason === "busy"
             ? "已有 4 个帮手在忙，结束本轮等帮手做完再派。"
             : "主任务本轮已派 6 个帮手，本轮不能再派。"
-          : "操作未获允许或已失效。不要重试。";
+          : call.name === "tool_call" || call.name === "tool_search"
+            ? toolFailure(error)
+            : "操作未获允许或已失效。不要重试。";
       send({
         result: {
           isError: true,
@@ -115,6 +160,8 @@ export async function openBridge(
   access: Access,
   handle: Handler,
   lifetime: AbortSignal,
+  menu?: ToolMenu,
+  disconnected?: () => void,
 ) {
   const dir =
     process.platform === "win32"
@@ -150,7 +197,7 @@ export async function openBridge(
           for (const other of sockets) if (other !== socket) other.destroy();
           socket.setTimeout(0);
           socket.once("close", close);
-          dispatch = rpc(socket, access, handle);
+          dispatch = rpc(socket, access, handle, menu);
         } else void dispatch(line).catch(() => socket.destroy());
       }
       if (buffer.length > 32768) return socket.destroy();
@@ -160,6 +207,7 @@ export async function openBridge(
   function close() {
     if (closed) return;
     closed = true;
+    disconnected?.();
     clearTimeout(expires);
     lifetime.removeEventListener("abort", close);
     for (const socket of sockets) socket.destroy();

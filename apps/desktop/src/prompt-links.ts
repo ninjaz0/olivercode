@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { type Prompt, parsePrompt, promptScheme, ServiceError } from "@olivercode/contracts";
+import {
+  type Prompt,
+  parsePrompt,
+  parseTaskUrl,
+  promptScheme,
+  ServiceError,
+} from "@olivercode/contracts";
 
 type Host = {
   on(event: "open-url", handler: (event: { preventDefault(): void }, url: string) => void): unknown;
@@ -30,14 +36,22 @@ export function promptInbox() {
       if (ack && items[0]?.id === ack) items.shift();
       return { item: items[0] ?? null };
     },
-    listen(host: Host, args: string[], notify: () => void) {
-      add(args);
+    listen(host: Host, args: string[], notify: () => void, openTask?: (id: string) => void) {
+      function receive(args: string[]) {
+        const taskId = args.map(parseTaskUrl).find(Boolean);
+        if (taskId && openTask) {
+          openTask(taskId);
+          return false;
+        }
+        return add(args);
+      }
+      receive(args);
       host.on("open-url", (event, url) => {
         event.preventDefault();
-        if (add([url])) notify();
+        if (receive([url])) notify();
       });
       host.on("second-instance", (_event, argv) => {
-        if (add(argv)) notify();
+        if (receive(argv)) notify();
       });
     },
   };

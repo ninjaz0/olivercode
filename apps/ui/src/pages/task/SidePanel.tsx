@@ -152,6 +152,21 @@ export function SidePanel({ task }: { task: Task }) {
   const busy = active && isBusy(active);
   const thread = active?.taskId;
   const select = (sideId: string | null) => selection.patch({ sideId });
+  // Only the receiving window may change the selected side thread.
+  const source = route.page === "task" && route.panel === "side" ? route.citation : undefined;
+  const quotedSide =
+    source && sides.get(source.taskId)?.sideOf === task.taskId ? source : undefined;
+  useEffect(() => {
+    if (!quotedSide) return;
+    let live = true;
+    void selection.ready.then(() => {
+      if (live && selection.get().sideId !== quotedSide.taskId)
+        selection.patch({ sideId: quotedSide.taskId });
+    });
+    return () => {
+      live = false;
+    };
+  }, [quotedSide, selection]);
   useEffect(() => {
     // The latest thread can change when a different question finishes in the background.
     let live = true;

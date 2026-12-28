@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { ContextInfo, ContextQuery } from "./context.ts";
 
+export * from "./connect.ts";
 export * from "./context.ts";
 
 import { DraftExchange, DraftResult } from "./drafts.ts";
@@ -203,6 +204,11 @@ export type ToolDetails = z.infer<typeof ToolDetails>;
 export const Approval = z.object({
   ...request,
   ...ToolDetails.shape,
+  // The local gateway can show the entire 24 KiB request. Other tool details keep their own cap.
+  rawInput: z
+    .string()
+    .max(24 * 1024)
+    .optional(),
   title: z.string(),
   options: z.array(PermissionOption),
   selected: id.optional(),
@@ -250,6 +256,7 @@ export const Entry = z.discriminatedUnion("kind", [
     background: z.boolean().optional(),
     scheduleRunId: id.optional(),
     visual: Visual.optional(),
+    appRef: z.uuid().optional(),
     attachments,
   }),
   z.object({

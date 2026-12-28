@@ -1,0 +1,211 @@
+.oc-fields .sp,
+.oc-prefs-body .sp,
+.oc-preferences > .f > .sp {
+  flex: 1;
+}
+.oc-section {
+  height: 100%;
+  border-radius: 8px;
+  gap: 0;
+}
+.oc-section .gh {
+  min-width: 0;
+  flex: 1;
+  padding: 4px 5px;
+}
+.oc-section .gh .sp {
+  flex: 1;
+}
+.oc-section .ib {
+  color: var(--ink3);
+  margin-right: 3px;
+}
+.oc-section[data-tint="blue"] {
+  background: var(--bluebg);
+}
+.oc-section[data-tint="amber"] {
+  background: var(--amberbg);
+}
+.oc-section[data-tint="green"] {
+  background: var(--greenbg);
+}
+.oc-emblem {
+  max-width: 46px;
+  color: var(--blueink);
+}
+.oc-layout {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  text-align: left;
+  margin: 12px 0;
+}
+.oc-layout .f {
+  gap: 8px;
+  min-width: 0;
+}
+.oc-badges {
+  justify-content: space-between;
+}
+.oc-layout .ib[aria-pressed="true"] {
+  background: var(--bluebg);
+  color: var(--blueink);
+}
+.oc-layout .fld {
+  min-width: 0;
+  flex: 1;
+}
+.oc-pick-image {
+  position: relative;
+  overflow: hidden;
+}
+.oc-pick-image:focus-within {
+  outline: 2px solid var(--blue);
+}
+.oc-pick-image input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.oc-section img {
+  border-radius: 5px;
+}
+.win .oc-preferences {
+  text-align: left;
+  padding: 18px;
+  max-height: calc(100vh - 56px);
+  overflow: auto;
+}
+.oc-preferences h3 {
+  margin: 0;
+}
+.oc-prefs-body {
+  display: grid;
+  grid-template-columns: 126px minmax(0, 1fr);
+  gap: 20px;
+  margin-top: 14px;
+}
+.oc-prefs-body .oc-layout {
+  align-content: start;
+  margin: 0;
+}
+.oc-sections {
+  border-right: 1px solid var(--line);
+  padding-right: 12px;
+}
+.oc-sections .mi[aria-pressed="true"] {
+  background: var(--bluebg);
+  color: var(--blueink);
+}
+.oc-fields .f {
+  height: 36px;
+  border-bottom: 1px solid var(--line2);
+}
+.oc-fields .ib[disabled] {
+  opacity: 0.3;
+}
+.oc-prefs-body .fld {
+  width: 0;
+}
+.oc-prefs-body .f > .mi {
+  flex: 1;
+  min-width: 0;
+}
+.oc-tiles.oc-chosen {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(auto-fit, minmax(62px, 1fr));
+}
+.oc-chosen:empty {
+  display: none;
+}
+.oc-side .row.oc-custom {
+  display: flex;
+  gap: 6px;
+  padding: 4px 8px;
+}
+.oc-custom .oc-lines {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 2px;
+}
+.oc-lines .f {
+  gap: 7px;
+  min-width: 0;
+}
+.oc-lines .s {
+  flex: 1;
+}
+.oc-row-title {
+  flex: 1;
+  min-width: 0;
+}
+.oc-side .oc-filtered {
+  margin: 0 8px 4px;
+  justify-content: space-between;
+}
+.oc-peer-tabs {
+  overflow: auto;
+  min-width: 0;
+  gap: 4px;
+}
+.oc-peer-tabs button {
+  min-width: 62px;
+  max-width: 160px;
+  padding: 6px;
+  border-radius: 7px;
+  color: var(--ink2);
+}
+.oc-peer-tabs button[aria-pressed="true"] {
+  color: var(--blueink);
+  background: var(--bluebg);
+}
+.oc-split .oc-peer-title {
+  margin: 0 12px;
+  justify-content: space-between;
+}
+.oc-peer-title .s {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.oc-transcript {
+  min-height: 0;
+  overflow: auto;
+  padding: 0 16px 12px;
+  user-select: text;
+}
+.oc-transcript article {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line2);
+}
+.oc-transcript p {
+  margin: 4px 0 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+.oc-transcript article[data-role="user"] p {
+  font-weight: 600;
+}
+.win:not(.noside):has(.oc-left-grip) {
+  --sw: min(var(--oc-side-width, 272px), calc(100vw - 430px));
+}
+.win .oc-left-grip {
+  left: calc(var(--sw) + 4px);
+  touch-action: none;
+}
+.win.noside .oc-left-grip {
+  left: 0;
+}
+.oc-left-grip:is(:active, :focus-visible):after {
+  opacity: 1;
+  background: var(--blue);
+}
+.oc-item[data-files] .row,
+.oc-item[data-sweep-active] .row {
+  background: var(--bluebg);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}

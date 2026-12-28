@@ -11,6 +11,18 @@ import { dictionaryRequest } from "../src/desktop.ts";
 // The Git client talks to the remote chosen by the user, not a fixed URL.
 // Its network() call sites are registered separately from JavaScript fetch.
 const urls: Record<string, string[]> = {
+  // The local editor can prefill one of these addresses. No background refresh.
+  "apps/ui/src/pages/settings/tools/catalog.ts": [
+    "https://mcp.notion.com/mcp",
+    "https://mcp.linear.app/mcp",
+    "https://mcp.sentry.dev/mcp",
+    "https://mcp.context7.com/mcp",
+    "https://developers.openai.com/mcp",
+  ],
+  // A bare proxy address is parsed locally, without contacting it.
+  "packages/connect/src/transport.ts": [`http://\${value}`],
+  "packages/connect/src/read.ts": ["https://api.githubcopilot.com/mcp/"],
+  "packages/connect/src/login.ts": [`http://127.0.0.1:\${addr.port}/callback`],
   // Only after the user picks an online voice service and allows it.
   "packages/speech/src/cloud.ts": [
     "https://api.openai.com/v1/audio/",
@@ -26,6 +38,9 @@ const urls: Record<string, string[]> = {
   "apps/ui/src/pages/pr/Details.tsx": [
     `https://\${scope.repo.host}/\${scope.repo.owner}/\${scope.repo.name}/pull/\${d.number}`,
   ],
+  "apps/ui/src/app/organize/copy.ts": [
+    `https://\${repo.host}/\${repo.owner}/\${repo.name}/pull/\${number}`,
+  ],
   "apps/ui/src/pages/pr/Settings.tsx": [`https://\${host}/login/device`],
   "apps/ui/src/pages/pr/TaskActions.tsx": [
     `https://\${scope.repo.host}/\${scope.repo.owner}/\${scope.repo.name}.git`,
@@ -37,7 +52,12 @@ const urls: Record<string, string[]> = {
   "apps/ui/src/pages/settings/Management.tsx": ["https://github.com/ninjaz0/olivercode"],
   "apps/ui/src/pages/settings/health/Licenses.tsx": [`https://www.npmjs.com/package/\${name}`],
   "apps/ui/src/panels/TerminalPanel/text.ts": ["http://localhost:5173/demo"],
-  "apps/ui/src/panels/WebPanel/address.ts": [`http://\${value}`],
+  "apps/ui/src/panels/WebPanel/address.ts": [
+    `http://\${value}`,
+    "https://www.bing.com/search?q={q}",
+    "https://www.baidu.com/s?wd={q}",
+    "https://www.google.com/search?q={q}",
+  ],
   "packages/agents/src/vendors/buddy.ts": [
     "https://www.codebuddy.cn/docs/cli/acp",
     "https://www.codebuddy.cn/cli/install",
@@ -166,13 +186,22 @@ const urls: Record<string, string[]> = {
   ],
 };
 const calls: Record<string, string[]> = {
+  "packages/connect/src/login.ts": ["node:http"],
+  "packages/connect/src/network.ts": ["node:dns", "node:http", "node:https", "node:net"],
+  "apps/desktop/src/bridge.ts": [
+    "openExternal(",
+    "openExternal(",
+    "openUrl(",
+    "openExternal(",
+    "openExternal(",
+  ],
   "apps/desktop/src/assembly.ts": ["fetch"],
-  "apps/desktop/src/bridge.ts": ["openExternal(", "openExternal(", "openUrl(", "openExternal("],
   "apps/desktop/src/main.ts": ["loadURL(", "loadURL(", "loadURL("],
   "apps/desktop/src/pages.ts": ["setSpellCheckerDictionaryDownloadURL("],
-  "apps/desktop/src/preview.ts": ["loadURL("],
+  "apps/desktop/src/preview.ts": ["loadURL(", "loadURL(", "loadURL("],
   "apps/desktop/src/probe.ts": ["node:http"],
   "apps/desktop/src/visual.ts": ["loadURL("],
+  "apps/desktop/src/windows/index.ts": ["loadURL("],
   "apps/ui/src/pages/pr/Details.tsx": ["openUrl("],
   "apps/ui/src/pages/pr/Settings.tsx": ["openUrl("],
   "packages/forge/src/install.ts": ["fetch"],

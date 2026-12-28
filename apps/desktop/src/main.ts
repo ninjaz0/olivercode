@@ -4,6 +4,7 @@ import {
   AppSettings,
   EngineEvent,
   ForgeApi,
+  HealthApi,
   SettingsApi,
   type ShellApi,
   safeTitle,
@@ -36,6 +37,7 @@ import { createSystem } from "./system.ts";
 import { text } from "./text.ts";
 import { applyVisualTheme } from "./visual.ts";
 import { fitWindow, minimum, placement, QuitKeys } from "./window-state.ts";
+import { taskWindows, type Windows } from "./windows/index.ts";
 import { channel, type Push, parseEvent } from "./wire.ts";
 
 type ShellEvent = z.infer<typeof ShellApi.events>;
@@ -55,6 +57,7 @@ declareScheme();
 const log = new LocalLog(dataDir, 90);
 const mainWindow = Promise.withResolvers<(route?: ShellEvent) => void>();
 const prompts = promptInbox();
+let detached: Windows | undefined;
 let closing = false;
 let finished = false;
 let shuttingDown = false;
@@ -77,6 +80,10 @@ async function stopped(win?: BrowserWindow) {
 // passes to the window there is no engine to drain and no sheet to show.
 function requestExit() {
   if (closing) return;
+  if (detached?.size())
+    return void detached.drain().then((ok) => {
+      if (ok) requestExit();
+    });
   if (!flow?.pending()) void log.write("quit_requested");
   if (flow) return shuttingDown ? flow.shutdown() : flow.request();
   closing = true;
@@ -135,7 +142,16 @@ async function start() {
   let opened = false;
   const keys = new QuitKeys();
 
+  const children: Windows = taskWindows({
+    win,
+    active: () => accepting && !closing && !replacing,
+    host: () => host,
+    show: () => show(),
+    keys: attachKeys,
+  });
+  detached = children;
   function publish(push: Push) {
+    if (!replacing) children.push(push);
     // Crash recovery replays events into the same document. Mode changes must
     // keep the new database's events away from the previous document.
     if (!replacing && !win.isDestroyed() && win.webContents.getURL() === home)
@@ -267,9 +283,17 @@ async function start() {
     },
   });
   attachKeys(win.webContents);
-  const preview = createPreview(win, (state) => shell({ type: "preview", state }), attachKeys);
+  const preview = createPreview(
+    win,
+    (state) => shell({ type: "preview", state }),
+    attachKeys,
+    dataDir,
+    (taskId) => shell({ type: "browser", taskId }),
+  );
   const system = createSystem(win, () => settings, {
+    watching: children.watching,
     open: (route) => {
+      if (route?.taskId && children.focus(route.taskId)) return;
       void show(route);
     },
     quit: requestExit,
@@ -282,10 +306,14 @@ async function start() {
     },
   });
   const host = new Host(config(false), {
+    browser: preview.browser,
     ready(snapshot) {
+      preview.ready(host.realAI, snapshot.tasks);
+      preview.settings(snapshot.settings);
       settings = snapshot.settings;
       applyLocal();
       reportPower();
+      children.load(snapshot.tasks);
       system.load(snapshot.tasks);
       applyTheme();
       void log.write("engine_ready");
@@ -293,16 +321,24 @@ async function start() {
     push(push) {
       if (push.service === "settings") {
         settings = SettingsApi.events.parse(push.event).settings;
+        preview.settings(settings);
         applyLocal();
         if (!settings.titleStatus && !win.isDestroyed()) win.setTitle(text.app);
         system.refresh();
         applyTheme();
+      } else if (push.service === "health") {
+        if (HealthApi.events.parse(push.event).state.reading?.warnings.includes("memory"))
+          preview.pressure();
       } else if (push.service === "forge") {
         const event = ForgeApi.events.parse(push.event);
         if (event.type === "notice") system.pull(event.taskId, event.number, event.reason);
       } else if (push.service === "engine") {
         const event = EngineEvent.parse(push.event);
-        if (event.type === "task_deleted") bridge.voice.deleted(event.taskId);
+        if (event.type === "task_deleted") {
+          bridge.voice.deleted(event.taskId);
+          preview.deleted(event.taskId);
+        }
+        if (event.type === "task") preview.task(event.task);
         system.update(event);
       }
       publish(push);
@@ -314,6 +350,7 @@ async function start() {
       void log.engineExit(code);
     },
     crashed() {
+      preview.take();
       accepting = false;
       system.pause();
       recovery.crashed();
@@ -325,10 +362,12 @@ async function start() {
   }
   powerMonitor.on("lock-screen", () => {
     locked = true;
+    preview.lock(true);
     reportPower();
   });
   powerMonitor.on("unlock-screen", () => {
     locked = false;
+    preview.lock(false);
     reportPower();
   });
   powerMonitor.on("on-ac", reportPower);
@@ -436,11 +475,13 @@ async function start() {
 
   async function finish(switching: Promise<void>) {
     keys.reset();
-    preview.close();
+    children.destroy();
+    const previews = preview.close();
     // modes.close() has synchronously barred any new launch. Do not wait
     // for an in-progress start() to become ready before sending close.
     const results = await Promise.allSettled([
       save(),
+      previews,
       switching,
       bridge.voice.close(),
       host.close(),
@@ -461,6 +502,10 @@ async function start() {
     if (closing) return;
     if (!opened || !settings.keepInTray) return requestExit();
     if (quitSheet) return;
+    if (children.size())
+      return void children.drain().then((ok) => {
+        if (ok && !win.isDestroyed()) win.close();
+      });
     void save();
     void log.write("window_hidden");
     win.hide();
@@ -562,6 +607,7 @@ async function start() {
       !unresponsive &&
       win.isVisible() &&
       !win.isMinimized() &&
+      !children.size() &&
       bridge.canSwitch(),
     count: system.count,
     prompt,
@@ -598,6 +644,7 @@ async function start() {
     },
   });
   const bridge = attachBridge({
+    windows: children,
     prompts,
     win,
     host,
@@ -607,7 +654,13 @@ async function start() {
     dataDir,
     settings: () => settings,
     setRealAI: modes.change,
-    quit: quitFlow.fromUI,
+    quit: () => {
+      if (children.size())
+        void children.drain().then((ok) => {
+          if (ok) quitFlow.fromUI();
+        });
+      else quitFlow.fromUI();
+    },
     quitReady: quitFlow.ready,
     quitSheet(visible, editing) {
       dirty = editing;
@@ -665,6 +718,10 @@ else {
     app,
     process.argv.slice(1),
     () => void mainWindow.promise.then((show) => show({ type: "prompt_available" })),
+    (taskId) =>
+      void mainWindow.promise.then((show) => {
+        if (!detached?.focus(taskId)) show({ type: "go", to: "task", taskId });
+      }),
   );
   app.on("activate", activate);
   app.on("second-instance", () => {

@@ -10,6 +10,7 @@ import {
   HelperLimit,
   openBridge,
 } from "@olivercode/mcp";
+import type { Provider, TurnGateway } from "../../connect/src/gateway.ts";
 import { pauseGoal } from "./goals.ts";
 import { Grants, projectIdentity } from "./grants.ts";
 import { type Ledger, outstanding } from "./ledger.ts";
@@ -26,6 +27,8 @@ export interface Notice {
   entryId?: string;
 }
 interface Hooks {
+  gateway?: Provider;
+  externalPermission?: (task: Task) => Task["permission"];
   scheduler: Scheduler;
   changing: Set<string>;
   bridge?: Bridge;
@@ -77,6 +80,9 @@ export class Delegates {
   readonly secrets: Secrets;
   private readonly hooks: Hooks;
   private readonly sessions = new Map<string, AbortController>();
+  private readonly gateways = new Map<string, TurnGateway>();
+  private readonly draining = new Map<string, Promise<void>>();
+  private readonly unsubscribe?: () => void;
   private readonly revisions = new Map<string, symbol>();
   // Only work explicitly started in this engine lifetime may wake its parent.
   private readonly armed = new Set<string>();
@@ -89,6 +95,10 @@ export class Delegates {
     this.ledger = ledger;
     this.hooks = hooks;
     this.grants = new Grants(ledger, (id) => this.scheduler.agents.get(id)?.grantIdentity);
+    this.unsubscribe = hooks.gateway?.onInvalidate((id) => {
+      this.grants.forgetServer(id);
+      this.grants.remove((g) => g.tool === "external" && g.serverId === id);
+    });
     this.secrets = new Secrets(ledger);
     this.db.transaction(() => this.db.helpers.clearMail());
     ledger.notifyParent = (task, entry) => this.record(task, entry);
@@ -131,6 +141,17 @@ export class Delegates {
   }
   started(taskId: string) {
     this.queued.delete(taskId);
+  }
+  startTools(taskId: string) {
+    this.gateways.get(taskId)?.start();
+  }
+  async drain(taskId: string) {
+    const job = this.draining.get(taskId);
+    try {
+      await job;
+    } finally {
+      if (this.draining.get(taskId) === job) this.draining.delete(taskId);
+    }
   }
   private disarm(id: string) {
     this.armed.delete(id);
@@ -185,13 +206,23 @@ export class Delegates {
   revoke(id: string) {
     this.sessions.get(id)?.abort();
     this.sessions.delete(id);
+    const gateway = this.gateways.get(id);
+    if (gateway) {
+      this.gateways.delete(id);
+      const job = Promise.all([this.draining.get(id), gateway.close()]).then(() => {});
+      this.draining.set(id, job);
+      void job.catch(() => {});
+    }
     this.secrets.revoke(id);
   }
   agentChanged(id: string) {
     this.revisions.set(id, Symbol());
     const tasks = this.db.all("tasks");
     const changed = new Set(tasks.filter((t) => t.agentId === id).map((t) => t.taskId));
-    for (const taskId of changed) this.revoke(taskId);
+    for (const taskId of changed) {
+      this.grants.forgetTask(taskId);
+      this.revoke(taskId);
+    }
     this.db.transaction(() => {
       for (const { taskId, delegate } of tasks) {
         if (
@@ -204,12 +235,15 @@ export class Delegates {
         if (queued) this.queued.set(taskId, () => false);
       }
     });
-    this.grants.remove((g) => g.agentId === id || g.targetAgentId === id);
+    this.grants.remove(
+      (g) => g.agentId === id || (g.tool === "delegate" && g.targetAgentId === id),
+    );
   }
   async untrust(dir: string) {
     const roots = new Set<string>();
     for (const task of this.db.all("tasks")) {
       if (!overlaps(task.projectDir, dir)) continue;
+      this.grants.forgetTask(task.taskId);
       if (this.sessions.has(task.taskId) || (task.delegate && busy(task)))
         roots.add(task.delegate?.rootTaskId ?? task.taskId);
     }
@@ -228,6 +262,10 @@ export class Delegates {
       const signal = AbortSignal.any([lease.signal, abort]);
       const turn = this.ledger.turn(task.taskId, task.turnId).turn;
       const access: Access = turn.helperNotice ? "notify" : mode === "do" ? "write" : "read";
+      const gateway = this.hooks.gateway?.bind(task, signal, access === "write");
+      if (gateway) this.gateways.set(task.taskId, gateway);
+      const browser = this.hooks.bridge.browser;
+      const revoke = () => browser?.revoke(task.taskId, task.turnId);
       const bridge = await openBridge(
         this.hooks.bridge,
         access,
@@ -256,10 +294,87 @@ export class Delegates {
           if (!live()) deny();
           await this.scheduler.trusted(task.workDir);
           if (!live()) deny();
+          if (call.name === "tool_search" || call.name === "tool_call") {
+            if (!gateway || access !== "write") deny();
+            return gateway.handle(call, {
+              signal: combined,
+              live,
+              approve: async ({ input, catalogVersion, ...operation }) => {
+                const scope: ToolScope = {
+                  tool: "external",
+                  agentId: task.agentId,
+                  projectDir: task.projectDir,
+                  ...operation,
+                };
+                const currentTask = this.ledger.task(task.taskId);
+                const permission = (t: Task) =>
+                  t.delegate ? "ask" : (this.hooks.externalPermission?.(t) ?? t.permission);
+                const policy = permission(currentTask);
+                const temporary = this.grants.external(currentTask, scope, catalogVersion, policy);
+                const auto = !currentTask.delegate && policy === "all";
+                const saved =
+                  !auto && !temporary.granted && !currentTask.delegate
+                    ? this.grants.find(scope)
+                    : undefined;
+                const automatic = auto || temporary.granted || !!saved;
+                const choice = automatic
+                  ? undefined
+                  : await this.grants.ask(currentTask, scope, input, combined);
+                const valid = () => {
+                  if (!live() || !temporary.current()) return false;
+                  const t = this.ledger.task(task.taskId);
+                  return (
+                    t.box !== "archived" &&
+                    t.permission === currentTask.permission &&
+                    permission(t) === policy &&
+                    (!saved || this.grants.find(scope)?.grant.grantId === saved.grant.grantId)
+                  );
+                };
+                if (!valid()) deny();
+                await this.scheduler.trusted(task.workDir);
+                if (!valid()) deny();
+                if (automatic)
+                  this.grants.recordAutomatic(
+                    this.ledger.task(task.taskId),
+                    scope,
+                    input,
+                    auto ? "全部不问" : temporary.granted ? "本任务已允许" : "项目已允许相同参数",
+                  );
+                if (choice === "task") temporary.remember();
+                if (choice === "always" && operation.readOnly) {
+                  try {
+                    this.grants.remember(scope);
+                  } catch {
+                    /* This approval still covers the current request. */
+                  }
+                }
+                return valid;
+              },
+              publish: (appRef) => {
+                this.db.transaction(() => {
+                  if (!live()) deny();
+                  this.ledger.saveEntry({
+                    entryId: randomUUID(),
+                    messageId: randomUUID(),
+                    taskId: task.taskId,
+                    turnId: task.turnId,
+                    kind: "message",
+                    role: "assistant",
+                    at: Date.now(),
+                    text: "外接工具的界面",
+                    appRef,
+                  });
+                });
+              },
+            });
+          }
           return this.invoke(this.ledger.task(task.taskId), call, id, combined, live);
         },
         signal,
+        { ...gateway?.menu, browser: !!browser },
+        revoke,
       );
+      if (!bridge) this.revoke(task.taskId);
       return bridge?.server;
     };
   }
@@ -291,6 +406,13 @@ export class Delegates {
     const { taskId, turnId, projectDir, agentId } = task;
     this.guard(task);
     switch (call.name) {
+      case "browser": {
+        const browser = this.hooks.bridge?.browser;
+        if (!browser || !live()) deny();
+        const reply = await browser.call({ taskId, turnId, operation: call.args }, signal);
+        if (!live()) deny();
+        return reply;
+      }
       case "html_render":
         return createRenderTool(async (message) => {
           // A new RPC id can still be a retry. Scope deduplication to this turn
@@ -573,8 +695,10 @@ export class Delegates {
   }
   async close() {
     this.closed = true;
+    this.unsubscribe?.();
     clearImmediate(this.scheduled);
     for (const id of this.sessions.keys()) this.revoke(id);
+    await Promise.all([...this.draining.keys()].map((id) => this.drain(id)));
     await Promise.all([this.grants.close(), this.secrets.close()]);
   }
 }

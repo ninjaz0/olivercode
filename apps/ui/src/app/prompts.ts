@@ -5,6 +5,7 @@ import { draftFor } from "../composer/draft.ts";
 import { words } from "../composer/text.ts";
 import { hasLayer, useToast } from "../kit/overlay.tsx";
 import { useClient } from "./client.tsx";
+import { isAway, subscribeOwners } from "./ownership.ts";
 import { currentRoute, go, hasLeaveGuard } from "./route.ts";
 import { useStore } from "./store.ts";
 
@@ -63,9 +64,14 @@ export function usePrompts(ready: boolean) {
         while (item && !disposed) {
           const { prompt, id } = item;
           const taskId = targetForPrompt(store.get().tasks, prompt.taskId);
+          if (isAway(taskId)) return;
           await draftFor(client, taskId).ready;
           if (disposed) return;
-          if (blocked() || targetForPrompt(store.get().tasks, prompt.taskId) !== taskId) {
+          if (
+            isAway(taskId) ||
+            blocked() ||
+            targetForPrompt(store.get().tasks, prompt.taskId) !== taskId
+          ) {
             clearTimeout(timer);
             timer = setTimeout(() => void read(), 300);
             return;
@@ -92,6 +98,7 @@ export function usePrompts(ready: boolean) {
     };
     document.addEventListener("compositionstart", start);
     document.addEventListener("compositionend", end);
+    const resume = subscribeOwners(() => void read());
     const off = client.shell.subscribe((e) => {
       if (e.type === "prompt_available") void read();
     });
@@ -99,6 +106,7 @@ export function usePrompts(ready: boolean) {
     return () => {
       disposed = true;
       off();
+      resume();
       clearTimeout(timer);
       document.removeEventListener("compositionstart", start);
       document.removeEventListener("compositionend", end);

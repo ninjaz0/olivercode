@@ -15,6 +15,7 @@ import { Button, Done, Icon, IconButton, LineCount, Spinner } from "../../kit/ba
 import { cx } from "../../kit/cx.ts";
 import { VisualCard } from "../../render/VisualCard.tsx";
 import { bytes } from "../settings/catalog.ts";
+import { ToolApp } from "../settings/tools/ToolApp.tsx";
 import { backupWarning } from "./Backup.tsx";
 import { CopyControl, canPut } from "./CopyActions.tsx";
 import { CopyAnswer } from "./CopyAnswer.tsx";
@@ -391,6 +392,9 @@ export function EntryRow({
           data-turn={row.turnId}
           onCopy={copySelection}
         >
+          {row.entry.appRef && (
+            <ToolApp taskId={row.entry.taskId} turnId={row.turnId} appRef={row.entry.appRef} />
+          )}
           {row.entry.visual ? (
             <VisualCard visual={row.entry.visual} text={row.text} reveal={!!match} />
           ) : (

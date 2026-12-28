@@ -1087,6 +1087,7 @@ export class MockEngine implements EnginePort {
     }
     if (scene === "wake") this.conversation("inv").task.wakeReason = "awaiting_approval";
     helperScenes(originalScene, this.conversations, (dir) => this.copy(dir, {}, "seed"));
+    if (scene === "webai") this.previews.set("form", form.task.workDir);
     if (scene === "run" && !still) this.play(form, this.booking(form));
   }
   finishSecret(taskId: string, turnId: string, requestId: string, ok: boolean) {

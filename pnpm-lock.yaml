@@ -31,6 +31,9 @@ importers:
       '@olivercode/appearance':
         specifier: workspace:*
         version: link:../../packages/appearance
+      '@olivercode/connect':
+        specifier: workspace:*
+        version: link:../../packages/connect
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -213,6 +216,27 @@ importers:
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../contracts
+
+  packages/connect:
+    dependencies:
+      '@olivercode/agents':
+        specifier: workspace:*
+        version: link:../agents
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@olivercode/mcp':
+        specifier: workspace:*
+        version: link:../mcp
+      '@olivercode/setup':
+        specifier: workspace:*
+        version: link:../setup
+      '@olivercode/tools':
+        specifier: workspace:*
+        version: link:../tools
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/contracts:
     dependencies:

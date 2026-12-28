@@ -1,5 +1,6 @@
 import type { EnginePort } from "@olivercode/contracts";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { onReleased } from "../app/ownership.ts";
 import { Autosave } from "../composer/save.ts";
 import { draftWarning } from "../composer/text.ts";
 import { VoiceComment } from "../composer/VoiceComment.tsx";
@@ -113,6 +114,7 @@ function createReview(engine: EnginePort, id: string) {
   };
 }
 const reviews = new WeakMap<EnginePort, Map<string, ReturnType<typeof createReview>>>();
+onReleased((client, id) => reviews.get(client.engine)?.delete(id));
 export function useReview(engine: EnginePort, id: string) {
   const map = reviews.get(engine) ?? new Map<string, ReturnType<typeof createReview>>();
   reviews.set(engine, map);
