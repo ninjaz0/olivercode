@@ -7,9 +7,9 @@ import type {
 
 export const scopes: Record<RemotePermission, string> = {
   progress: "看列表和进度",
-  details: "看对话和改动",
+  details: "看对话、改动、文件和预览",
   respond: "回答和同意",
-  compose: "发消息和新建任务",
+  compose: "发消息、新建、停止和整理任务",
   terminal: "看项目终端输出",
 };
 export const routes: Record<RemoteRoute["mode"], string> = {
@@ -22,7 +22,24 @@ export const machines: Record<RemoteStatus["icon"], string> = {
   laptop: "笔记本电脑",
   server: "服务器",
 };
+export const robotNames = {
+  feishu: "飞书",
+  dingtalk: "钉钉",
+  wecom: "企业微信",
+  custom: "通用地址",
+};
 export const w = {
+  newRequest: "有新设备申请连接，请核对两边的数字。",
+  setupRobot: "设置",
+  robot: "发到我的群",
+  robotKind: "群机器人",
+  robotUrl: "群机器人 HTTPS 地址",
+  robotFailed: "上次提醒没发出去。请检查机器人地址和网络。",
+  robotMemory: "无法加密，只在本次打开期间有效。",
+  robotBody: "连接开启时才发送，只说有任务完成、失败或等你处理，不带名称和内容。",
+  robotSave: "保存并开启",
+  robotBad: "没能保存，请检查机器人类型和 HTTPS 地址。",
+  robotOff: "关闭并移除",
   enable: "允许设备连接",
   setup: "连接方式",
   title: "手机和其他电脑",
@@ -46,7 +63,8 @@ export const w = {
   save: "保存",
   verify: "核对数字",
   ask: (name: string) => `${name} 想连接`,
-  risk: "同意请求或发消息，可能让 AI 修改文件、执行命令。",
+  ceiling: "新任务权限上限",
+  risk: "已有任务沿用它在电脑上的权限。发消息或同意后，AI 可能修改文件、执行命令。",
   terminalRisk: "终端可能包含私人信息。仅限查看，不能输入命令。",
   open: "开启连接",
   off: "未开启",
@@ -155,9 +173,10 @@ export const errors: Record<string, string> = {
   invalid_name: "请输入电脑名称，最多 64 个字符。",
 };
 export const keywords = [
+  ...Object.values(robotNames),
   ...Object.values(scopes),
   ...Object.values(routes),
   ...Object.values(machines),
   ...Object.values(w).filter((v) => typeof v === "string"),
-  "二维码 扫码 设备 局域网 组网 断开手机 权限 HTTPS Tailscale 网络访问 配对",
+  "每次都问 改文件不问 自动判断 全部不问 二维码 扫码 设备 局域网 组网 断开手机 权限 HTTPS Tailscale 网络访问 配对",
 ].join(" ");

@@ -2,6 +2,7 @@ import {
   type AppClient,
   PAIR_LIFETIME,
   REMOTE_PORT,
+  type RemoteRobot,
   type RemoteRoute,
   type RemoteStatus,
   ServiceError,
@@ -35,6 +36,7 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
     return { ok: true as const };
   };
   let plan: { planId: string; config: RemoteRoute; origin: string } | undefined;
+  let robot: RemoteRobot | undefined;
   let trusted = params.has("trustedHome");
   const publicProfile = params.has("publicHome");
   const confirmation = () =>
@@ -46,6 +48,13 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
     return emit();
   }
   return {
+    async robotStatus() {
+      return { kind: robot, memory: true, failed: false };
+    },
+    async robot({ config }) {
+      robot = config?.kind;
+      return emit();
+    },
     async status() {
       return structuredClone(state);
     },
@@ -147,7 +156,7 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
     async cancel() {
       return cancel();
     },
-    async decide({ allow, permissions, taskIds }) {
+    async decide({ allow, permissions, ceiling, taskIds }) {
       if (state.pending && allow)
         state.devices.push({
           deviceId: crypto.randomUUID(),
@@ -156,14 +165,16 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
           pairedAt: Date.now(),
           lastUsed: Date.now(),
           permissions,
+          ceiling,
           taskIds,
           revision: 1,
         });
       return cancel();
     },
-    async narrow({ deviceId, permissions, taskIds }) {
+    async narrow({ deviceId, permissions, ceiling, taskIds }) {
       const d = state.devices.find((d) => d.deviceId === deviceId);
       if (d) {
+        d.ceiling = ceiling;
         d.permissions = permissions;
         d.taskIds = taskIds;
         d.revision++;

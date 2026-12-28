@@ -1,6 +1,8 @@
 import {
+  limitPermission,
   type PairRequest,
   RemotePermission as Permission,
+  PermissionMode,
   type RemoteGrant,
   type RemotePermission,
   type RemoteRoute,
@@ -13,6 +15,7 @@ import { useApp } from "../../../app/store.ts";
 import { Button, Segmented, Spinner, Toggle } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
 import { Select } from "../Controls.tsx";
+import { permissionLabels } from "../text.ts";
 import type { Dialog } from "./Setup.tsx";
 import { errors, scopes, w } from "./text.ts";
 
@@ -131,6 +134,7 @@ export function Permissions({ request, device, busy, problem, run, close }: Prop
   const [permissions, setPermissions] = useState<RemotePermission[]>(
     device?.permissions ?? [...remoteDefaults],
   );
+  const [ceiling, setCeiling] = useState<PermissionMode>(device?.ceiling ?? "ask");
   const [specific, setSpecific] = useState(!!device?.taskIds);
   const [selected, setSelected] = useState(device?.taskIds?.[0] ?? "");
   const choices = [...tasks.values()].filter(
@@ -150,6 +154,7 @@ export function Permissions({ request, device, busy, problem, run, close }: Prop
         await remote.decide({
           requestId: request.requestId,
           allow,
+          ceiling,
           permissions: allow ? permissions : [],
           taskIds: allow ? taskIds : undefined,
         });
@@ -158,6 +163,7 @@ export function Permissions({ request, device, busy, problem, run, close }: Prop
           deviceId: device.deviceId,
           revision: device.revision,
           permissions,
+          ceiling,
           taskIds,
         });
       close();
@@ -206,6 +212,19 @@ export function Permissions({ request, device, busy, problem, run, close }: Prop
           </div>
         ))}
       </div>
+      {permissions.includes("compose") && !specific && (
+        <div className="sr">
+          <span>{w.ceiling}</span>
+          <Select
+            label={w.ceiling}
+            value={permissionLabels[ceiling][0]}
+            onChange={setCeiling}
+            options={PermissionMode.options
+              .filter((p) => !device || limitPermission(p, device.ceiling ?? "ask") === p)
+              .map((p) => ({ value: p, label: permissionLabels[p][0] }))}
+          />
+        </div>
+      )}
       {!!choices.length && (
         <div className="remote-scope">
           {!device?.taskIds && (

@@ -1,44 +1,14 @@
-// One clean Chrome page. Only this temporary test build exposes the already
-// authenticated client's operations. No test entry point ships in the app.
+// Exercise the actual desktop bundle through one phone viewport and the loopback household fixture.
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parseRemoteInvite } from "@olivercode/contracts";
 import { chromium } from "@playwright/test";
-import { build } from "vite";
 import { household } from "../../../packages/remote/test/household.ts";
 
-async function fixturePage(outDir) {
-  await build({
-    root: join(import.meta.dirname, "../../../packages/remote/web"),
-    configFile: false,
-    logLevel: "error",
-    plugins: [
-      {
-        name: "test-phone-actions",
-        enforce: "pre",
-        transform(source, id) {
-          if (!id.endsWith("/remote/web/client.ts")) return;
-          const point = "  let cursor:";
-          assert.ok(source.includes(point));
-          const action = "  window.testPhone = {request: client.request,remoteUUID};";
-          return {
-            code: `import {remoteUUID} from "@olivercode/contracts";\n${source.replace(point, `${action}\n${point}`)}`,
-            map: null,
-          };
-        },
-      },
-    ],
-    build: { outDir, emptyOutDir: true, target: "es2022" },
-  });
-}
 test("家庭 HTTP 无 Web Crypto：配对、看任务、同意后掉线、查回执、撤销", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "oc-phone-test-"));
-  t.after(() => rm(dir, { force: true, recursive: true, maxRetries: 3 }));
-  await fixturePage(dir);
-  const { host, service, f, config, origin, start } = await household(t, dir);
+  const dir = join(import.meta.dirname, "../dist/remote-web");
+  const { host, f, config, origin, start } = await household(t, dir);
   let browser;
   try {
     const invitation = await start();
@@ -108,37 +78,23 @@ test("家庭 HTTP 无 Web Crypto：配对、看任务、同意后掉线、查回
     });
     await title.waitFor();
     const engine = f.backend.engine;
+    let approvals = 0;
     const normal = engine.request;
     engine.request = async (command) => {
       const result = await normal(command);
       // Lose the reply after the simulated engine committed the decision.
-      if (command.type === "approve") await host.disable({});
+      if (command.type === "approve") {
+        approvals++;
+        await host.disable({});
+      }
       return result;
     };
-    const commandId = await page.evaluate(async () => {
-      const { request, remoteUUID } = window.testPhone;
-      const {
-        tasks: [task],
-      } = await request({ type: "tasks" });
-      const { entries } = await request({ type: "conversation", taskId: task.taskId });
-      const card = entries.find((e) => e.kind === "approval");
-      const selected = card.options.find((o) => o.kind === "allow_once");
-      const id = remoteUUID();
-      try {
-        await request({
-          type: "approve",
-          taskId: task.taskId,
-          turnId: task.turnId,
-          requestId: card.requestId,
-          optionId: selected.optionId,
-          commandId: id,
-        });
-        return null;
-      } catch {
-        return id;
-      }
-    });
-    assert.ok(commandId);
+    await title.click();
+    await page.getByText("git status", { exact: true }).waitFor();
+    await page.getByRole("button", { name: "这次允许" }).click();
+    await page.getByText("已离线", { exact: false }).first().waitFor();
+    // Reload with the persisted pending write. Only the receipt may be looked up.
+
     assert.equal(f.receipts.size, 1);
     assert.equal(f.approval.status, "answered");
     const again = await host.plan(config);
@@ -146,12 +102,9 @@ test("家庭 HTTP 无 Web Crypto：配对、看任务、同意后掉线、查回
     await host.enable({ planId: again.planId });
     await page.reload();
     await title.waitFor();
-    const receipt = await page.evaluate(
-      (id) => window.testPhone.request({ type: "receipt", commandId: id }),
-      commandId,
-    );
-    assert.equal(receipt.status, "done");
+    await page.getByText("已经生效", { exact: true }).waitFor();
     assert.equal(f.receipts.size, 1);
+    assert.equal(approvals, 1);
     const paired = (await host.status({})).devices;
     assert.equal(paired.length, 1);
     await host.revoke({ deviceId: paired[0].deviceId });
@@ -164,6 +117,5 @@ test("家庭 HTTP 无 Web Crypto：配对、看任务、同意后掉线、查回
     assert.deepEqual(issues, []);
   } finally {
     await browser?.close();
-    await service.close();
   }
 });

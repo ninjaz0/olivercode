@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   homeFingerprint,
   homeSecret,
+  limitPermission,
   PAIR_LIFETIME,
   type PairRequest,
   REMOTE_PROTOCOL,
@@ -162,6 +163,7 @@ export class Devices {
       name: request.name,
       kind: request.kind,
       permissions: input.permissions,
+      ceiling: input.ceiling,
       taskIds: input.taskIds,
       revision: 1,
       pairedAt: this.now(),
@@ -178,6 +180,7 @@ export class Devices {
     if (
       !grant ||
       grant.revision !== input.revision ||
+      (input.ceiling && limitPermission(input.ceiling, grant.ceiling ?? "ask") !== input.ceiling) ||
       input.permissions.some((p) => !grant.permissions.includes(p)) ||
       (grant.taskIds &&
         (!input.taskIds || input.taskIds.some((id) => !grant.taskIds?.includes(id))))
@@ -185,6 +188,7 @@ export class Devices {
       throw new ServiceError("stale");
     this.save({
       ...grant,
+      ceiling: input.ceiling ?? grant.ceiling,
       permissions: input.permissions,
       taskIds: input.taskIds,
       revision: grant.revision + 1,

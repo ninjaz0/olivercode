@@ -5,6 +5,8 @@ import { Button, Empty, IconButton, Spinner } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
 import { bytes } from "../catalog.ts";
 import { useAction, useRead } from "../useAction.ts";
+import { LocalSheet } from "./local/Local.tsx";
+import { names as localNames } from "./local/text.ts";
 import ActivitySheet from "./Memory.tsx";
 import { space } from "./Notices.tsx";
 
@@ -13,7 +15,7 @@ const privacy = [
     "留在这台电脑上",
     [
       "任务、对话、没发送的草稿、附件、同意记录和用量统计保存在本机。",
-      "定时任务、工作流、运行记录和选取的请求字段保存在本机。启用网络请求后，只在本机接收带签名的请求，软件退出后不代收。",
+      "定时任务、工作流、运行记录和选取的请求字段保存在本机。启用网络请求后，只在本机接收带签名的请求。桌面退出后，已启动的后台服务会继续运行。",
       "选择窗口后只在本机预览截图和识别文字。取消不保存，放进草稿后按普通附件保存，点击发送时才交给 AI。",
       "草稿图片放在 draft-images，大段粘贴另存的文本放在 pasted-text。",
       "导入的主题图片、样式和提示音保存在数据目录的 appearance 文件夹里。",
@@ -22,6 +24,8 @@ const privacy = [
       "备份可能保留已经删掉的内容，直到你清理备份。",
       "手动导入旧对话时会读取你选的来源，用量预览不会读文件。",
       "运行记录只写时间、动作和错误代号，不写对话或文件内容。",
+      "命令行和后台服务通过仅限本机当前用户的套接字或命名管道通信。耗时、处理器和内存记录只留在本机。",
+      "手机网页的启动异常只记录时间和错误类别，保存在该设备的浏览器内，最多七天，可随时清除。",
       "说话输入默认在本机识别，不保存也不上传录音。打开「保留原始录音」后，录音放在本机，最多留七天。",
       "有安全保存功能的密钥和敏感变量会用系统加密，系统不支持时只在本次运行中使用。",
       "你给 AI 的密钥放在项目外的临时文件里，只供它这一轮的命令读取，做完就删。连接 1Password 后，只在你检查、挑选或同意时读取，软件只记名称和位置。",
@@ -32,7 +36,7 @@ const privacy = [
   [
     "什么时候会联网",
     [
-      "「手机和其他电脑」默认关闭。开启后只在选定的网络上提供网页，设备经你核准后才能按权限读取任务、回答、同意或发消息。电脑只保存设备公钥的摘要。断开不会抹掉对方已保存的内容。",
+      "「手机和其他电脑」默认关闭。开启后只在选定的网络上提供网页，设备经你核准后才能按权限读取任务、回答、同意或发消息。电脑只保存设备公钥的摘要。手机会在浏览器保存看过的任务和草稿，退出或收到撤销后清除。离线设备要等重连才能知道已撤销。已另存的文件不受影响。开启提醒后，电脑向浏览器推送服务发送加密的固定短句和定位编号，或向你填的群机器人发送固定短句。订阅和群地址只在电脑加密保存，无法加密时只在内存中保留。未使用的上传图片一天后清理。",
       "确认家庭网络时，电脑在本机保存网关硬件地址与网段的摘要。家庭 HTTP 会加密配对和任务内容，但无法阻止有人替换网页。请只在信得过的网络使用。设备钥匙以普通数据存放在该浏览器中。",
       "使用 Tailscale 时会查询本机的私网状态，经确认才临时转发网页。点下载会打开 Tailscale 官网。申请 HTTPS 证书时，机器域名会出现在公开的证书透明度日志中。",
       "网络代理默认跟随系统。新连接会按目标网站查询系统代理，环境变量优先，本机和局域网直连。软件通过仅本机可用的临时端口转发，代理可看到目标地址和未加密的请求内容。",
@@ -62,6 +66,7 @@ const privacy = [
 ] as const;
 
 export const names = {
+  ...localNames,
   repair: "修复记录",
   clean: "整理记录",
   reclaim: "归还磁盘空间",
@@ -77,7 +82,13 @@ const reasons = {
   search: "有任务可能搜不到，将重建搜索记录。",
 };
 type Close = { onClose: () => void };
-export function Details({ kind, onClose }: { kind: keyof typeof names } & Close) {
+export function Details({
+  kind,
+  onClose,
+  open,
+}: { kind: keyof typeof names; open: (panel: "tasks" | "repair") => void } & Close) {
+  if (kind === "diagnostics" || kind === "service" || kind === "policy")
+    return <LocalSheet kind={kind} close={onClose} open={open} />;
   if (kind === "tasks") return <ActivitySheet onClose={onClose} />;
   return (
     <Sheet width={510} label={names[kind]} onClose={onClose} className="health-sheet">

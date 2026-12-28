@@ -7,6 +7,8 @@ import {
   homeTransport,
   remoteUUID,
 } from "./home.ts";
+import { PermissionMode } from "./permission.ts";
+import { Visual } from "./render.ts";
 import { done, id, none, type ServiceDef, text, time } from "./service.ts";
 
 export * from "./home.ts";
@@ -28,6 +30,20 @@ export const remoteFeatures = [
   "create",
   "terminal",
   "receipt",
+  "projects",
+  "stop",
+  "set_box",
+  "move",
+  "upload",
+  "files",
+  "file",
+  "preview",
+  "notice",
+  "presence",
+  "subscription",
+  "queue",
+  "usage",
+  "reviews",
 ];
 const permissions = z.array(RemotePermission).max(RemotePermission.options.length);
 const name = z
@@ -41,6 +57,7 @@ const device = { deviceId: z.uuid(), name, kind };
 export const RemoteGrant = z.strictObject({
   ...device,
   permissions,
+  ceiling: PermissionMode.optional(),
   revision: time,
   taskIds: z.array(id).optional(),
   pairedAt: time,
@@ -93,6 +110,25 @@ export type RemoteCursor = z.infer<typeof RemoteCursor>;
 const task = { taskId: id };
 const sync = { cursor: RemoteCursor.optional(), waitMs: z.int().min(0).max(25_000).optional() };
 const write = { ...task, turnId: id, commandId: z.uuid() };
+export const remoteImageTypes = z.enum(["image/png", "image/jpeg", "image/webp", "image/gif"]);
+export const remoteImageLimit = 10 * 1024 * 1024;
+export const remoteImageCount = 8;
+export const remoteChunk = 384 * 1024;
+const images = z.array(z.uuid()).max(remoteImageCount).optional();
+export const RemoteProject = z.object({
+  projectId: id,
+  name: id,
+  agents: z.array(z.object({ agentId: id, name: id, auto: z.boolean() })),
+});
+export type RemoteProject = z.infer<typeof RemoteProject>;
+export const RemoteSubscription = z.strictObject({
+  endpoint: id.max(4096),
+  auth: id.max(64),
+  p256dh: id.max(128),
+});
+export type RemoteSubscription = z.infer<typeof RemoteSubscription>;
+export const RemoteRobot = z.enum(["feishu", "dingtalk", "wecom", "custom"]);
+export type RemoteRobot = z.infer<typeof RemoteRobot>;
 const answer = z
   .record(id, z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
   .nullable();
@@ -106,8 +142,67 @@ export const RemoteCall = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("terminal"), ...task }),
   z.strictObject({ type: z.literal("approve"), ...write, requestId: id, optionId: id }),
   z.strictObject({ type: z.literal("answer"), ...write, requestId: id, answer }),
-  z.strictObject({ type: z.literal("send"), ...write, text }),
-  z.strictObject({ type: z.literal("create"), ...write, text }),
+  z.strictObject({ type: z.literal("stop"), ...write }),
+  z.strictObject({
+    type: z.literal("set_box"),
+    ...write,
+    box: z.enum(["active", "snoozed", "settled"]),
+    wakeAt: time.optional(),
+    expectedRevision: time.optional(),
+  }),
+  z.strictObject({
+    type: z.literal("move"),
+    ...write,
+    anchor: id,
+    side: z.enum(["before", "after"]),
+  }),
+  z.strictObject({ type: z.literal("projects") }),
+  z.strictObject({ type: z.literal("usage") }),
+  z.strictObject({ type: z.literal("files"), ...task, path: z.string() }),
+  z.strictObject({ type: z.literal("file"), ...task, path: id }),
+  z.strictObject({ type: z.literal("preview"), ...task }),
+  z.strictObject({ type: z.literal("notice"), locator: z.uuid().optional() }),
+  z.strictObject({ type: z.literal("presence"), taskId: id.nullable() }),
+  z.strictObject({
+    type: z.literal("subscription"),
+    commandId: z.uuid(),
+    subscription: RemoteSubscription.nullable(),
+  }),
+  z.strictObject({
+    type: z.literal("upload"),
+    imageId: z.uuid(),
+    mimeType: remoteImageTypes,
+    size: z.int().positive().max(remoteImageLimit),
+    offset: time,
+    data: z
+      .base64()
+      .max((remoteChunk / 3) * 4)
+      .optional(),
+  }),
+  z.strictObject({
+    type: z.literal("send"),
+    ...write,
+    text,
+    images,
+    when: z.enum(["next_turn", "steer"]).optional(),
+    expectedPermission: PermissionMode.optional(),
+  }),
+  z
+    .strictObject({
+      type: z.literal("create"),
+      commandId: z.uuid(),
+      taskId: id.optional(),
+      turnId: id.optional(),
+      text,
+      images,
+      projectId: id.optional(),
+      agentId: id.optional(),
+      permission: PermissionMode.optional(),
+    })
+    .refine(
+      (c) =>
+        !!c.taskId === !!c.turnId && !!c.projectId === !!c.agentId && (!!c.taskId || !!c.projectId),
+    ),
   z.strictObject({ type: z.literal("receipt"), commandId: z.uuid() }),
   z.strictObject({ type: z.literal("logout"), commandId: z.uuid() }),
 ]);
@@ -141,6 +236,31 @@ export const RemoteTask = z.object({
   turnId: id,
   updatedAt: time,
   agentId: id,
+  projectId: id.optional(),
+  projectName: id.optional(),
+  source: z.object({ hostId: id, name: id }).optional(),
+  permission: PermissionMode.optional(),
+  box: z.enum(["active", "snoozed", "settled", "archived"]).optional(),
+  sidebarRevision: time.optional(),
+  manualOrder: time.optional(),
+  groupId: id.optional(),
+  groupName: id.optional(),
+  pending: z.string().optional(),
+  planReady: z.boolean().optional(),
+  desktopOnly: z.boolean().optional(),
+  reviewUrl: id.optional(),
+  reviews: z
+    .array(
+      z.object({
+        repo: id,
+        number: z.int().positive(),
+        title: z.string().optional(),
+        state: z.enum(["open", "closed", "merged"]),
+        checks: z.enum(["passed", "running", "failed", "none", "unknown", "approval"]),
+      }),
+    )
+    .optional(),
+  summary: z.object({ files: time, additions: time, deletions: time }).optional(),
   progress: z.object({ current: time, total: time, label: z.string() }).optional(),
 });
 export type RemoteTask = z.infer<typeof RemoteTask>;
@@ -153,6 +273,9 @@ export const RemoteEntry = z.discriminatedUnion("kind", [
     role: z.enum(["user", "assistant", "steering"]),
     text: z.string(),
     messageId: id.optional(),
+    visual: Visual.optional(),
+    pictures: z.array(z.object({ id, mimeType: remoteImageTypes, data: id })).optional(),
+    missingPictures: z.boolean().optional(),
   }),
   z.object({ ...entry, kind: z.literal("tool"), title: z.string(), status: id }),
   z.object({ ...entry, kind: z.literal("plan"), text: z.string() }),
@@ -161,6 +284,7 @@ export const RemoteEntry = z.discriminatedUnion("kind", [
     kind: z.literal("approval"),
     ...card,
     title: z.string(),
+    toolKind: id.optional(),
     command: z.string().optional(),
     paths: z.array(id),
     diffs: z.array(z.object({ path: id, oldText: z.string().nullish(), newText: z.string() })),
@@ -195,10 +319,44 @@ export const RemoteReceipt = z.object({
   status: z.enum(["unknown", "accepted", "done", "failed", "interrupted", "conflict"]),
   taskId: id.optional(),
   error: RemoteError.optional(),
+  received: z.boolean().optional(),
 });
 export type RemoteReceipt = z.infer<typeof RemoteReceipt>;
 export const RemoteReply = z.discriminatedUnion("type", [
   RemoteWelcome,
+  z.object({ type: z.literal("projects"), projects: z.array(RemoteProject) }),
+  z.object({
+    type: z.literal("usage"),
+    meters: z.array(
+      z.object({
+        agentId: id,
+        id,
+        label: z.string(),
+        usedPercent: z.number(),
+        resetsAt: z.string().optional(),
+      }),
+    ),
+  }),
+  z.object({ type: z.literal("upload"), offset: time }),
+  z.object({
+    type: z.literal("files"),
+    items: z.array(z.object({ name: id, path: id, kind: z.enum(["file", "dir"]) })),
+    truncated: z.boolean(),
+  }),
+  z.object({
+    type: z.literal("file"),
+    text: z.string().optional(),
+    truncated: z.boolean().optional(),
+    picture: z.object({ mimeType: remoteImageTypes, data: id }).optional(),
+  }),
+  z.object({ type: z.literal("preview"), data: id }),
+  z.object({
+    type: z.literal("notice"),
+    publicKey: id,
+    enabled: z.boolean(),
+    taskId: id.optional(),
+  }),
+  z.object({ type: z.literal("presence") }),
   z.object({ type: z.literal("error"), code: RemoteError }),
   z.object({ type: z.literal("pair"), request: PairRequest }),
   z.object({ type: z.literal("session"), grant: RemoteGrant }),
@@ -257,10 +415,20 @@ export const RemotePlan = z.object({
   blocked: id.optional(),
 });
 export type RemotePlan = z.infer<typeof RemotePlan>;
-const grant = { permissions, taskIds: z.array(id).optional() };
+const grant = { permissions, ceiling: PermissionMode.optional(), taskIds: z.array(id).optional() };
 export const RemoteApi = {
   methods: {
     status: { input: none, output: RemoteStatus },
+    robotStatus: {
+      input: none,
+      output: z.object({ kind: RemoteRobot.optional(), memory: z.boolean(), failed: z.boolean() }),
+    },
+    robot: {
+      input: z.strictObject({
+        config: z.strictObject({ kind: RemoteRobot, url: id.max(4096) }).nullable(),
+      }),
+      output: done,
+    },
     rename: { input: z.strictObject({ name, icon: host.icon }), output: done },
     interfaces: {
       input: none,
@@ -300,6 +468,7 @@ export const RemoteApi = {
   events: z.strictObject({
     type: z.literal("changed"),
     stopped: z.enum(["network_changed", "tailscale_offline"]).optional(),
+    pairing: z.literal(true).optional(),
   }),
 } satisfies ServiceDef;
 
@@ -436,7 +605,17 @@ export function fakeRemoteHost(permissions: RemotePermission[] = [...remoteDefau
         hostId,
         name: "家里的电脑",
         icon: "desktop",
-        features: remoteFeatures.filter((f) => input.features.includes(f)),
+        features: [
+          "tasks",
+          "conversation",
+          "approve",
+          "answer",
+          "send",
+          "create",
+          "changes",
+          "receipt",
+          "terminal",
+        ].filter((f) => input.features.includes(f)),
         now: Date.now(),
         challenge: "a".repeat(43),
         maxBytes: 1048576,

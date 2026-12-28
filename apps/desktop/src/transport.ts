@@ -1,12 +1,12 @@
 import { AppSettings, PowerState, SetupApi, Task } from "@olivercode/contracts";
 import { z } from "zod";
-import { WebCall, WebResult, WebStop } from "./browser/transport.ts";
+import { PictureCall, PictureResult, WebCall, WebResult, WebStop } from "./browser/transport.ts";
 import { VaultCall, VaultResult } from "./vault.ts";
 import { Call, Push, Reply, secretCall } from "./wire.ts";
 
 const id = z.int().positive();
 // Issued by the host after native selection, file drop or consent. The public Call has no corresponding fields.
-const Grants = z.strictObject({
+export const Grants = z.strictObject({
   folder: z.string().optional(),
   condition: z.strictObject({ projectDir: z.string(), command: z.string() }).optional(),
   remember: z.literal(true).optional(),
@@ -29,6 +29,7 @@ export const HostMessage = z.discriminatedUnion("type", [
     id,
     call: Call.refine(secretCall),
   }),
+  PictureResult,
   WebResult,
   VaultResult,
   z.strictObject({ type: z.literal("close") }),
@@ -42,6 +43,7 @@ export const WorkerMessage = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("reply"), id, reply: Reply }),
   z.strictObject({ type: z.literal("push"), push: Push }),
+  PictureCall,
   WebCall,
   WebStop,
   VaultCall,

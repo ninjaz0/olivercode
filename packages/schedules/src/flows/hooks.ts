@@ -13,6 +13,7 @@ interface Route {
   storage: "memory" | "encrypted";
 }
 export class Hooks extends Inbox {
+  readonly allowed: boolean;
   readonly secrets = new Map<string, string>();
   readonly vault: NonNullable<FlowOptions["vault"]>;
   private server?: Server;
@@ -22,6 +23,7 @@ export class Hooks extends Inbox {
   private rate = { at: 0, count: 0 };
   constructor(store: FlowStore, options: FlowOptions) {
     super(store);
+    this.allowed = options.allowHooks !== false;
     this.vault =
       options.vault ??
       (async (request) => {
@@ -35,6 +37,7 @@ export class Hooks extends Inbox {
   }
   private routes = new Map<string, Route>();
   async configure({ flowId, revision, secret, rotate }: Config) {
+    if (!this.allowed) fail("managed_policy");
     const flow = this.store.flow(flowId, revision);
     if (flow.definition.trigger.kind !== "hook") fail();
     const prev = this.store.db.prepare("SELECT name,address FROM routes WHERE flow=?").get(flowId);
@@ -77,8 +80,9 @@ export class Hooks extends Inbox {
     return {
       url: route && this.port ? `http://127.0.0.1:${this.port}/hook/${route.address}` : undefined,
       storage: route?.storage,
-      problem:
-        !flow.enabled || !this.store.preferences.enabled
+      problem: !this.allowed
+        ? "managed_policy"
+        : !flow.enabled || !this.store.preferences.enabled
           ? "flow_disabled"
           : !route
             ? "flow_key_missing"
@@ -94,7 +98,7 @@ export class Hooks extends Inbox {
   sync() {
     this.queue = this.queue.then(async () => {
       const next = new Map<string, Route>();
-      if (!this.closed && this.store.preferences.enabled) {
+      if (this.allowed && !this.closed && this.store.preferences.enabled) {
         for (const f of this.store.all()) {
           if (!f.enabled || f.definition.trigger.kind !== "hook") continue;
           const row = this.store.db

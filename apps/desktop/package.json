@@ -40,7 +40,7 @@
   "main": "dist/main.cjs",
   "version": "0.1.0",
   "scripts": {
-    "build": "node build.ts && pnpm --dir dist/adapters install --ignore-workspace --ignore-scripts --no-optional --frozen-lockfile",
+    "build": "pnpm --filter @olivercode/remote-web build && node build.ts && pnpm --dir dist/adapters install --ignore-workspace --ignore-scripts --no-optional --frozen-lockfile",
     "start": "node start.ts",
     "app:local": "node local/pack.ts",
     "test:app": "playwright test --config e2e/packaged.config.ts",

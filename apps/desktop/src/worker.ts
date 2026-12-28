@@ -31,6 +31,7 @@ async function receive(data: unknown) {
     if (network) Object.assign(network, { direct: message.direct, idle: message.idle });
     return;
   }
+  if (message.type === "pictureResult") return web.picture(message);
   if (message.type === "webResult") return web.receive(message);
   if (message.type === "vaultResult") return vault.receive(message);
   if (message.type === "close") {

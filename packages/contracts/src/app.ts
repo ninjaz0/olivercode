@@ -10,6 +10,7 @@ import { GitApi } from "./git.ts";
 import { HealthApi } from "./health.ts";
 import type { EnginePort } from "./index.ts";
 import { IssuesApi } from "./issues.ts";
+import { LocalApi } from "./local.ts";
 import { RemoteApi } from "./remote.ts";
 import { SchedulesApi } from "./schedules.ts";
 import { SecretsApi } from "./secrets.ts";
@@ -36,6 +37,7 @@ export const services = {
   issues: IssuesApi,
   usage: UsageApi,
   health: HealthApi,
+  local: LocalApi,
   remote: RemoteApi,
   terminal: TerminalApi,
   text: TextApi,

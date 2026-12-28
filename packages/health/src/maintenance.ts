@@ -145,6 +145,15 @@ async function inspect(db: DatabaseSync, op: Operation): Promise<Plan> {
     revision: revision(db),
   };
 }
+export async function createBackup(file: string) {
+  const backupId = randomUUID();
+  try {
+    await backupFirst(file, backupId);
+    return { backupId };
+  } finally {
+    await discardPartial(file, backupId).catch(() => {});
+  }
+}
 async function backupFirst(file: string, jobId: string) {
   const dir = await folder(file, true);
   const temp = join(dir, `.${jobId}.tmp`);

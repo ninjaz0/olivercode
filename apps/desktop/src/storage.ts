@@ -2,8 +2,15 @@ import { randomUUID } from "node:crypto";
 import { appendFile, lstat, mkdir, open, readdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { AppSettings, type Service, ServiceError, type SettingsApi } from "@olivercode/contracts";
-import type { z } from "zod";
+import {
+  AppSettings,
+  type ManagedPolicy,
+  type Service,
+  ServiceError,
+  type SettingsApi,
+} from "@olivercode/contracts";
+import { z } from "zod";
+import { checkAccess, restrictSettings } from "../../host/src/limits.ts";
 import { endpoints } from "./wire.ts";
 
 export async function atomic(path: string, content: string | Uint8Array) {
@@ -68,6 +75,7 @@ export async function createSettings(
   dir: string,
   apply?: (next: AppSettings) => Promise<void>,
   signal?: AbortSignal,
+  policy?: ManagedPolicy,
 ): Promise<Service<typeof SettingsApi>> {
   const path = join(dir, "settings.json");
   // Hand-edited appearance preferences must not reset unrelated settings.
@@ -78,25 +86,36 @@ export async function createSettings(
     sounds: AppSettings.shape.sounds.catch(undefined),
     cssEnabled: AppSettings.shape.cssEnabled.catch(false),
   });
-  let current = await readJson(path, disk, AppSettings.parse({}), signal);
+  const schema = policy?.defaults
+    ? z.preprocess(
+        (raw) =>
+          raw && typeof raw === "object" && !Array.isArray(raw)
+            ? { ...policy.defaults, ...raw }
+            : raw,
+        disk,
+      )
+    : disk;
+  let current = await readJson(path, schema, AppSettings.parse(policy?.defaults ?? {}), signal);
   let serial = Promise.resolve();
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
   return {
     handlers: {
       async get() {
         await serial;
-        return current;
+        return restrictSettings(current, policy);
       },
       set(patch) {
         const write = serial.then(async () => {
           if (Object.keys(patch).some((key) => !Object.hasOwn(AppSettings.shape, key)))
             throw new ServiceError("invalid_setting");
+          checkAccess(policy, "settings", "set", patch);
           const next = AppSettings.parse({ ...current, ...patch });
+          const effective = restrictSettings(next, policy);
           await atomic(path, JSON.stringify(next, null, 2));
-          await apply?.(next);
+          await apply?.(effective);
           current = next;
-          for (const listener of listeners) listener({ type: "changed", settings: current });
-          return current;
+          for (const listener of listeners) listener({ type: "changed", settings: effective });
+          return effective;
         });
         serial = write.then(
           () => {},

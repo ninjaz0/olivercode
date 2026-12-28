@@ -160,6 +160,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "git",
     "health",
     "issues",
+    "local",
     "remote",
     "schedules",
     "secrets",
@@ -176,6 +177,9 @@ test("the bridge only exposes the contract and checks both directions", async ()
   assert.equal("read" in client.vaults, false);
   assert.equal("resolve" in client.vaults, false);
   assert.equal("invoke" in client.shell, false);
+  assert.equal("request" in client.local, false);
+  await assert.rejects(client.local.apply({ planId: "arbitrary" }));
+  await assert.rejects(client.local.backup({ path: "/arbitrary" } as never));
   assert.equal("request" in client.forge, false);
   await assert.rejects(
     client.forge.execute({

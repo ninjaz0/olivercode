@@ -4,6 +4,7 @@
   "type": "module",
   "exports": "./src/index.ts",
   "dependencies": {
-    "@olivercode/contracts": "workspace:*"
+    "@olivercode/contracts": "workspace:*",
+    "@olivercode/remote-notice": "workspace:*"
   }
 }

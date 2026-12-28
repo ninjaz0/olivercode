@@ -18,6 +18,7 @@ import {
   type DownloadItem,
   dialog,
   Menu,
+  nativeImage,
   type Session,
   type WebContents,
   WebContentsView,
@@ -313,12 +314,12 @@ export function createPreview(
       throw new ServiceError("preview_expired");
     return live(t);
   }
-  async function capture(t: Tab, ai?: Grant) {
+  async function capture(t: Tab, ai?: Grant, phone = false) {
     const epoch = t.epoch;
     const wc = await check(t, epoch, ai);
     const before = await masks(wc);
     if (before.boxes.length) {
-      if (ai) throw new ServiceError("preview_login");
+      if (ai || phone) throw new ServiceError("preview_login");
       if (!development(t.url) && !t.consent) {
         const result = await dialog.showMessageBox(win, {
           message: "画面里有密码或验证码输入框，仍要截取？",
@@ -336,7 +337,7 @@ export function createPreview(
     const image = ai && !visible(t) ? await backgroundImage(wc, before) : await wc.capturePage();
     const after = await masks(wc);
     await check(t, epoch, ai);
-    if (after.boxes.length && (ai || (!development(t.url) && !t.consent)))
+    if (after.boxes.length && (phone || ai || (!development(t.url) && !t.consent)))
       throw new ServiceError("preview_login");
     if (image.isEmpty()) throw new ServiceError("preview_empty");
     if (t.recording && t.keys) t.key = after.key ?? before.key;
@@ -1045,6 +1046,28 @@ export function createPreview(
     return result;
   }
   const browser: BrowserBridge = {
+    async picture(request, signal) {
+      signal.throwIfAborted();
+      async function shot(taskId: string, turnId: string) {
+        const tab = [...tabs.values()].find((t) => t.taskId === taskId && visible(t));
+        if (!tab || tasks.get(taskId)?.turnId !== turnId) throw new ServiceError("preview_hidden");
+        const image = await capture(tab, undefined, true);
+        if (tasks.get(taskId)?.turnId !== turnId) throw new ServiceError("preview_expired");
+        return image;
+      }
+      const image =
+        "bytes" in request
+          ? nativeImage.createFromBuffer(Buffer.from(request.bytes))
+          : await shot(request.taskId, request.turnId);
+      signal.throwIfAborted();
+      if (image.isEmpty()) throw new ServiceError("preview_empty");
+      const { width, height } = image.getSize();
+      const short =
+        Math.max(width, height) > 1280
+          ? image.resize(width > height ? { width: 1280 } : { height: 1280 })
+          : image;
+      return short.toJPEG(82).toString("base64");
+    },
     revoke: invalidate,
     async call(request, signal) {
       try {

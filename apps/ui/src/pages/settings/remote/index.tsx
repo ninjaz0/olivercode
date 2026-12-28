@@ -6,6 +6,7 @@ import {
 } from "@olivercode/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
+import { useSettings } from "../../../app/settings.tsx";
 import { errorCode } from "../../../composer/text.ts";
 import {
   Button,
@@ -20,6 +21,7 @@ import { Sheet, useToast } from "../../../kit/overlay.tsx";
 import { Confirm } from "../Confirm.tsx";
 import { useAction } from "../useAction.ts";
 import { CheckResult, checkText, Permissions, QR } from "./Pair.tsx";
+import { Robot } from "./Robot.tsx";
 import { type Dialog, Setup } from "./Setup.tsx";
 import { errors, machines, routes, scopes, w } from "./text.ts";
 import "./remote.css";
@@ -49,6 +51,10 @@ function lastUsed(at: number) {
 
 export function RemoteSettings() {
   const { remote } = useClient();
+  const { policy } = useSettings();
+  const locked =
+    policy?.disabled?.some((key) => key === "network" || key === "remote") ||
+    (policy?.clients && !policy.clients.includes("remote"));
   const toast = useToast();
   const { busy, run: execute } = useAction(remote, w.failed);
   const [state, setState] = useState<RemoteStatus | null>();
@@ -180,6 +186,7 @@ export function RemoteSettings() {
         <div className="sr">
           <span>
             {w.enable}
+            {locked && <small>由组织设置{policy?.support && ` · ${policy.support}`}</small>}
             {route && (
               <small>
                 {routes[route.mode]} · {route.port}
@@ -188,19 +195,23 @@ export function RemoteSettings() {
           </span>
           <span className="v">
             {busy && <Spinner />}
-            {!route && (
+            {!route && !locked && (
               <Button size="sm" kind="primary" disabled={busy} onClick={() => open("quick")}>
                 <Icon name="phone" size="s" />
                 {w.pair}
               </Button>
             )}
-            <Toggle
-              checked={!!route}
-              label={w.enable}
-              onChange={(on) => {
-                if (!busy) open(on ? "setup" : "stop");
-              }}
-            />
+            {locked && !route ? (
+              <Icon name="lock" />
+            ) : (
+              <Toggle
+                checked={!!route}
+                label={w.enable}
+                onChange={(on) => {
+                  if (!busy) open(on ? "setup" : "stop");
+                }}
+              />
+            )}
           </span>
         </div>
         {route && origin && (
@@ -249,6 +260,7 @@ export function RemoteSettings() {
           </>
         )}
       </div>
+      <Robot />
       {state.problem && (
         <p role="alert" className="remote-feedback">
           {errors[state.problem] ?? w.stopped}
@@ -293,7 +305,12 @@ export function RemoteSettings() {
       {pending ? (
         <Permissions key={pending.requestId} {...dialog} request={pending} />
       ) : modal === "setup" || modal === "quick" ? (
-        <Setup {...dialog} quick={modal === "quick"} showCode={showCode} />
+        <Setup
+          {...dialog}
+          noTunnel={policy?.disabled?.includes("tunnel")}
+          quick={modal === "quick"}
+          showCode={showCode}
+        />
       ) : modal === "rename" ? (
         <Rename state={state} {...dialog} />
       ) : route && inviting ? (

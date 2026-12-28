@@ -1,9 +1,16 @@
-import type { AppClient, AppSettings, PermissionMode } from "@olivercode/contracts";
+import {
+  type AppClient,
+  type AppSettings,
+  limitPermission,
+  type ManagedPolicy,
+  type PermissionMode,
+} from "@olivercode/contracts";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { owner } from "./ownership.ts";
 import { settingsWriter } from "./settingsWriter.ts";
 
 interface Value {
+  policy?: ManagedPolicy;
   permissionCeiling?: PermissionMode;
   settings: AppSettings;
   // Shows the change at once and goes back if it could not be saved.
@@ -44,9 +51,20 @@ export function SettingsProvider({
       document.removeEventListener("visibilitychange", schedule);
     };
   }, [client, foreground, hidden]);
-  const [permissionCeiling, setCeiling] = useState<PermissionMode>();
+  const [ceiling, setCeiling] = useState<PermissionMode>();
+  const [policy, setPolicy] = useState<ManagedPolicy>();
+  const permissionCeiling = policy?.permissionCeiling
+    ? limitPermission(policy.permissionCeiling, ceiling)
+    : ceiling;
   useEffect(() => {
     let active = true;
+    if (!owner)
+      void client.local
+        .policy({})
+        .then(({ policy }) => {
+          if (active) setPolicy(policy);
+        })
+        .catch(() => {});
     void client.setup
       .policy({})
       .then((r) => {
@@ -78,8 +96,8 @@ export function SettingsProvider({
   );
   useEffect(() => client.settings.subscribe((e) => sync(e.settings)), [client, sync]);
   const value = useMemo<Value>(
-    () => ({ settings, update, permissionCeiling }),
-    [settings, update, permissionCeiling],
+    () => ({ settings, update, permissionCeiling, policy }),
+    [settings, update, permissionCeiling, policy],
   );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

@@ -276,7 +276,8 @@ function Workspace({
   const toast = useToast();
   useEffect(() => {
     if (owner) return;
-    return client.remote.subscribe(({ stopped }) => {
+    return client.remote.subscribe(({ stopped, pairing }) => {
+      if (pairing) toast(remoteWords.newRequest);
       if (stopped) toast(remoteErrors[stopped] ?? remoteWords.stopped);
     });
   }, [client, toast]);

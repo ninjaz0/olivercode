@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chmod, copyFile, cp, writeFile } from "node:fs/promises";
+import { appendFile, chmod, copyFile, cp, readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { build } from "vite";
@@ -10,6 +10,7 @@ const out = join(root, "dist");
 // Sandboxed preloads cannot import ESM or require arbitrary packages.
 for (const [name, entry, format] of [
   ["main", "src/main.ts", "cjs"],
+  ["cli", "../cli/src/index.ts", "es"],
   ["preload", "src/preload.ts", "cjs"],
   ["worker", "src/worker.ts", "es"],
   ["bridge", "../../packages/mcp/src/bridge.ts", "es"],
@@ -74,6 +75,18 @@ if (existsSync(join(phone, "index.html"))) {
     configFile: false,
     build: { outDir: join(out, "remote-web"), target: "es2022", emptyOutDir: true },
   });
+}
+// Use the phone's existing pre-module script when present, so its offline
+// cache also carries the startup recorder. The minimal phone page has none.
+const startup = await readFile(join(root, "../host/src/phone-startup.js"), "utf8");
+const boot = join(out, "remote-web/boot.js");
+if (existsSync(boot)) {
+  await appendFile(boot, `\n;${startup}`);
+} else {
+  const page = join(out, "remote-web/index.html");
+  const html = await readFile(page, "utf8");
+  await writeFile(boot, startup);
+  await writeFile(page, html.replace("</title>", '</title><script src="/boot.js"></script>'));
 }
 await cp(join(root, "../ui/dist"), join(out, "ui"), { recursive: true });
 await cp(join(root, "../../tools"), join(out, "tools"), { recursive: true });

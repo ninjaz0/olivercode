@@ -13,6 +13,7 @@ import { forgeBranch, forgeMock } from "./forge.ts";
 import { gitMock } from "./git.ts";
 import { healthMock } from "./health.ts";
 import { issuesMock } from "./issues.ts";
+import { localMock } from "./local.ts";
 import { remoteMock } from "./remote.ts";
 import { schedulesMock } from "./schedules.ts";
 import { setupMock } from "./setup.ts";
@@ -235,6 +236,7 @@ export function createMockClient(): AppClient {
     files: filesMock(),
     usage: usageService(params),
     health: healthMock(params),
+    local: localMock(params),
     remote: remoteMock(params),
     terminal,
     tools: toolsMock(),

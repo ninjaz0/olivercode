@@ -1,3 +1,4 @@
+import { mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isRescue, palette, preset } from "@olivercode/appearance";
 import {
@@ -5,6 +6,7 @@ import {
   EngineEvent,
   ForgeApi,
   HealthApi,
+  ServiceError,
   SettingsApi,
   type ShellApi,
   safeTitle,
@@ -23,6 +25,10 @@ import {
   type WebContents,
 } from "electron";
 import type { z } from "zod";
+import { background } from "../../host/src/background.ts";
+import { allowClient } from "../../host/src/limits.ts";
+import { policyLocation, readPolicy } from "../../host/src/policy.ts";
+import { flag } from "../../host/src/service.ts";
 import { prepareAppearance, windowColors } from "./appearance.ts";
 import { attachBridge } from "./bridge.ts";
 import { appDirectory, devDirectory, runtime } from "./config.ts";
@@ -51,8 +57,11 @@ app.setName(text.app);
 const dataDir = app.isPackaged
   ? appDirectory(() => app.getPath("appData"))
   : devDirectory(__dirname);
-app.setPath("userData", dataDir);
-app.setPath("sessionData", dataDir);
+const headless = process.argv.slice(1).includes(flag);
+const sessionDir = headless ? join(dataDir, "service-session") : dataDir;
+if (headless) mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+app.setPath("userData", sessionDir);
+app.setPath("sessionData", sessionDir);
 app.setPath("crashDumps", dataDir);
 app.setAppLogsPath(join(dataDir, "logs"));
 app.commandLine.appendSwitch("use-mock-keychain");
@@ -117,6 +126,8 @@ async function start() {
   });
   if (process.platform === "win32")
     app.setAppUserModelId(app.isPackaged ? "OliverCode" : "OliverCode.Dev");
+  const organization = await readPolicy();
+  if (!allowClient(organization.policy, "desktop")) throw new ServiceError("managed_policy");
   const appearance = await prepareAppearance(dataDir);
   let canvas = overlay(nativeTheme.shouldUseDarkColors).color;
   await serveUI(resolve(__dirname, "ui"), () => canvas);
@@ -166,6 +177,7 @@ async function start() {
   const config = (confirmed: boolean): import("./config.ts").Runtime => ({
     ...runtime(dataDir, __dirname, app.isPackaged, confirmed),
     network: network.defaults(),
+    organization,
   });
   let settings = AppSettings.parse({});
   let accepting = false;
@@ -275,7 +287,7 @@ async function start() {
   let quitSheet = false;
   let unresponsive = false;
   const quitFlow = createQuitFlow({
-    needsConfirmation: () => dirty || system.count() > 0,
+    needsConfirmation: () => dirty || (!host.attached && system.count() > 0),
     canAskUI() {
       if (unresponsive || win.webContents.isCrashed() || !accepting) return false;
       if (dirty && (!win.isVisible() || win.isMinimized())) show();
@@ -288,7 +300,7 @@ async function start() {
     askUI: () => shell({ type: "quit_requested" }),
     async askSystem() {
       const draft = dirty;
-      const count = system.count();
+      const count = host.attached ? 0 : system.count();
       if (!draft && !count) return true;
       const { response } = await prompt({
         type: "warning",
@@ -635,6 +647,7 @@ async function start() {
     current: () => host.realAI,
     available: () =>
       accepting &&
+      !host.attached &&
       !dirty &&
       !quitFlow.pending() &&
       !unresponsive &&
@@ -688,6 +701,24 @@ async function start() {
     dataDir,
     settings: () => settings,
     setRealAI: modes.change,
+    async transitionService(restart, change) {
+      if (!accepting || replacing || closing || quitFlow.pending()) throw new ServiceError("busy");
+      replacing = true;
+      accepting = false;
+      system.pause();
+      try {
+        await host.close();
+        if (closing) throw new ServiceError("cancelled");
+        await change();
+        if (!closing) await host.start(undefined, restart ? "attach" : "own");
+      } catch (error) {
+        if (!closing) await host.start().catch(() => recovery.crashed());
+        throw error;
+      } finally {
+        replacing = false;
+        if (!closing) accepting = true;
+      }
+    },
     quit: () => {
       if (children.size())
         void children.drain().then((ok) => {
@@ -711,7 +742,12 @@ async function start() {
   if (remembered) {
     try {
       await host.start(config(true));
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof ServiceError &&
+        ["host_version", "host_mode", "managed_policy"].includes(error.code)
+      )
+        throw error;
       if (closing) return;
       await rememberMode(dataDir, false);
       if (closing) return;
@@ -737,6 +773,11 @@ async function start() {
 
 const launchFolder = folderArgument(process.argv.slice(1), process.cwd());
 if (!app.requestSingleInstanceLock({ folder: launchFolder ?? "" })) app.quit();
+else if (headless)
+  void app
+    .whenReady()
+    .then(() => background(dataDir, __dirname, log))
+    .catch(() => app.exit(1));
 else {
   void log.write("start");
   app.on("before-quit", (event) => {
@@ -799,11 +840,18 @@ else {
   void app
     .whenReady()
     .then(start)
-    .catch(async () => {
+    .catch(async (error) => {
       if (closing) return;
       await log.write("engine_failed");
       if (closing) return;
-      dialog.showErrorBox(text.startup, text.startupNote);
+      const reason = error instanceof ServiceError ? error.code : "";
+      const note =
+        reason.startsWith("policy_") || reason === "managed_policy"
+          ? `组织规则不允许启动或无法验证。请让管理员检查规则来源、文件权限和有效期。\n${policyLocation()}`
+          : reason === "host_version" || reason === "host_mode"
+            ? "后台服务与桌面软件的版本或 AI 模式不同。请用同一份软件重新启动后台服务，或先停止后台再打开桌面。"
+            : text.startupNote;
+      dialog.showErrorBox(text.startup, note);
       app.exit(1);
     });
 }

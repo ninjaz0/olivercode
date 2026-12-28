@@ -4,7 +4,7 @@ import type { Ledger } from "./ledger.ts";
 
 type Move = Extract<EngineCommand, { type: "move_tasks" | "move_group" }>;
 
-function byOrder(a: { manualOrder?: number }, b: { manualOrder?: number }) {
+export function byOrder(a: { manualOrder?: number }, b: { manualOrder?: number }) {
   return (a.manualOrder ?? Infinity) - (b.manualOrder ?? Infinity);
 }
 function position(ids: string[], anchor: Move["anchor"]) {

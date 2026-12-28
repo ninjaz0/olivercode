@@ -1,9 +1,10 @@
-import type { AgentStatus, Quota, SetupAgent } from "@olivercode/contracts";
+import { type AgentStatus, agentLocks, type Quota, type SetupAgent } from "@olivercode/contracts";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
 import { useSettings } from "../../../app/settings.tsx";
 import { Button, Empty, Icon, IconButton, Meter, Segmented, Toggle } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
+import { agentFields } from "../health/local/text.ts";
 import { AddDialog } from "./AddAiDialog.tsx";
 import {
   AccountButtons,
@@ -158,13 +159,14 @@ function Details({
   select: (id: string) => void;
 }) {
   const { setup, shell } = useClient();
-  const { settings } = useSettings();
+  const { settings, policy } = useSettings();
   const formId = useId();
   const [pending, setPending] = useState("");
   const [edit, setEdit] = useState<boolean | "key">(false);
   const [remove, setRemove] = useState(false);
   const [removeFile, setRemoveFile] = useState(false);
   const id = agent.agentId;
+  const locked = agentLocks(policy, id);
   const engine = view.engineAgents.get(id);
   const status = engine?.status;
   const busy = view.busy.has(id) || view.installs.has(id);
@@ -194,17 +196,27 @@ function Details({
           <span className="k3 n">{summary(agent, status)}</span>
         </div>
         <span className="sp" />
-        <Toggle
-          checked={agent.enabled}
-          label={copy.use(agent.name)}
-          onChange={(enabled) => {
-            if (!busy)
-              void view.act(id, copy.saving, copy.failedSave, () =>
-                view.configure({ agentId: id, enabled }),
-              );
-          }}
-        />
+        {locked.includes("enabled") ? (
+          <Icon name="lock" />
+        ) : (
+          <Toggle
+            checked={agent.enabled}
+            label={copy.use(agent.name)}
+            onChange={(enabled) => {
+              if (!busy)
+                void view.act(id, copy.saving, copy.failedSave, () =>
+                  view.configure({ agentId: id, enabled }),
+                );
+            }}
+          />
+        )}
       </div>
+      {!!locked.length && (
+        <p className="k3">
+          由组织设置 · {locked.map((key) => agentFields[key]).join("、")} ·{" "}
+          {policy?.support ?? "请联系组织管理员"}
+        </p>
+      )}
       <ErrorLine message={view.errors.get(id)} />
       {agent.driverId === "pi" && (
         <p className="k3">
@@ -293,7 +305,7 @@ function Details({
           </div>
         )}
         <Row label={copy.location} hint={agent.path ?? copy.unknown}>
-          {agent.source === "builtin" && agent.pathChosen && (
+          {agent.source === "builtin" && agent.pathChosen && !locked.includes("path") && (
             <Button
               size="sm"
               disabled={busy}
@@ -308,7 +320,7 @@ function Details({
           )}
           <Button
             size="sm"
-            disabled={busy || id.startsWith("custom-registry-")}
+            disabled={busy || locked.includes("path") || id.startsWith("custom-registry-")}
             onClick={chooseProgram}
           >
             {copy.select}
@@ -321,7 +333,11 @@ function Details({
           <span className="k3 m el" title={agent.args.join(" ")}>
             {agent.args.join(" ") || copy.none}
           </span>
-          <Button size="sm" disabled={busy} onClick={() => setEdit(true)}>
+          <Button
+            size="sm"
+            disabled={busy || locked.includes("args")}
+            onClick={() => setEdit(true)}
+          >
             {copy.edit}
           </Button>
         </Row>
@@ -332,11 +348,11 @@ function Details({
           <span className="k3 m el" title={agent.envNames.join("、")}>
             {agent.envNames.join("、") || copy.none}
           </span>
-          <Button size="sm" disabled={busy} onClick={() => setEdit(true)}>
+          <Button size="sm" disabled={busy || locked.includes("env")} onClick={() => setEdit(true)}>
             {copy.edit}
           </Button>
         </Row>
-        {(agent.removable ?? agent.source === "custom") && (
+        {!locked.length && (agent.removable ?? agent.source === "custom") && (
           <Row label={agent.name}>
             <Button
               size="sm"

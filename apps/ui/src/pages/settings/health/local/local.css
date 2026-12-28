@@ -1,0 +1,61 @@
+.local-sheet .sr > :first-child {
+  flex-shrink: 0;
+}
+.local-sheet .sr .v {
+  white-space: normal;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.local-sheet ol {
+  padding: 0 0 0 20px;
+  line-height: 1.6;
+  user-select: text;
+}
+.local-sheet .f {
+  gap: 8px;
+}
+.local-charts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 16px 0;
+}
+.local-chart {
+  padding: 12px 14px 8px;
+  background: var(--bg2);
+  border-radius: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.local-chart svg {
+  width: 100%;
+  height: 44px;
+  color: var(--blue);
+  margin-top: 5px;
+  display: block;
+}
+.local-chart:last-child svg {
+  color: var(--green);
+}
+.local-stream {
+  height: clamp(145px, 29vh, 280px);
+  overflow: auto;
+  user-select: text;
+  margin: 12px 0;
+}
+.local-record {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.local-record time,
+.local-record span:last-child {
+  color: var(--ink2);
+}
+.local-record span:last-child {
+  text-align: right;
+}

@@ -14,6 +14,7 @@ import { bytes, type Group } from "../catalog.ts";
 import type { Ask } from "../Preferences.tsx";
 import { useAction, type usePreferences, useRead } from "../useAction.ts";
 import { Details, names } from "./Details.tsx";
+import { words as local } from "./local/text.ts";
 import { summary, warning } from "./Notices.tsx";
 import "./health.css";
 
@@ -138,6 +139,19 @@ export function useHealthGroups(
     ...(catalog.result?.models.map((m) => m.agentId) ?? []),
   ]);
   const groups: Group[] = [
+    group(
+      local.group,
+      ...(["diagnostics", "service", "policy"] as const).map((kind) =>
+        row(
+          names[kind],
+          <Button size="sm" onClick={() => setPanel(kind)}>
+            {kind === "service" ? local.manage : local.view}
+          </Button>,
+          "",
+          local[`${kind}Keys`],
+        ),
+      ),
+    ),
     group(
       "电脑状况",
       row(
@@ -374,6 +388,8 @@ export function useHealthGroups(
   return {
     groups,
     busy,
-    dialog: panel && <Details key={panel} kind={panel} onClose={() => setPanel(undefined)} />,
+    dialog: panel && (
+      <Details key={panel} kind={panel} open={setPanel} onClose={() => setPanel(undefined)} />
+    ),
   };
 }

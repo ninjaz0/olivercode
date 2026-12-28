@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { type EngineEvent, type Response, ServiceError } from "@olivercode/contracts";
 import { safeStorage, utilityProcess } from "electron";
+import { type Connection, openWorker } from "../../host/src/owner.ts";
 import type { BrowserBridge } from "./browser/transport.ts";
 import { engineEnvironment, type Runtime } from "./config.ts";
 import { type Grants, HostMessage, WorkerMessage } from "./transport.ts";
@@ -17,6 +18,7 @@ import {
 
 type Snapshot = Extract<WorkerMessage, { type: "ready" }>;
 interface Hooks {
+  background?: boolean;
   browser?: BrowserBridge;
   ready(snapshot: Snapshot): void;
   push(event: Push): void;
@@ -58,6 +60,19 @@ function launch(
         case "webStop":
           hooks.browser?.revoke(message.taskId, message.turnId);
           break;
+        case "pictureCall": {
+          const reply = (data?: string) => {
+            if (!stopping && child.pid)
+              child.postMessage({ type: "pictureResult", id: message.id, data });
+          };
+          if (!started || stopping || !hooks.browser?.picture) reply();
+          else
+            void hooks.browser
+              .picture(message.request, web.signal)
+              .then(reply, () => reply())
+              .catch(() => {});
+          break;
+        }
         case "webCall": {
           const respond = (reply?: Awaited<ReturnType<BrowserBridge["call"]>>) => {
             if (!stopping && child.pid)
@@ -156,8 +171,15 @@ export class Host {
   private readonly vault: ReturnType<typeof createVault>;
   private config: Runtime;
   private initialLaunch = true;
+  private reconnect = false;
   private readonly hooks: Hooks;
-  private worker?: ReturnType<typeof launch>;
+  private worker?: ReturnType<typeof openWorker>;
+  get attached() {
+    return this.worker?.attached ?? false;
+  }
+  get organization() {
+    return this.config.organization;
+  }
   private opening?: Promise<void>;
   private seq?: number;
   constructor(config: Runtime, hooks: Hooks) {
@@ -174,7 +196,7 @@ export class Host {
     return this.config.ai.mode === "external";
   }
 
-  start(config?: Runtime) {
+  start(config?: Runtime, mode: Connection = this.reconnect ? "reconnect" : "auto") {
     if (config) {
       if (this.worker || this.opening) throw new ServiceError("busy");
       this.config = config;
@@ -183,33 +205,43 @@ export class Host {
       this.seq = undefined;
     }
     if (this.opening) return this.opening;
-    const opening = this.connect().catch((error) => {
+    this.reconnect = false;
+    const opening = this.connect(mode).catch((error) => {
       if (this.opening === opening) this.opening = undefined;
       throw error;
     });
     this.opening = opening;
     return opening;
   }
-  private async connect() {
+  private async connect(mode: Connection) {
     let buffer: Push[] | undefined = [];
     // A replacement worker or mode change never resumes work after a crash.
     const config = { ...this.config, initialLaunch: this.initialLaunch };
     this.initialLaunch = false;
-    const worker = launch(config, this.vault, {
-      browser: this.hooks.browser,
-      push: (push) => {
+    const worker = openWorker(
+      config,
+      !!this.hooks.background,
+      (push, crashed) =>
+        launch(config, this.vault, {
+          browser: this.hooks.browser,
+          push,
+          crashed,
+          exit: this.hooks.exit,
+        }),
+      (push) => {
         if (this.worker !== worker) return;
         if (buffer) buffer.push(push);
         else this.update(push);
       },
-      exit: this.hooks.exit,
-      crashed: () => {
+      () => {
         if (this.worker !== worker) return;
+        this.reconnect = worker.attached;
         this.worker = undefined;
         this.opening = undefined;
         this.hooks.crashed();
       },
-    });
+      mode,
+    );
     this.worker = worker;
     try {
       const snapshot = await worker.ready;

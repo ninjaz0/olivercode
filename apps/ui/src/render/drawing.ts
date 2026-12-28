@@ -1,5 +1,5 @@
 import type { Visual } from "@olivercode/contracts";
-import { flowRows, linePoints, pageLines, slices, swatch } from "@olivercode/render";
+import { flowRows, linePoints, pageLines, slices, swatch } from "@olivercode/render/drawing";
 import { r } from "./text.ts";
 
 type Drawing = Exclude<Visual, { kind: "bars" | "table" }>;

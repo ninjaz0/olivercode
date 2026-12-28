@@ -18,6 +18,7 @@ import { current, dataFor, Machine } from "./machine.ts";
 import type { FlowStore } from "./store.ts";
 
 export interface FlowOptions {
+  allowHooks?: boolean;
   file: string;
   clock: Clock;
   engine: EnginePort;

@@ -23,6 +23,7 @@ export * from "./forge.ts";
 export * from "./git.ts";
 export * from "./health.ts";
 export * from "./issues.ts";
+export * from "./local.ts";
 export * from "./project-settings.ts";
 export * from "./remote.ts";
 export * from "./render.ts";

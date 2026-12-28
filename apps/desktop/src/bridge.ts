@@ -29,6 +29,8 @@ import {
   shell,
   systemPreferences,
 } from "electron";
+import { checkAccess } from "../../host/src/limits.ts";
+import { serviceManager, target } from "../../host/src/service.ts";
 import { windowCapture } from "./capture.ts";
 import { authorizeProgram, type TestedCommand } from "./consent.ts";
 import { fileHandles } from "./fileHandles.ts";
@@ -70,6 +72,7 @@ interface Options {
   log: LocalLog;
   settings(): AppSettings;
   setRealAI(enabled: boolean): Promise<void>;
+  transitionService(restart: boolean, change: () => Promise<void>): Promise<void>;
   quit(): void;
   quitReady(id: number, showing: boolean): void;
   quitSheet(shown: boolean, dirty: boolean): void;
@@ -206,6 +209,10 @@ export function attachBridge(options: Options) {
     return chosen;
   }
 
+  const service = serviceManager(
+    { ...target(dataDir, app.isPackaged), transition: options.transitionService },
+    async () => host.attached,
+  );
   const cli = app.isPackaged ? userCommand(app.getPath("home"), dataDir) : undefined;
   const links = windowsPrompts(app, process.platform, app.isPackaged, process.execPath);
   const { showApp, ...visuals } = visualHandlers(win, save);
@@ -617,6 +624,9 @@ export function attachBridge(options: Options) {
   }
 
   async function dispatch(call: Call) {
+    checkAccess(host.organization?.policy, call.service, call.method, call.input);
+    if (call.service === "local" && ["plan", "apply", "status"].includes(call.method))
+      return invoke(service, call);
     if (call.service === "connect") return connect(call);
     if (call.service === "shell") return invoke(handlers, call);
     if (call.service === "terminal" && call.method === "login" && !host.realAI)

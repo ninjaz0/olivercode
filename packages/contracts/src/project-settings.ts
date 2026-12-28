@@ -3,12 +3,12 @@
 import { z } from "zod";
 import { BrowserAccess } from "./browser.ts";
 import { credential } from "./forge.ts";
+import { PermissionMode } from "./permission.ts";
 import { id } from "./service.ts";
 import type { AppSettings } from "./settings.ts";
 import { TextServiceModel } from "./text-services.ts";
 
-export const PermissionMode = z.enum(["ask", "edit", "auto", "all"]);
-export type PermissionMode = z.infer<typeof PermissionMode>;
+export { PermissionMode };
 export const CopyDays = z.union([z.literal(0), z.literal(7), z.literal(30)]);
 export const CopyPlace = z.enum(["folder", "copy"]);
 export const CopyCleanup = z.object({

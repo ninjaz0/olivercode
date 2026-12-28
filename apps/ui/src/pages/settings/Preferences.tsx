@@ -101,7 +101,7 @@ export function usePreferenceGroups(
   const { settings: s, save, agents, ask, space, trusted } = props;
   const flowPreferences = useFlowPreferences();
   const toast = useToast();
-  const { permissionCeiling } = useSettings();
+  const { permissionCeiling, policy } = useSettings();
   const { shell } = useClient();
   const { result: info, retry: refresh } = useRead(useCallback(() => shell.info({}), [shell]));
   const protocol = useAction(shell, w.linkFailed);
@@ -118,7 +118,9 @@ export function usePreferenceGroups(
         try {
           await shell.setTerminalCommand({ enabled: !installed });
           await refreshCli();
-          toast(installed ? "已移除 olivercode" : "已安装，打开新终端后输入 olivercode 文件夹");
+          toast(
+            installed ? "已移除 olivercode" : "已安装，打开新终端后输入 olivercode help 查看命令",
+          );
         } catch (error) {
           if (error instanceof Error && error.message === "command_conflict") {
             toast("已有同名命令，请先移走或改名。现有命令已保留。");
@@ -260,8 +262,8 @@ export function usePreferenceGroups(
                 ),
                 cli.state === "conflict"
                   ? "现有文件已保留，移走或改名后再试。"
-                  : "输入 olivercode 文件夹，在新任务里打开它。",
-                "命令行 CLI PATH 安装 移除",
+                  : "输入 olivercode 文件夹打开项目，输入 olivercode help 查看命令。",
+                "命令行 CLI PATH 安装 移除 run doctor",
               ),
             ]
           : []),
@@ -301,7 +303,7 @@ export function usePreferenceGroups(
         ),
       ),
     ],
-    look: lookGroups(props),
+    look: lookGroups(props, policy),
     noti: [
       group(
         "",
@@ -452,7 +454,15 @@ export function usePreferenceGroups(
       group(
         w.newTask,
         ...(permissionCeiling && permissionCeiling !== "all"
-          ? [row(project.permission, project.ceiling(permissionLabels[permissionCeiling][0]))]
+          ? [
+              row(
+                project.permission,
+                project.ceiling(permissionLabels[permissionCeiling][0]),
+                policy?.permissionCeiling
+                  ? `由组织设置 · ${policy.support ?? "请联系组织管理员"}`
+                  : "",
+              ),
+            ]
           : []),
         ...modes,
       ),

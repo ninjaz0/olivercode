@@ -1,0 +1,9 @@
+{
+  "name": "@olivercode/host",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@olivercode/contracts": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

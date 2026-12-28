@@ -7,8 +7,10 @@ import {
   type Service,
   ServiceError,
 } from "@olivercode/contracts";
+import { createNotices, type NoticeOptions } from "@olivercode/remote-notice";
 import { Devices } from "./devices.ts";
 import { listen } from "./listener.ts";
+import { photos } from "./photos.ts";
 import { type Backend, protocol } from "./protocol.ts";
 import { cli, type Foreground, failure, type Machine, type Prepared, prepare } from "./routes.ts";
 
@@ -17,6 +19,7 @@ interface Options extends Backend {
   webDir: string;
   machine?: Machine;
   intervalMs?: number;
+  noticeOptions?: NoticeOptions;
 }
 interface Running {
   config: RemoteRoute;
@@ -26,6 +29,7 @@ interface Running {
   seenAt?: number;
   verifiedAt?: number;
   timer?: NodeJS.Timeout;
+  cleanup?: () => void;
 }
 const ok = { ok: true } as const;
 type StopReason = "network_changed" | "tailscale_offline";
@@ -36,6 +40,12 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
   const observers = new Set<Parameters<Service<typeof RemoteApi>["subscribe"]>[0]>();
   let storage: Devices | undefined;
   let active: Running | undefined;
+  let notices: ReturnType<typeof createNotices> | undefined;
+  function reminders() {
+    if (!options.noticeOptions) throw new ServiceError("simulation_only");
+    notices ??= createNotices(devices().db, options.noticeOptions, () => devices().list());
+    return notices;
+  }
   let problem: StopReason | undefined;
   let plan:
     | {
@@ -56,8 +66,13 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
     );
     return running;
   }
+  let lastRequest: string | undefined;
   function changed(stopped?: StopReason) {
-    if (!closed) for (const observer of observers) observer({ type: "changed", stopped });
+    if (closed) return;
+    const id = storage?.pending()?.requestId;
+    const pairing = id && id !== lastRequest ? true : undefined;
+    lastRequest = id;
+    for (const observer of observers) observer({ type: "changed", stopped, pairing });
   }
   function devices() {
     if (closed) failure("closed");
@@ -79,7 +94,8 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
     storage?.clear();
     if (was) {
       clearTimeout(was.timer);
-      await Promise.all([was.listener.close(), was.process?.close()]);
+      was.cleanup?.();
+      await Promise.all([was.listener.close(), was.process?.close(), notices?.idle()]);
     }
     changed(reason);
   }
@@ -120,7 +136,8 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
     if (route.blocked) failure(route.blocked);
     if (route.basis !== pending.basis || closed || confirmation(route.network) !== consent)
       failure("stale");
-    const dispatch = protocol(devices(), options);
+    const notifications = options.noticeOptions ? reminders() : undefined;
+    const dispatch = protocol(devices(), { ...options, notices: notifications });
     const identity =
       config.mode === "lan" && !route.tls
         ? { hostId: devices().profile.hostId, secret: devices().homeIdentity() }
@@ -156,6 +173,25 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
         failure(running.process ? "tailscale_offline" : "network_changed");
       if (closed) failure("closed");
       if (route.network && consent) devices().trustNetwork(route.network.id, route.network.profile);
+      const library = photos(devices().db);
+      const purge = () => {
+        library.purge();
+        notifications?.prune();
+      };
+      purge();
+      const gc = setInterval(purge, 60 * 60_000);
+      gc.unref();
+      const stop = new AbortController();
+      const off =
+        notifications &&
+        options.engine.subscribe((e) => {
+          if (e.type === "task") void notifications.update(e.task, e.seq, stop.signal);
+        });
+      running.cleanup = () => {
+        stop.abort();
+        off?.();
+        clearInterval(gc);
+      };
       active = running;
       problem = undefined;
       listener.activate();
@@ -169,6 +205,14 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
   }
   return {
     handlers: {
+      async robotStatus() {
+        return reminders().robotStatus();
+      },
+      async robot({ config }) {
+        await reminders().robot(config);
+        changed();
+        return ok;
+      },
       async status() {
         const d = devices();
         return {
@@ -245,6 +289,7 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
       },
       async revoke(input) {
         devices().revoke(input.deviceId);
+        await notices?.forget(input.deviceId);
         return ok;
       },
       async check() {

@@ -17,12 +17,31 @@ export const WebResult = z.strictObject({
   id: z.uuid(),
   reply: BrowserReply.optional(),
 });
+export const PictureCall = z.strictObject({
+  type: z.literal("pictureCall"),
+  id: z.uuid(),
+  request: z.union([
+    z.strictObject({ taskId: z.string(), turnId: z.string() }),
+    z.strictObject({ bytes: z.instanceof(Uint8Array).refine((b) => b.length <= 16 * 1024 * 1024) }),
+  ]),
+});
+export const PictureResult = z.strictObject({
+  type: z.literal("pictureResult"),
+  id: z.uuid(),
+  data: z.string().optional(),
+});
 export interface BrowserBridge {
+  picture?: (
+    request: z.infer<typeof PictureCall>["request"],
+    signal: AbortSignal,
+  ) => Promise<string>;
   call(request: BrowserRequest, signal: AbortSignal): Promise<BrowserReply>;
   revoke(taskId: string, turnId: string): void;
 }
 export function webClient(
-  send: (message: z.infer<typeof WebCall> | z.infer<typeof WebStop>) => void,
+  send: (
+    message: z.infer<typeof PictureCall> | z.infer<typeof WebCall> | z.infer<typeof WebStop>,
+  ) => void,
   closing: AbortSignal,
 ) {
   const pending = new Map<string, (result?: BrowserReply) => void>();
@@ -50,8 +69,30 @@ export function webClient(
       send({ type: "webCall", id, request });
     });
   }
+  const pictures = new Map<string, (data?: string) => void>();
+  const picture: NonNullable<BrowserBridge["picture"]> = async (request, signal) => {
+    const stop = AbortSignal.any([closing, signal, AbortSignal.timeout(15000)]);
+    stop.throwIfAborted();
+    if (pictures.size >= 3) throw new ServiceError("busy");
+    const id = crypto.randomUUID();
+    return new Promise<string>((resolve, reject) => {
+      function cancel() {
+        finish();
+      }
+      function finish(data?: string) {
+        pictures.delete(id);
+        stop.removeEventListener("abort", cancel);
+        if (data && !stop.aborted) resolve(data);
+        else reject(new ServiceError("preview_hidden"));
+      }
+      pictures.set(id, finish);
+      stop.addEventListener("abort", cancel, { once: true });
+      send({ type: "pictureCall", id, request });
+    });
+  };
   return {
-    bridge: { call, revoke },
+    bridge: { call, revoke, picture },
+    picture: ({ id, data }: z.infer<typeof PictureResult>) => pictures.get(id)?.(data),
     receive: ({ id, reply }: z.infer<typeof WebResult>) => pending.get(id)?.(reply),
   };
 }

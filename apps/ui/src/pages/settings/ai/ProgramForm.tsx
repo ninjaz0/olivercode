@@ -1,6 +1,7 @@
-import type { SetupAgent } from "@olivercode/contracts";
+import { agentLocks, type SetupAgent } from "@olivercode/contracts";
 import { useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
+import { useSettings } from "../../../app/settings.tsx";
 import { Button, Icon, IconButton } from "../../../kit/basic.tsx";
 import { ErrorLine } from "./controls.tsx";
 import { copy, problem } from "./text.ts";
@@ -46,6 +47,8 @@ export function ProgramForm({
   setPending: (action: string) => void;
 }) {
   const { setup, shell } = useClient();
+  const { policy } = useSettings();
+  const locked = agent ? agentLocks(policy, agent.agentId) : [];
   const [command, setCommand] = useState("");
   const [extra, setExtra] = useState(agent?.args.join("\n") ?? "");
   const [name, setName] = useState(agent?.name ?? "");
@@ -142,9 +145,9 @@ export function ProgramForm({
           if (!fields.some((f) => f.name === key) && !env.has(key)) changes.set(key, null);
         const result = await setup.configure({
           agentId: agent.agentId,
-          name: agent.removable ? name.trim() : undefined,
-          args: args(),
-          env: Object.fromEntries(changes),
+          name: agent.removable && !locked.includes("name") ? name.trim() : undefined,
+          args: locked.includes("args") ? undefined : args(),
+          env: locked.includes("env") ? undefined : Object.fromEntries(changes),
         });
         void view.inspect(result);
       } else {
@@ -197,7 +200,7 @@ export function ProgramForm({
           <span>{copy.name}</span>
           <input
             className="fld"
-            readOnly={!!agent && !agent.removable}
+            readOnly={(!!agent && !agent.removable) || locked.includes("name")}
             required
             maxLength={80}
             value={name}
@@ -236,7 +239,7 @@ export function ProgramForm({
             {agent?.agentId.startsWith("custom-registry-") ? copy.editLocked : copy.argumentHelp}
           </small>
           <textarea
-            readOnly={agent?.agentId.startsWith("custom-registry-")}
+            readOnly={agent?.agentId.startsWith("custom-registry-") || locked.includes("args")}
             aria-label={copy.args}
             className="fld m"
             placeholder={copy.argumentsHint}
@@ -252,7 +255,7 @@ export function ProgramForm({
           <span>{copy.fixed}</span>
           <small className="k3">{copy.fixedHint}</small>
         </div>
-        <fieldset className="fg">
+        <fieldset className="fg" disabled={locked.includes("env")}>
           <legend>{copy.environment}</legend>
           <small className="k3">{keyLogin ? copy.keyHelp : copy.private}</small>
           {agent?.driverId === "anti" && (

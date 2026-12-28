@@ -12,7 +12,7 @@ export function folderArgument(args: readonly string[], cwd: string) {
   return value ? resolve(cwd, value) : undefined;
 }
 
-export function commandScript(executable: string, windows: boolean) {
+export function commandScript(executable: string, windows: boolean, entry?: string) {
   if (windows) {
     // An ASCII batch file works under any console code page. Pass the Unicode
     // folder through the environment, never as part of a PowerShell program.
@@ -21,13 +21,37 @@ export function commandScript(executable: string, windows: boolean) {
       "@echo off",
       "setlocal DisableDelayedExpansion",
       'set "OLIVERCODE_FOLDER=%~f1"',
+      ...(entry
+        ? [
+            "if not defined OLIVERCODE_FOLDER goto cli",
+            'if not exist "%OLIVERCODE_FOLDER%\\." goto cli',
+            'set "OC_SECOND=%~2"',
+            "if not defined OC_SECOND goto folder",
+            ":cli",
+            'set "ELECTRON_RUN_AS_NODE=1"',
+            'for /f "tokens=2 delims=:" %%i in (\'chcp\') do set "OC_CODEPAGE=%%i"',
+            "chcp 65001 >nul",
+            `"${executable.replaceAll("%", "%%")}" "${entry.replaceAll("%", "%%")}" --olivercode-installed %*`,
+            'set "OC_EXIT=%errorlevel%"',
+            "chcp %OC_CODEPAGE% >nul",
+            "exit /b %OC_EXIT%",
+            ":folder",
+          ]
+        : []),
       "if not defined OLIVERCODE_FOLDER (echo Usage: olivercode folder & exit /b 2)",
       `"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $app=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${exe}')); $dir=$env:OLIVERCODE_FOLDER.Replace([char]92,[char]47); if(!(Test-Path -LiteralPath $dir -PathType Container)){throw 'Folder not found'}; Start-Process -FilePath $app -ArgumentList ([string][char]34 + '${flag}' + $dir + [char]34)"`,
       "",
     ].join("\r\n");
   }
   const app = `'${executable.replaceAll("'", "'\\''")}'`;
+  const cli = entry
+    ? `if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+  ELECTRON_RUN_AS_NODE=1 exec ${app} '${entry.replaceAll("'", "'\\''")}' --olivercode-installed "$@"
+fi
+`
+    : "";
   return `#!/bin/sh
+${cli}unset ELECTRON_RUN_AS_NODE
 if [ "$#" -ne 1 ]; then echo '用法  olivercode 文件夹' >&2; exit 2; fi
 case "$1" in /*) dir=$1 ;; *) dir=$PWD/$1 ;; esac
 if [ ! -d "$dir" ]; then echo "找不到文件夹  $dir" >&2; exit 1; fi
@@ -155,6 +179,7 @@ export interface CommandLocation {
   home: string;
   dataDir: string;
   executable: string;
+  entry?: string;
   paths: string[];
   shell: string;
   windowsPath?: typeof editPath;
@@ -164,6 +189,7 @@ export function terminalCommand({
   home,
   dataDir,
   executable,
+  entry,
   paths,
   shell,
   windowsPath = editPath,
@@ -173,7 +199,7 @@ export function terminalCommand({
   const name = windows ? "olivercode.cmd" : "olivercode";
   const path = join(bin, name);
   const record = join(dataDir, "terminal-command.json");
-  const script = commandScript(executable, windows);
+  const script = commandScript(executable, windows, entry);
   const files = windows
     ? [name, "olivercode", "olivercode.exe", "olivercode.bat", "olivercode.com", "olivercode.ps1"]
     : [name];
@@ -260,6 +286,7 @@ export function userCommand(home: string, dataDir: string) {
     home,
     dataDir,
     executable: process.execPath,
+    entry: join(__dirname, "cli.mjs"),
     paths,
     shell: process.env.SHELL ?? (process.platform === "darwin" ? "zsh" : "bash"),
   });

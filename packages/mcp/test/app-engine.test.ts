@@ -129,6 +129,8 @@ test("客服按指定顺序归组，含当前任务和重送，只有一张卡",
       app("search_tasks", { text: "退款" }),
       app("read_task", { taskId: "a" }),
       app("group_tasks", { taskIds, name: "售后" }, 2),
+      // Sent after the first two have finished, as a slow retry would be.
+      app("group_tasks", { taskIds, name: "售后" }),
     ],
   ]);
   let current = AppSettings.parse({});
@@ -163,7 +165,7 @@ test("客服按指定顺序归组，含当前任务和重送，只有一张卡",
     taskIds,
   );
   assert.equal(current.sidebar.group, "group");
-  assert.deepEqual(f.calls(), Array(5).fill("mcp app ok"));
+  assert.deepEqual(f.calls(), Array(6).fill("mcp app ok"));
 });
 test("开发者开一个修复任务，重送只启动一次，独立任务不能再套娃", async (t) => {
   const launch = app("launch_tasks", { tasks: [{ text: "修复导出失败", title: "修导出" }] }, 2);

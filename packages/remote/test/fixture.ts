@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -18,7 +18,7 @@ import { Devices } from "../src/devices.ts";
 import { type Backend, protocol } from "../src/protocol.ts";
 
 export function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), "oc-remote-"));
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), "oc-remote-")));
   const file = join(dir, "state.sqlite");
   let now = Date.now();
   const devices = new Devices(

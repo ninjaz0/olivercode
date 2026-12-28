@@ -14,6 +14,7 @@ import {
   effectiveSettings,
   FlowsApi,
   gitPreferences,
+  limitPermission,
   type Project,
   type Response,
   SchedulesApi,
@@ -26,7 +27,7 @@ import { type Engine, type EngineOptions, openEngine, rebuildSearch } from "@oli
 import { createFiles } from "@olivercode/files";
 import { createForge } from "@olivercode/forge";
 import { createGit, desktopMachine } from "@olivercode/git";
-import { capacity, createHealth } from "@olivercode/health";
+import { capacity, createBackup, createHealth } from "@olivercode/health";
 import { createIssues, emptyData, IssueData, issueTools } from "@olivercode/issues";
 import { createRemote } from "@olivercode/remote";
 import {
@@ -46,6 +47,9 @@ import { createTools } from "@olivercode/tools";
 import { createUsage } from "@olivercode/usage";
 import { createVaults, desktopCLI } from "@olivercode/vaults";
 import { z } from "zod";
+import { observe } from "../../host/src/diagnostics.ts";
+import { allowAgent, checkAccess } from "../../host/src/limits.ts";
+import { allowsNotice } from "./activity.ts";
 import type { BrowserBridge } from "./browser/transport.ts";
 import { adapterEnvironment, childEnvironment, modePaths, type Runtime } from "./config.ts";
 import { authorizeEnginePaths } from "./engine-consent.ts";
@@ -104,11 +108,21 @@ export async function assemble(
   browser?: BrowserBridge,
 ) {
   const root = config.dataDir;
+  const policy = config.organization?.policy;
+  const permissionCeiling = limitPermission(
+    config.permissionCeiling ?? "all",
+    policy?.permissionCeiling,
+  );
+  const ceiling =
+    config.permissionCeiling || policy?.permissionCeiling ? permissionCeiling : undefined;
+  const disabledMcp = policy?.disabled?.includes("mcp");
+  const allowed = (id: string) => allowAgent(policy, id);
   const scratchDir = join(root, "scratch");
   let engine: Engine;
   const loginLocks = new Map<string, Set<string>>();
   let installing = () => false;
   function beforeTurn(id: string) {
+    if (!allowed(id)) throw new ServiceError("managed_policy");
     if (installing()) throw new ServiceError("install_busy");
     if ([...loginLocks.values()].some((group) => group.has(id))) throw new ServiceError("busy");
   }
@@ -153,7 +167,7 @@ export async function assemble(
     if (signal.aborted && error instanceof Error && error.name === "AbortError") return;
     throw error;
   }
-  const settings = await createSettings(root, applySettings, signal).catch(cancelledRead);
+  const settings = await createSettings(root, applySettings, signal, policy).catch(cancelledRead);
   if (!settings) return;
   current = AppSettings.parse(await settings.handlers.get({}));
   const tools = createTools({ dataDir: join(root, "tools"), builtinDir: config.builtinDir });
@@ -234,14 +248,14 @@ export async function assemble(
     textGenerator: text.generate,
     appTools: () => appTools(),
     resolveSecret: vaults.take,
-    gateway: demo ? undefined : connect.gateway,
+    gateway: demo || disabledMcp ? undefined : connect.gateway,
     settlementPolicy,
     dataDir: paths.engine,
     taskLimit: current.health.parallel || (await capacity(current.health.protectLinux)).recommended,
     beforeTurn,
     appSettings: () => current,
     handoffChars: () => current.handoffChars,
-    permissionCeiling: config.permissionCeiling,
+    permissionCeiling: ceiling,
     mcp: {
       browser,
       command: config.adapter.executable,
@@ -249,7 +263,7 @@ export async function assemble(
     },
     gitPath: config.gitPath,
     setupCopy: (task, id, signal) => git.setupCopy(task, id, signal),
-    agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
+    agents: demo && allowed("test") ? new Map([["test", await simulation(config)]]) : new Map(),
     maxFileMegabytes: current.maxFileMegabytes,
     keepBackupsDays: current.keepBackupsDays,
     keepPreviewDays: current.keepPreviewDays,
@@ -334,7 +348,7 @@ export async function assemble(
   const setup = createSetup({
     loggingIn: () => loginLocks.size > 0,
     confirmedArguments,
-    permissionCeiling: config.permissionCeiling,
+    permissionCeiling: ceiling,
     ...baseSetup,
     vault: demo ? undefined : vault,
     async tasks() {
@@ -352,7 +366,7 @@ export async function assemble(
       : undefined;
   const available = new Map<string, boolean | "login_required">();
   const injection = new Map<string, boolean | undefined>();
-  if (demo) available.set("test", true);
+  if (demo && allowed("test")) available.set("test", true);
   function rememberAgent(status: AgentStatus) {
     injection.set(status.agentId, status.capabilities.mcp);
     available.set(
@@ -371,7 +385,9 @@ export async function assemble(
     updating = updating
       .catch(() => {})
       .then(async () => {
-        await engine.updateSettings({ agents: await sync() });
+        const agents = await sync();
+        for (const id of agents.keys()) if (!allowed(id)) agents.delete(id);
+        await engine.updateSettings({ agents });
         const result = await engine.request({ type: "agents" });
         if (result.type !== "agents") throw new ServiceError("invalid_response");
         available.clear();
@@ -500,6 +516,7 @@ export async function assemble(
     },
   });
   const flows = createFlows({
+    allowHooks: !policy?.disabled?.includes("network"),
     file: join(paths.engine, "flows.sqlite"),
     engine: {
       subscribe: (listener) => engine.subscribe(listener),
@@ -516,6 +533,11 @@ export async function assemble(
     remote: createRemote({
       dataDir: paths.engine,
       webDir: join(dirname(config.adapter.script), "remote-web"),
+      available: (dir, id) => known.has(dir) && available.get(id) === true,
+      review: (task) => current.taskSettings?.[task.taskId]?.reviewUrl,
+      reviews: async () => (await forge.handlers.links({})).links,
+      picture: browser?.picture,
+      noticeOptions: demo ? undefined : { vault, allow: (task) => allowsNotice(task, current) },
       engine,
       version: "0.1.0",
       terminal: terminal.handlers,
@@ -599,6 +621,7 @@ export async function assemble(
     },
   });
   const readLinks = () => settlementPolicy.refresh(async () => forge.handlers.links({}));
+  const diagnostics = observe();
   const unsubscribe = [
     forge.subscribe((e) => {
       if (e.type === "links") void readLinks();
@@ -620,6 +643,7 @@ export async function assemble(
       if (event.type === "project") projects.add(event.projectDir);
       if (event.type === "task_deleted") health.observe(event.taskId);
       if (event.type === "task") {
+        if (event.task.state === "failed") diagnostics.failedTask(event.task.reason);
         health.observe(event.task.taskId, event.task);
         projects.add(event.task.projectDir);
         projects.add(event.task.workDir);
@@ -658,6 +682,7 @@ export async function assemble(
     }
   }
   async function request(input: EngineRequest, grants: Grants): Promise<Response> {
+    checkAccess(policy, "engine", "request", input);
     const changesLogin = !demo && (input.type === "login" || input.type === "logout");
     if (
       "commandId" in input &&
@@ -775,7 +800,18 @@ export async function assemble(
     tasks,
     seq: cursor.latestSeq,
     power: health.power,
-    async dispatch(call: Call, grants: Grants = {}) {
+    dispatch: diagnostics.instrument(async (call: Call, grants: Grants = {}) => {
+      checkAccess(policy, call.service, call.method, call.input);
+      if (call.service === "local") {
+        if (call.method === "policy")
+          return config.organization ?? { source: "none", path: "policy.json" };
+        if (call.method === "diagnostics") return diagnostics.read();
+        if (call.method === "backup") {
+          await health.beforeWrite();
+          return createBackup(file);
+        }
+        throw new ServiceError("invalid_service");
+      }
       if (call.service === "speech" && call.method === "importModel") {
         if (!grants.folder) throw new ServiceError("folder_not_selected");
         await services.speech.importFrom(
@@ -894,20 +930,29 @@ export async function assemble(
         )
           confirmedArguments.add(call.input);
         const result = await invoke(setup.handlers, call);
-        if (demo && (call.method === "status" || call.method === "refresh")) {
+        if (call.method === "refresh") await refreshAgents();
+        if (
+          call.method === "status" ||
+          call.method === "refresh" ||
+          call.method === "checkUpdates"
+        ) {
           const info = result as Awaited<ReturnType<typeof setup.handlers.status>>;
           return {
             ...info,
             agents: [
-              {
-                agentId: "test",
-                name: "模拟 AI",
-                version: "1.0.0",
-                source: "builtin",
-                enabled: true,
-                state: "ready",
-              },
-              ...info.agents,
+              ...(demo && allowed("test")
+                ? [
+                    {
+                      agentId: "test",
+                      name: "模拟 AI",
+                      version: "1.0.0",
+                      source: "builtin",
+                      enabled: true,
+                      state: "ready",
+                    },
+                  ]
+                : []),
+              ...info.agents.filter((a) => allowed(a.agentId)),
             ],
           };
         }
@@ -927,8 +972,9 @@ export async function assemble(
         return result;
       }
       return invoke(services[call.service].handlers, call);
-    },
+    }),
     async close() {
+      diagnostics.close();
       const results = await Promise.allSettled([
         saveIndex,
         services.remote.close(),

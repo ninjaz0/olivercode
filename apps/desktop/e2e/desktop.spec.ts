@@ -18,9 +18,16 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type AppClient, AppSettings, type NativeEnginePort } from "@olivercode/contracts";
+import {
+  type AppClient,
+  AppSettings,
+  type NativeEnginePort,
+  Response,
+  ScheduleDraft,
+} from "@olivercode/contracts";
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
+import { dial } from "../../host/src/channel.ts";
 import { childEnvironment, devDirectory } from "../src/config.ts";
 import type { TaskWindows } from "../src/windows/protocol.ts";
 import { channel } from "../src/wire.ts";
@@ -200,6 +207,158 @@ test.afterEach(async () => {
     [data, project].map((path) => rm(path, { recursive: true, force: true, maxRetries: 5 })),
   );
   expect(errors).toEqual([]);
+});
+
+async function command(...args: string[]) {
+  const electron = createRequire(import.meta.url)("electron") as string;
+  const cli = spawn(electron, [join(dir, "dist", "cli.mjs"), ...args], {
+    cwd: project,
+    env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  let stdout = "",
+    stderr = "";
+  cli.stdout.setEncoding("utf8").on("data", (v) => {
+    stdout += v;
+  });
+  cli.stderr.setEncoding("utf8").on("data", (v) => {
+    stderr += v;
+  });
+  cli.stdin.end();
+  const [code] = await once(cli, "close");
+  return { code, stdout, stderr };
+}
+
+test("终端发起任务，桌面审批后命令行只输出回答", async () => {
+  const desktop = await launch();
+  await start();
+  await button("选择文件夹").click();
+  await button("其他文件夹").click();
+  await button("信任").click();
+  await expect(page.getByRole("textbox")).toBeVisible();
+  const result = await command("run", "跑一遍测试，把失败的修了", "--wait", "--json");
+  expect(result.code, result.stderr).toBe(2);
+  expect(result.stderr).toContain("桌面");
+  const { taskId, state } = JSON.parse(result.stdout);
+  expect(state).toBe("awaiting_approval");
+  expect(existsSync(output())).toBe(false);
+  await page
+    .getByRole("button", { name: /跑一遍测试/ })
+    .first()
+    .click();
+  await expect(approval()).toBeVisible();
+  await shot("命令行任务等待桌面审批");
+  await approve();
+  const done = await command("wait", taskId);
+  expect(done.code, done.stderr).toBe(0);
+  expect(done.stdout).toBe("写好了。\n");
+  expect(done.stderr).toContain("已完成");
+  const check = await command("db", "check", "--json");
+  expect(check.code, check.stderr).toBe(0);
+  expect(JSON.parse(check.stdout).problems).toEqual([]);
+  const repair = await command("db", "repair", "--json");
+  expect(repair.code, repair.stderr).toBe(2);
+  expect(JSON.parse(repair.stdout).plan.kind).toBe("repair");
+  expect(JSON.parse((await command("backup", "list", "--json")).stdout)).toEqual([]);
+  await requestQuit(desktop);
+  await finish(desktop);
+  await checkStopped();
+});
+
+test("无窗口后台在桌面退出后执行定时任务，重开接上同一条审批", async () => {
+  test.setTimeout(60_000);
+  const service = await _electron.launch({
+    args: [
+      join(dir, "dist"),
+      `--user-data-dir=${join(data, "service-session")}`,
+      "--olivercode-background",
+      "--use-mock-keychain",
+      "--password-store=basic",
+    ],
+    env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
+  });
+  try {
+    await expect
+      .poll(
+        async () => {
+          const link = await dial(data).catch(() => undefined);
+          link?.close();
+          return link?.background;
+        },
+        { timeout: 15000 },
+      )
+      .toBe(true);
+    expect(
+      await service.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length),
+    ).toBe(0);
+    const desktop = await launch();
+    expect((await page.evaluate(() => window.olivercode.local.status({}))).running).toBe(true);
+    await create();
+    await approve();
+    await writeFile(output(), "等待核对");
+    const schedule = ScheduleDraft.parse({
+      projectDir: project,
+      agentId: "test",
+      permission: "ask",
+      work: { kind: "text", text: "后台核对" },
+      cadence: { kind: "once", at: Date.now() + 3200 },
+    });
+    const { scheduleId } = await page.evaluate(
+      (schedule) => window.olivercode.schedules.save({ schedule }),
+      schedule,
+    );
+    await requestQuit(desktop);
+    await finish(desktop);
+    const link = await dial(data);
+    let id: string | undefined;
+    try {
+      expect(link.background).toBe(true);
+      expect(link.realAI).toBe(false);
+      await expect
+        .poll(
+          async () => {
+            const reply = Response.parse(
+              await link.call({
+                service: "engine",
+                method: "request",
+                input: { type: "tasks" },
+              }),
+            );
+            if (reply.type !== "tasks") throw Error();
+            const task = reply.tasks.find((t) => t.scheduleId === scheduleId);
+            id = task?.taskId;
+            return task?.state;
+          },
+          { timeout: 14000 },
+        )
+        .toBe("awaiting_approval");
+    } finally {
+      link.close();
+    }
+    expect(service.windows()).toHaveLength(0);
+    expect(await readFile(output(), "utf8")).toBe("等待核对");
+    const back = await launch();
+    const tasks = await page.evaluate(() => window.olivercode.engine.request({ type: "tasks" }));
+    expect(
+      tasks.type === "tasks" &&
+        tasks.tasks.some((t) => t.taskId === id && t.state === "awaiting_approval"),
+    ).toBe(true);
+    await page
+      .getByRole("button", { name: /后台核对/ })
+      .first()
+      .click();
+    await expect(approval()).toBeVisible();
+    await shot("后台定时任务等待审批");
+    await approve();
+    const { code, stdout, stderr } = await command("wait", String(id), "--json");
+    expect(code, stderr).toBe(0);
+    expect(JSON.parse(stdout)).toMatchObject({ taskId: id, state: "completed", text: "写好了。" });
+    expect(stderr).toContain("已完成");
+    await requestQuit(back);
+    await finish(back);
+  } finally {
+    await service.close();
+  }
+  await checkStopped();
 });
 
 test("选文件夹、信任、发送、等同意、看改动、撤回、恢复和重开", async () => {

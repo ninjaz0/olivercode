@@ -18,7 +18,7 @@ export interface Dialog {
   close: () => void;
   run: (work: () => Promise<void>) => void;
 }
-type Props = Dialog & { quick: boolean; showCode: () => Promise<void> };
+type Props = Dialog & { noTunnel?: boolean; quick: boolean; showCode: () => Promise<void> };
 
 function TailHelp({ missing }: { missing: boolean }) {
   const { shell } = useClient();
@@ -43,7 +43,7 @@ function TailHelp({ missing }: { missing: boolean }) {
   );
 }
 
-export function Setup({ busy, problem, close, run, quick, showCode }: Props) {
+export function Setup({ busy, problem, close, run, quick, showCode, noTunnel }: Props) {
   const { remote } = useClient();
   const [mode, setMode] = useState<RemoteRoute["mode"]>("lan");
   const [port, setPort] = useState(String(REMOTE_PORT));
@@ -161,6 +161,7 @@ export function Setup({ busy, problem, close, run, quick, showCode }: Props) {
             value={mode}
             // Trying it on this computer alone is for developers. It waits under "more".
             options={Object.entries(routes)
+              .filter(([value]) => !noTunnel || value !== "tailscale")
               .filter(
                 ([value]) => value !== "local" || mode === "local" || (result && !choices.length),
               )

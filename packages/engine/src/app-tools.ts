@@ -45,6 +45,7 @@ import type { Notice } from "./delegates.ts";
 import { projectIdentity } from "./grants.ts";
 import { saveHistory } from "./history.ts";
 import { entryBase, type Ledger, outstanding } from "./ledger.ts";
+import { byOrder } from "./order.ts";
 import { pathKey } from "./paths.ts";
 import { active } from "./state.ts";
 import { firstSentence, limitedNotice } from "./store.ts";
@@ -704,6 +705,19 @@ export class AppTools {
         const neighbor = anchor ? target(anchor.id) : undefined;
         if (neighbor && ((neighbor.groupId ?? null) !== to || taskIds.includes(neighbor.taskId)))
           refuse(stale);
+        // A resend that arrives after the first one finished has nothing left
+        // to change, so it must not cost the user a second approval.
+        const shown = !services.settings || services.settings.current().sidebar.group === "group";
+        if (group && shown && !anchor) {
+          const last = this.db
+            .all("tasks")
+            .filter((t) => !t.sideOf && !t.delegate && t.groupId === to)
+            .sort(byOrder)
+            .slice(-taskIds.length)
+            .map((t) => t.taskId);
+          if (last.join("\n") === taskIds.join("\n"))
+            return { groupId: to, results: taskIds.map((taskId) => ({ taskId })) };
+        }
         await ask({
           title: to
             ? `把 ${tasks.length} 个任务归到「${group?.name ?? name}」`

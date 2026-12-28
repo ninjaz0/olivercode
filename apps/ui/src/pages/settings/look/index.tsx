@@ -1,4 +1,4 @@
-import type { Appearance } from "@olivercode/contracts";
+import type { Appearance, ManagedPolicy } from "@olivercode/contracts";
 import { useState } from "react";
 import { Button } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
@@ -100,39 +100,42 @@ function FontRow({ prefs, area }: { prefs: Prefs; area: Area }) {
     </div>
   );
 }
-export function lookGroups(prefs: Prefs) {
+export function lookGroups(prefs: Prefs, policy?: ManagedPolicy) {
   const { settings: s, save } = prefs;
+  const help = `由组织设置 · ${policy?.support ?? "请联系组织管理员"}`;
   const a = s.appearance ?? {};
   const change = (values: Appearance) => void save({ appearance: { ...a, ...values } });
   const areas: Area[] = ["ui", "chat", "code", "terminal"];
   return [
     group(
       "",
-      item(
-        t.mode,
-        <div className="md">
-          {(["light", "dark", "system"] as const).map((theme) => (
-            <button
-              type="button"
-              key={theme}
-              aria-pressed={s.theme === theme}
-              onClick={() => {
-                if (theme !== s.theme) void save({ theme });
-              }}
-            >
-              <div className="pv" data-sample={theme}>
-                <i />
-                <i />
-                <i />
-              </div>
-              {w[theme]}
-            </button>
-          ))}
-        </div>,
-        w.light,
-        w.dark,
-        w.system,
-      ),
+      policy?.locked?.theme
+        ? row(t.mode, w[s.theme], help)
+        : item(
+            t.mode,
+            <div className="md">
+              {(["light", "dark", "system"] as const).map((theme) => (
+                <button
+                  type="button"
+                  key={theme}
+                  aria-pressed={s.theme === theme}
+                  onClick={() => {
+                    if (theme !== s.theme) void save({ theme });
+                  }}
+                >
+                  <div className="pv" data-sample={theme}>
+                    <i />
+                    <i />
+                    <i />
+                  </div>
+                  {w[theme]}
+                </button>
+              ))}
+            </div>,
+            w.light,
+            w.dark,
+            w.system,
+          ),
     ),
     group(
       w.theme,
@@ -181,16 +184,18 @@ export function lookGroups(prefs: Prefs) {
     ),
     group(
       w.text,
-      choice(
-        w.size,
-        s.textSize,
-        [
-          ["small", w.small],
-          ["normal", w.normal],
-          ["large", w.large],
-        ],
-        (textSize) => void save({ textSize }),
-      ),
+      policy?.locked?.textSize
+        ? row(w.size, w[s.textSize], help)
+        : choice(
+            w.size,
+            s.textSize,
+            [
+              ["small", w.small],
+              ["normal", w.normal],
+              ["large", w.large],
+            ],
+            (textSize) => void save({ textSize }),
+          ),
       ...areas.map((area) =>
         item(
           labels[area],
@@ -252,16 +257,18 @@ export function lookGroups(prefs: Prefs) {
         ],
         (effort) => change({ effort }),
       ),
-      choice(
-        w.animation,
-        s.motion,
-        [
-          ["off", w.off],
-          ["fast", w.fast],
-          ["normal", w.normal],
-        ],
-        (motion) => void save({ motion }),
-      ),
+      policy?.locked?.motion
+        ? row(w.animation, w[s.motion], help)
+        : choice(
+            w.animation,
+            s.motion,
+            [
+              ["off", w.off],
+              ["fast", w.fast],
+              ["normal", w.normal],
+            ],
+            (motion) => void save({ motion }),
+          ),
       choice(
         w.time,
         s.clock,
@@ -284,14 +291,16 @@ export function lookGroups(prefs: Prefs) {
     ),
     group(
       t.advanced,
-      item(
-        t.css,
-        <Styles prefs={prefs} />,
-        t.cssOn,
-        t.edit,
-        advancedWords.mode,
-        advancedWords.title,
-      ),
+      policy?.disabled?.includes("layoutScripts")
+        ? row(t.css, w.off, help)
+        : item(
+            t.css,
+            <Styles prefs={prefs} />,
+            t.cssOn,
+            t.edit,
+            advancedWords.mode,
+            advancedWords.title,
+          ),
     ),
   ];
 }

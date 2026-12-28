@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { EffectivePolicy } from "@olivercode/contracts";
 import { z } from "zod";
 
 const ceiling = z.enum(["ask", "edit", "auto", "all"]);
@@ -14,6 +15,7 @@ export const Runtime = z.strictObject({
       idle: z.boolean(),
     })
     .optional(),
+  organization: EffectivePolicy.optional(),
   initialLaunch: z.boolean().optional(),
   permissionCeiling: ceiling.optional(),
   dataDir: z.string().refine(isAbsolute),
@@ -64,14 +66,18 @@ export function appDirectory(fallback: () => string) {
   return realpathSync.native(path);
 }
 
-export function devDirectory(codeDir: string, profile = process.env.OLIVERCODE_DEV_PROFILE) {
+export function devPath(codeDir: string, profile = process.env.OLIVERCODE_DEV_PROFILE) {
   const hash = createHash("sha256").update(codeDir).digest("hex").slice(0, 16);
   const name = profile ?? hash;
   if (!/^[a-zA-Z0-9-]{1,64}$/.test(name)) throw new Error("invalid_profile");
   // Windows often reports TEMP with a short name such as ZHANGS~1. Every later check compares
   // against the native long form, so start from it.
   const base = realpathSync.native(tmpdir());
-  const path = join(base, `olivercode-dev-${name}`);
+  return join(base, `olivercode-dev-${name}`);
+}
+
+export function devDirectory(codeDir: string, profile = process.env.OLIVERCODE_DEV_PROFILE) {
+  const path = devPath(codeDir, profile);
   mkdirSync(path, { recursive: true, mode: 0o700 });
   const info = lstatSync(path);
   if (

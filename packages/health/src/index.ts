@@ -15,6 +15,7 @@ import { jobs } from "./jobs.ts";
 import { listBackups, removeBackups } from "./maintenance.ts";
 import { capacity, pauseReason, sampler, seconds } from "./monitor.ts";
 
+export { createBackup } from "./maintenance.ts";
 export { capacity } from "./monitor.ts";
 
 type Options = {

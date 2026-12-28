@@ -61,15 +61,40 @@ test("手机入口清掉配对片段，等电脑确认，刷新复用钥匙，�
     assert.equal(await title.count(), 0);
     await host.decide({ requestId: pending.requestId, allow: true, permissions: ["progress"] });
     await title.waitFor();
+    await title.click();
+    await page.getByText("这台设备只能看进度", { exact: false }).waitFor();
+    assert.equal(await page.getByText("git status").count(), 0);
+    assert.equal(await page.getByRole("button", { name: "这次允许" }).count(), 0);
+    await page.getByRole("button", { name: "返回" }).click();
+    await title.waitFor();
     await page.reload();
     await title.waitFor();
     const devices = (await host.status({})).devices;
     assert.equal(devices.length, 1);
     await host.revoke({ deviceId: devices[0].deviceId });
     await title.waitFor({ state: "detached" });
+    await page.addInitScript(() => Object.defineProperty(navigator, "standalone", { value: true }));
     await page.reload();
     await page.getByText("连接已失效", { exact: false }).waitFor();
     assert.equal(await title.count(), 0);
+    const next = await host.invite({});
+    const input = page.getByLabel("粘贴新的配对链接");
+    const paste = (value) =>
+      input.evaluate((field, url) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", url);
+        field.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData: data }));
+      }, value);
+    await paste(next.url.replace(origin, "https://example.invalid"));
+    await page.getByRole("alert").waitFor();
+    assert.equal((await host.status({})).pending, undefined);
+    await paste(next.url);
+    await page.getByText("请在电脑上核对数字", { exact: false }).waitFor();
+    assert.ok(page.url() === `${origin}/`);
+    const nextClaim = (await host.status({})).pending;
+    assert.ok(nextClaim);
+    await host.decide({ requestId: nextClaim.requestId, allow: false, permissions: [] });
+    await page.getByText("电脑拒绝了连接", { exact: false }).waitFor();
     await page.addInitScript(() => {
       const now = Date.now;
       Date.now = () => now() + 600000;

@@ -7,7 +7,7 @@
     "node": ">=24.14 <25"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit && pnpm --filter @olivercode/ui typecheck",
+    "typecheck": "tsc --noEmit && pnpm --filter @olivercode/ui typecheck && pnpm --filter @olivercode/remote-web typecheck",
     "lint": "biome check .",
     "test": "node --test \"packages/*/test/*.test.ts\" \"apps/*/test/*.test.ts\" \"apps/ui/src/**/*.test.ts\" \"apps/ui/src/**/*.test.mjs\"",
     "dev:cli": "pnpm --filter @olivercode/dev-cli start",

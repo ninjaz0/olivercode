@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import {
   type Command,
-  type EnginePort,
+  type ForgeLink,
   type Handlers,
+  limitPermission,
+  type NativeEnginePort,
   REMOTE_PROTOCOL,
   type Receipt,
   RemoteCall,
@@ -16,16 +18,25 @@ import {
   type Task,
   type TerminalApi,
 } from "@olivercode/contracts";
+import type { createNotices } from "@olivercode/remote-notice";
+import { catalog, projectTag, usage } from "./catalog.ts";
 import { type Devices, deny, digest, Refusal } from "./devices.ts";
+import { type Picture, readProject } from "./files.ts";
+import { photos } from "./photos.ts";
 import { clean, project, protectedFile, summary } from "./project.ts";
 
-type Write = Extract<RemoteCall, { turnId: string }>;
+type Write = Extract<RemoteCall, { turnId: string } | { type: "create" }>;
 type Read = Extract<RemoteCall, { type: "tasks" | "conversation" }>;
 export interface Backend {
-  engine: EnginePort & { readReceipt(commandId: string): Receipt | undefined };
+  engine: NativeEnginePort & { readReceipt(commandId: string): Receipt | undefined };
   terminal?: Pick<Handlers<typeof TerminalApi>, "list" | "replay">;
   beforeFiles: (task: Task, path?: string) => Promise<void>;
-  beforeWrite: (task: Task) => Promise<void>;
+  available?: (dir: string, agentId: string) => boolean;
+  review?: (task: Task) => string | undefined;
+  reviews?: () => Promise<ForgeLink[]>;
+  picture?: Picture;
+  notices?: ReturnType<typeof createNotices>;
+  beforeWrite: (task: Pick<Task, "workDir" | "projectDir" | "agentId">) => Promise<void>;
   version: string;
 }
 function allowed(grant: RemoteGrant, taskId: string) {
@@ -36,6 +47,18 @@ function visible(grant: RemoteGrant, task: Task) {
 }
 const permissions = {
   tasks: "progress",
+  usage: "details",
+  projects: "compose",
+  stop: "compose",
+  set_box: "compose",
+  move: "compose",
+  upload: "compose",
+  files: "details",
+  file: "details",
+  preview: "details",
+  notice: "progress",
+  presence: "progress",
+  subscription: "progress",
   conversation: "details",
   changes: "details",
   diff: "details",
@@ -69,7 +92,7 @@ function decoded(raw: string) {
   }
 }
 function current(
-  entries: Extract<Awaited<ReturnType<EnginePort["request"]>>, { type: "conversation" }>,
+  entries: Extract<Awaited<ReturnType<NativeEnginePort["request"]>>, { type: "conversation" }>,
 ) {
   return [...entries.entries, ...(entries.page?.pinned ?? [])].filter(
     (e, i, all) => all.findIndex((a) => a.entryId === e.entryId) === i,
@@ -78,8 +101,44 @@ function current(
 
 export function protocol(devices: Devices, backend: Backend) {
   const { engine } = backend;
+  const library = photos(devices.db);
+  const thumbnails = new Map<string, string>();
+  async function shrink(data: string, signal: AbortSignal) {
+    if (!backend.picture || data.length > Math.ceil((16 * 1024 * 1024) / 3) * 4) return;
+    const key = digest(data);
+    const old = thumbnails.get(key);
+    if (old) return old;
+    const small = await backend
+      .picture({ bytes: Buffer.from(data, "base64") }, signal)
+      .catch(() => undefined);
+    signal.throwIfAborted();
+    if (small && small.length <= 512 * 1024) {
+      // Keep a bounded set of derived pictures only while the host is enabled.
+      if (thumbnails.size >= 8) thumbnails.delete(thumbnails.keys().next().value ?? "");
+      thumbnails.set(key, small);
+    }
+    return small;
+  }
+  function view(task: Task, grant: RemoteGrant) {
+    const tag = projectTag(task.projectDir);
+    const result = summary(task);
+    if (!grant.permissions.includes("details")) delete result.pending;
+    else result.reviewUrl = backend.review?.(task);
+    return {
+      ...result,
+      projectId: tag.projectId,
+      projectName: tag.name,
+      source: { hostId: devices.profile.hostId, name: devices.profile.name },
+    };
+  }
   const epoch = randomUUID();
-  const capabilities = remoteFeatures.filter((f) => f !== "terminal" || !!backend.terminal);
+  const capabilities = remoteFeatures.filter(
+    (f) =>
+      (f !== "terminal" || !!backend.terminal) &&
+      (f !== "preview" || !!backend.picture) &&
+      (f !== "reviews" || !!backend.reviews) &&
+      (backend.notices || !["notice", "subscription", "presence"].includes(f)),
+  );
   async function tasks(grant: RemoteGrant) {
     const list = await engine.request({ type: "tasks" });
     if (list.type !== "tasks") deny("unavailable");
@@ -102,14 +161,55 @@ export function protocol(devices: Devices, backend: Backend) {
     if (result.type !== "conversation" || !visible(grant, result.task)) deny("forbidden");
     return result;
   }
-  async function snapshot(grant: RemoteGrant, call: Read) {
-    if (call.type === "tasks") return { type: call.type, tasks: (await tasks(grant)).map(summary) };
+  async function snapshot(grant: RemoteGrant, call: Read, signal: AbortSignal) {
+    if (call.type === "tasks") {
+      const list = (await tasks(grant)).map((t) => view(t, grant));
+      if (list.some((task) => task.groupId)) {
+        const result = await engine.request({ type: "groups" });
+        if (result.type === "groups") {
+          const names = new Map(result.groups.map((g) => [g.groupId, clean(g.name)]));
+          for (const task of list) if (task.groupId) task.groupName = names.get(task.groupId);
+        }
+      }
+      // The desktop's link store is local. Never trigger a forge request or
+      // expose the selected account, private remote, or unrelated tasks.
+      if (backend.reviews && grant.permissions.includes("details")) {
+        const visible = new Map(list.map((task) => [task.taskId, task]));
+        for (const link of await backend.reviews().catch(() => [])) {
+          const task = visible.get(link.taskId);
+          if (!task) continue;
+          task.reviews ??= [];
+          task.reviews.push({
+            repo: clean(link.repo.name),
+            number: link.number,
+            title: link.title && clean(link.title),
+            state: link.state,
+            checks: link.checks,
+          });
+        }
+      }
+      return { type: call.type, tasks: list };
+    }
     const result = await conversation(grant, call.taskId, call.before);
     const entries = current(result).flatMap((e) => project(e) ?? []);
+    for (const entry of entries) {
+      if (entry.kind !== "message" || !entry.pictures?.length) continue;
+      const images = [];
+      for (const picture of entry.pictures) {
+        signal.throwIfAborted();
+        if (picture.data.length <= 256 * 1024) images.push(picture);
+        else {
+          const data = await shrink(picture.data, signal);
+          if (data) images.push({ id: picture.id, mimeType: "image/jpeg" as const, data });
+          else entry.missingPictures = true;
+        }
+      }
+      entry.pictures = images;
+    }
     return {
       type: call.type,
       entries,
-      task: summary(result.task),
+      task: view(result.task, grant),
       older: result.page?.older ?? false,
       nextBefore: result.page?.older ? result.entries[0]?.entryId : undefined,
     };
@@ -139,7 +239,7 @@ export function protocol(devices: Devices, backend: Backend) {
           resolve();
       });
       try {
-        const result = await snapshot(grant, call);
+        const result = await snapshot(grant, call, signal);
         signal.throwIfAborted();
         const mark = digest(
           JSON.stringify([epoch, grant.deviceId, grant.revision, taskId, result]),
@@ -177,24 +277,65 @@ export function protocol(devices: Devices, backend: Backend) {
       return { type: "receipt", commandId, status: "failed", error: RemoteError.parse(row.failed) };
     return receipt(commandId, engine.readReceipt(id), String(row.task));
   }
-  async function write(
+  async function command(
     grant: RemoteGrant,
-    call: Write,
-    task: Task,
+    call: Exclude<Write, { type: "move" }>,
     signal: AbortSignal,
-  ): Promise<RemoteReply> {
-    const { commandId, taskId, turnId } = call;
-    const id = digest(`${grant.deviceId}/${commandId}`);
-    const old = prior(grant, commandId, call);
-    if (old) return old;
-    if (task.turnId !== turnId) deny("stale");
-    if (task.secret) deny("desktop_only");
+    id: string,
+  ): Promise<Extract<Command, { taskId: string }>> {
+    const { taskId, turnId } = call;
     if (call.type === "create" && grant.taskIds) deny("forbidden");
-    if (call.type === "send" && task.permission !== "ask") deny("desktop_only");
+    if (call.type === "create" && call.projectId && call.agentId) {
+      const { agentId, permission = "ask" } = call;
+      const target = (await catalog(engine, backend.available)).get(call.projectId);
+      const agent = target?.view.agents.find((a) => a.agentId === agentId);
+      if (
+        !agent ||
+        !target ||
+        (permission === "auto" && !agent.auto) ||
+        limitPermission(permission, grant.ceiling ?? "ask") !== permission
+      )
+        deny("forbidden");
+      await backend.beforeWrite({ agentId, projectDir: target.dir, workDir: target.dir });
+      signal.throwIfAborted();
+      if (backend.available?.(target.dir, agentId) === false) deny("stale");
+      return {
+        type: "create",
+        commandId: id,
+        taskId: randomUUID(),
+        projectDir: target.dir,
+        agentId,
+        permission,
+        text: call.text,
+        attachments: library.read(grant.deviceId, call.images),
+      };
+    }
+    if (!taskId || !turnId) deny("invalid");
+    const task = await lookup(grant, taskId);
+    signal.throwIfAborted();
+    if (task.turnId !== turnId) deny("stale");
+    const base = { taskId, commandId: id };
+    if (call.type === "stop") return { ...base, type: "stop" };
+    if (call.type === "set_box") {
+      if (
+        task.box === "archived" ||
+        (call.box === "snoozed" && (!call.wakeAt || call.wakeAt <= Date.now()))
+      )
+        deny("stale");
+      if (call.expectedRevision !== task.sidebarRevision) deny("stale");
+      return {
+        ...base,
+        type: "set_box",
+        box: call.box,
+        wakeAt: call.box === "snoozed" ? call.wakeAt : undefined,
+        expectedRevision: task.sidebarRevision,
+      };
+    }
+    if (task.secret || task.state === "login_required") deny("desktop_only");
     await backend.beforeWrite(task);
     signal.throwIfAborted();
     const result = await conversation(grant, taskId);
-    if (result.task.secret) deny("desktop_only");
+    if (result.task.secret || result.task.state === "login_required") deny("desktop_only");
     if (
       result.task.turnId !== turnId ||
       result.task.workDir !== task.workDir ||
@@ -203,10 +344,6 @@ export function protocol(devices: Devices, backend: Backend) {
     )
       deny("stale");
     signal.throwIfAborted();
-    const duplicate = prior(grant, commandId, call);
-    if (duplicate) return duplicate;
-    const base = { taskId, commandId: id };
-    let cmd: Extract<Command, { type: "send" | "create" | "approve" | "answer" }>;
     if (call.type === "approve" || call.type === "answer") {
       const { requestId } = call;
       const pending = current(result).find(
@@ -224,42 +361,90 @@ export function protocol(devices: Devices, backend: Backend) {
       if (call.type === "approve") {
         if (card?.kind !== "approval" || !card.options.some((o) => o.optionId === call.optionId))
           deny("desktop_only");
-        cmd = { ...base, type: "approve", requestId, optionId: call.optionId };
-      } else {
-        if (
-          card?.kind !== "question" ||
-          clean(JSON.stringify(call.answer)) !== JSON.stringify(call.answer)
-        )
-          deny("desktop_only");
-        cmd = { ...base, type: "answer", requestId, answer: call.answer };
+        return { ...base, type: "approve", requestId, optionId: call.optionId };
       }
-    } else {
-      if (clean(call.text) !== call.text) deny("desktop_only");
-      cmd =
-        call.type === "create"
-          ? {
-              type: "create",
-              taskId: randomUUID(),
-              commandId: id,
-              projectDir: task.projectDir,
-              agentId: task.agentId,
-              text: call.text,
-              permission: "ask",
-            }
-          : { ...base, type: "send", text: call.text };
+      if (card?.kind !== "question") deny("desktop_only");
+      return { ...base, type: "answer", requestId, answer: call.answer };
     }
+    const attachments = library.read(grant.deviceId, call.images);
+    if (call.type === "create") {
+      if (call.permission && call.permission !== "ask") deny("forbidden");
+      return {
+        type: "create",
+        taskId: randomUUID(),
+        commandId: id,
+        projectDir: task.projectDir,
+        agentId: task.agentId,
+        text: call.text,
+        permission: "ask",
+        attachments,
+      };
+    }
+    if (call.expectedPermission && call.expectedPermission !== result.task.permission)
+      deny("stale");
+    if (call.when === "next_turn")
+      return {
+        ...base,
+        type: "enqueue",
+        queueId: id,
+        targetTurnId: turnId,
+        when: "next_turn",
+        text: call.text,
+        attachments,
+      };
+    return {
+      ...base,
+      type: call.when === "steer" ? "steer" : "send",
+      text: call.text,
+      attachments,
+    };
+  }
+  async function write(grant: RemoteGrant, call: Write, signal: AbortSignal): Promise<RemoteReply> {
+    const { commandId } = call;
+    const id = digest(`${grant.deviceId}/${commandId}`);
+    if (backend.notices?.receipt(grant.deviceId, commandId)) deny("command_id_reused");
+    const old = prior(grant, commandId, call);
+    if (old) return old;
+    async function prepare() {
+      if (call.type !== "move") {
+        const cmd = await command(grant, call, signal, id);
+        return { cmd, taskId: cmd.taskId };
+      }
+      if (grant.taskIds) deny("forbidden");
+      const list = await tasks(grant);
+      const task = list.find((t) => t.taskId === call.taskId);
+      const anchor = list.find((t) => t.taskId === call.anchor);
+      if (!task || !anchor || anchor.groupId !== task.groupId || task.turnId !== call.turnId)
+        deny("stale");
+      return {
+        cmd: {
+          type: "move_tasks" as const,
+          commandId: id,
+          taskIds: [task.taskId],
+          groupId: task.groupId ?? null,
+          anchor: { id: anchor.taskId, side: call.side },
+        },
+        taskId: task.taskId,
+      };
+    }
+    const { cmd, taskId } = await prepare();
+    signal.throwIfAborted();
+    const duplicate = prior(grant, commandId, call);
+    if (duplicate) return duplicate;
     // Reserve before dispatch, even across power loss. A missing final result is never a retry.
     devices.db
       .prepare("INSERT INTO receipts(id,device,task,permission,digest) VALUES(?,?,?,?,?)")
-      .run(id, grant.deviceId, cmd.taskId, permissions[call.type], digest(JSON.stringify(call)));
+      .run(id, grant.deviceId, taskId, permissions[call.type], digest(JSON.stringify(call)));
     try {
       const reply = await engine.request(cmd);
       if (reply.type !== "receipt") deny("unavailable");
-      return receipt(commandId, reply, cmd.taskId);
+      if ("images" in call && (reply.status === "accepted" || reply.status === "done"))
+        library.remove(grant.deviceId, call.images);
+      return receipt(commandId, reply, taskId);
     } catch {
       signal.throwIfAborted();
       const actual = engine.readReceipt(id);
-      if (actual) return receipt(commandId, actual, cmd.taskId);
+      if (actual) return receipt(commandId, actual, taskId);
       devices.db.prepare("UPDATE receipts SET failed=? WHERE id=?").run("unavailable", id);
       return { type: "receipt", commandId, status: "failed", error: "unavailable" };
     }
@@ -269,22 +454,68 @@ export function protocol(devices: Devices, backend: Backend) {
     call: Exclude<RemoteCall, { type: "pair" | "logout" | "session" }>,
     signal: AbortSignal,
   ): Promise<RemoteReply> {
+    const notifications = backend.notices;
+    if (call.type === "receipt" && notifications?.receipt(grant.deviceId, call.commandId))
+      return { type: "receipt", commandId: call.commandId, status: "done" };
     if (call.type === "receipt")
       return (
         prior(grant, call.commandId) ?? {
           type: "receipt",
           status: "unknown",
+          received: false,
           commandId: call.commandId,
         }
       );
     requirePermission(grant, permissions[call.type]);
     if (call.type === "tasks") return sync(grant, call, signal);
+    if (call.type === "projects") {
+      if (grant.taskIds) deny("forbidden");
+      return {
+        type: "projects",
+        projects: [...(await catalog(engine, backend.available)).values()].map((p) => p.view),
+      };
+    }
+    if (call.type === "usage") {
+      if (grant.taskIds) deny("forbidden");
+      return usage(engine);
+    }
+    if (call.type === "upload") return library.upload(grant.deviceId, call);
+    if (call.type === "notice" || call.type === "presence" || call.type === "subscription") {
+      if (!notifications) deny("unsupported");
+      if (call.type === "notice") {
+        const result = await notifications.state(grant.deviceId, call.locator);
+        if (result.taskId && !allowed(grant, result.taskId)) deny("forbidden");
+        return result;
+      }
+      if (call.type === "presence") {
+        if (call.taskId) await lookup(grant, call.taskId);
+        signal.throwIfAborted();
+        notifications.presence(grant.deviceId, call.taskId);
+        return { type: "presence" };
+      }
+      if (
+        prior(grant, call.commandId) ||
+        !(await notifications.subscribe(grant.deviceId, call.commandId, call.subscription, signal))
+      )
+        deny("command_id_reused");
+      return { type: "receipt", commandId: call.commandId, status: "done" };
+    }
+    if ("commandId" in call) return write(grant, call, signal);
     const task = await lookup(grant, call.taskId);
     signal.throwIfAborted();
     if (call.type === "conversation") return sync(grant, call, signal);
-    if ("turnId" in call) return write(grant, call, task, signal);
+
     await backend.beforeFiles(task, call.type === "diff" ? call.path : undefined);
     signal.throwIfAborted();
+    if (call.type === "file" || call.type === "files")
+      return readProject(task.workDir, call, signal, backend.picture);
+    if (call.type === "preview") {
+      if (!backend.picture || task.secret || task.state === "login_required") deny("desktop_only");
+      return {
+        type: "preview",
+        data: await backend.picture({ taskId: task.taskId, turnId: task.turnId }, signal),
+      };
+    }
     if (call.type === "terminal") {
       if (!backend.terminal) deny("unsupported");
       const { terminals } = await backend.terminal.list({ projectDir: task.workDir });
@@ -355,9 +586,16 @@ export function protocol(devices: Devices, backend: Backend) {
       if (call.type === "session") return { type: "session", grant };
       if (call.type === "logout") {
         devices.revoke(grant.deviceId);
+        await backend.notices?.forget(grant.deviceId);
         return { type: "receipt", commandId: call.commandId, status: "done" };
       }
       if (!features.includes(call.type === "diff" ? "changes" : call.type)) deny("unsupported");
+      if (
+        ("images" in call && call.images?.length && !features.includes("upload")) ||
+        (call.type === "send" && call.when && !features.includes("queue")) ||
+        (call.type === "create" && call.projectId && !features.includes("projects"))
+      )
+        deny("unsupported");
       devices.track(grant.deviceId, controller);
       const result = await invoke(grant, call, controller.signal);
       controller.signal.throwIfAborted();
