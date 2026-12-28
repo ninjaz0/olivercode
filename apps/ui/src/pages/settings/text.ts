@@ -45,6 +45,7 @@ export const sections = {
   mcp: "外接工具和技能",
   voice: "语音",
   issues: "工单",
+  vaults: "密码管家",
   arc: "存档",
   health: "电脑和数据",
   mnt: "维护",

@@ -19,6 +19,7 @@ import {
   ServiceError,
   SpeechApi,
   type Task,
+  VaultSettings,
 } from "@olivercode/contracts";
 import { type Engine, type EngineOptions, openEngine, rebuildSearch } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
@@ -39,9 +40,10 @@ import { createTerminals, loginShell } from "@olivercode/terminal";
 import { type Script, type Step, testingModes } from "@olivercode/testing-agent";
 import { createTools } from "@olivercode/tools";
 import { createUsage } from "@olivercode/usage";
+import { createVaults, desktopCLI } from "@olivercode/vaults";
 import { z } from "zod";
 import type { BrowserBridge } from "./browser/transport.ts";
-import { adapterEnvironment, modePaths, type Runtime } from "./config.ts";
+import { adapterEnvironment, childEnvironment, modePaths, type Runtime } from "./config.ts";
 import { authorizeEnginePaths } from "./engine-consent.ts";
 import { fileTarget, inside, localPath, safePart, selectedFolder } from "./policy.ts";
 import { agentProvider, setupOptions } from "./programs.ts";
@@ -165,6 +167,22 @@ export async function assemble(
     (input) => engine.importConversation(input),
     workers,
   );
+  const vaultFile = join(root, demo ? "vaults-demo.json" : "vaults.json");
+  const vaults = createVaults(
+    {
+      load: () =>
+        readJson(vaultFile, VaultSettings, { revision: 0, sources: [], saved: [] }, signal),
+      save: (next) => atomic(vaultFile, JSON.stringify(next)),
+    },
+    config.ai.mode === "external"
+      ? {
+          onepassword: desktopCLI(baseSetup.system, root, {
+            ...childEnvironment(root),
+            ...config.ai.env,
+          }),
+        }
+      : {},
+  );
   const connect = await createConnect({
     system: baseSetup.system,
     dir: join(root, demo ? "connect-demo" : "connect"),
@@ -201,6 +219,7 @@ export async function assemble(
   let appTools: NonNullable<EngineOptions["appTools"]> = () => ({});
   engine = await openEngine({
     appTools: () => appTools(),
+    resolveSecret: vaults.take,
     gateway: demo ? undefined : connect.gateway,
     settlementPolicy,
     dataDir: paths.engine,
@@ -252,7 +271,7 @@ export async function assemble(
     try {
       await engine.close();
     } finally {
-      await Promise.all([settings.close(), tools.close(), connect.close()]);
+      await Promise.all([settings.close(), tools.close(), connect.close(), vaults.close()]);
     }
     return;
   }
@@ -468,6 +487,7 @@ export async function assemble(
     }),
     delegates: engine.delegates,
     secrets: engine.secrets,
+    vaults,
     schedules,
     settings,
     tools,
@@ -846,6 +866,7 @@ export async function assemble(
         usage.close(),
         schedules.close(),
         services.issues.close(),
+        vaults.close(),
         settings.close(),
         forge.close(),
         connect.close(),

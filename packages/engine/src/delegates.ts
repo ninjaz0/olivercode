@@ -17,7 +17,7 @@ import { Grants, projectIdentity } from "./grants.ts";
 import { type Ledger, outstanding } from "./ledger.ts";
 import { overlaps } from "./paths.ts";
 import type { Scheduler } from "./scheduler.ts";
-import { Secrets } from "./secrets.ts";
+import { type ResolveSecret, Secrets } from "./secrets.ts";
 import { active } from "./state.ts";
 import { limitedNotice } from "./store.ts";
 
@@ -37,6 +37,7 @@ interface Hooks {
   scheduler: Scheduler;
   changing: Set<string>;
   bridge?: Bridge;
+  resolveSecret?: ResolveSecret;
   start: (
     command: Extract<Command, { type: "create" | "send" }>,
     options: { root?: string; delegate?: ChildLink; notices?: Notice[]; readNotice?: boolean },
@@ -106,7 +107,7 @@ export class Delegates {
       this.grants.forgetServer(id);
       this.grants.remove((g) => g.tool === "external" && g.serverId === id);
     });
-    this.secrets = new Secrets(ledger);
+    this.secrets = new Secrets(ledger, hooks.resolveSecret);
     this.db.transaction(() => this.db.helpers.clearMail());
     ledger.notifyParent = (task, entry) => {
       if (!entry) this.apps.finished(task);
@@ -485,6 +486,7 @@ export class Delegates {
           { taskId, turnId, agentId, projectDir, ...call.args },
           signal,
           live,
+          (value) => this.scheduler.live(taskId).conceal?.(value),
         );
       case "delegate": {
         this.limits(task);

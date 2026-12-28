@@ -105,7 +105,13 @@ function systemGit() {
 export function terminalEnvironment(source: NodeJS.ProcessEnv) {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(source)) {
-    if (value !== undefined && !/^(?:ELECTRON|OLIVERCODE)_/i.test(key)) env[key] = value;
+    if (
+      value !== undefined &&
+      !/^(?:(?:ELECTRON|OLIVERCODE)_|OP_(?:SESSION(?:_|$)|SERVICE_ACCOUNT_TOKEN$|CONNECT_TOKEN$))/i.test(
+        key,
+      )
+    )
+      env[key] = value;
   }
   return env;
 }

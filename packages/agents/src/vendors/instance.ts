@@ -201,6 +201,11 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
       cancelPermission: (id) => client.cancelPermission(id),
       answer: (id, answer, attachments) => client.answer(id, answer, attachments),
       quota: async () => redact(await client.quota(), instance.secrets),
+      conceal(value) {
+        // A key file is often echoed line by line.
+        for (const part of [value, value.trim(), ...value.split(/\r?\n/)])
+          if (part.length >= 6 && !instance.secrets.includes(part)) instance.secrets.push(part);
+      },
       async stop() {
         if (!client) closed = true;
         await client?.stop();

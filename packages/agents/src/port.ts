@@ -81,6 +81,8 @@ export interface Agent {
   approve(requestId: string, optionId: string): void;
   answer(requestId: string, answer: Answer | null, attachments?: Attachment[]): void;
   quota(): Promise<Quota>;
+  // Mask this value wherever the program prints it from now on.
+  conceal?(value: string): void;
   stopCommand?(toolCallId: string, id: string): Promise<boolean>;
   refreshOutput?(toolCallId: string): Promise<void>;
   stop(): Promise<void>;

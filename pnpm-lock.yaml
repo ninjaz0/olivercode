@@ -79,6 +79,9 @@ importers:
       '@olivercode/usage':
         specifier: workspace:*
         version: link:../../packages/usage
+      '@olivercode/vaults':
+        specifier: workspace:*
+        version: link:../../packages/vaults
       socks:
         specifier: 2.8.7
         version: 2.8.7
@@ -426,6 +429,21 @@ importers:
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../contracts
+
+  packages/vaults:
+    dependencies:
+      '@olivercode/agents':
+        specifier: workspace:*
+        version: link:../agents
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@olivercode/setup':
+        specifier: workspace:*
+        version: link:../setup
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
 packages:
 

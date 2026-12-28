@@ -69,7 +69,6 @@ import { Reminders, snoozeTimes } from "./reminders.ts";
 import { Resumes } from "./resume.ts";
 import { finishRewind, range, selection as rewindSelection, truncate } from "./rewind.ts";
 import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
-import type { Secrets } from "./secrets.ts";
 import type { SeedHooks } from "./seeds.ts";
 import { type SettlementPolicy, Settlements } from "./settlements.ts";
 import { archiveSides, stopSides } from "./sides.ts";
@@ -115,6 +114,7 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   copyInUse?: (workDir: string) => boolean;
   setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
   mcp?: Bridge;
+  resolveSecret?: import("./secrets.ts").ResolveSecret;
   appTools?: () => AppServices;
   resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
   dataDir: string;
@@ -148,7 +148,6 @@ export interface Engine extends NativeEnginePort {
   };
   delegates: Service<typeof DelegatesApi>;
   secrets: Service<typeof SecretsApi>;
-  consumeSecret: Secrets["consume"];
   updateSettings(settings: EngineSettings): Promise<void>;
   copyOwner(workDir: string): Promise<string | undefined>;
   importConversation(conversation: ImportedConversation): Promise<"imported" | "duplicate">;
@@ -315,6 +314,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     scheduler,
     changing,
     bridge: options.mcp,
+    resolveSecret: options.resolveSecret,
     gateway: options.gateway,
     externalPermission(task) {
       const settings = options.appSettings?.();
@@ -2112,7 +2112,6 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     },
     delegates: delegates.grants,
     secrets: delegates.secrets,
-    consumeSecret: delegates.secrets.consume.bind(delegates.secrets),
     copyOwner(root) {
       return track(copies.owner(root));
     },

@@ -21,6 +21,7 @@ import { projectGroups } from "./project";
 import { copySettings, sections, shared, words as w } from "./text.ts";
 import { ConnectSettings } from "./tools";
 import { useAction, usePreferences, useRead } from "./useAction.ts";
+import { useVaultGroups } from "./vaults";
 import { useVoiceGroups } from "./voice";
 import { browserGroups } from "./web";
 import "./settings.css";
@@ -117,6 +118,7 @@ export default function SettingsPage() {
     ...groups,
     wt: copies.groups,
     issues: issueGroups(),
+    vaults: useVaultGroups(key === "vaults" || !!query),
     mcp: [
       {
         label: "",

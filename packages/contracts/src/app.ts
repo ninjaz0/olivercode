@@ -19,12 +19,14 @@ import { SpeechApi } from "./speech.ts";
 import { TerminalApi } from "./terminal.ts";
 import { ToolsApi } from "./tools.ts";
 import { UsageApi } from "./usage.ts";
+import { VaultsApi } from "./vaults.ts";
 
 export const services = {
   appearance: AppearanceApi,
   connect: ConnectApi,
   delegates: DelegatesApi,
   secrets: SecretsApi,
+  vaults: VaultsApi,
   files: FilesApi,
   git: GitApi,
   forge: ForgeApi,

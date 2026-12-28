@@ -82,6 +82,7 @@ export function usePreferenceGroups(
   | "git"
   | "web"
   | "issues"
+  | "vaults"
   | "project"
   | "proj"
   | "ai"

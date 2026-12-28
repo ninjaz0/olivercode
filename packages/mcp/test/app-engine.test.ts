@@ -23,7 +23,10 @@ async function setup(t: TestContext, turns: Script["turns"] | ((root: string) =>
   const services: AppServices = {};
   const f = await fixture(
     t,
-    { mcp: true, turns: typeof turns === "function" ? turns(realpathSync(temp.root)) : turns },
+    {
+      mcp: true,
+      turns: typeof turns === "function" ? turns(realpathSync.native(temp.root)) : turns,
+    },
     3,
     temp,
     { mcp, appTools: () => services },
@@ -109,7 +112,7 @@ test("店长每天早上汇总订单，一次同意只落一条安排", async (t
   assert.equal(list.length, 1);
   assert.equal(list[0]?.permission, "ask");
   assert.ok(list[0]?.enabled && list[0]?.nextAt && list[0]?.catchUp);
-  assert.equal(list[0]?.projectDir, realpathSync(f.projectDir));
+  assert.equal(list[0]?.projectDir, realpathSync.native(f.projectDir));
   assert.deepEqual(f.calls(), Array(3).fill("mcp app ok"));
 });
 test("客服按指定顺序归组，含当前任务和重送，只有一张卡", async (t) => {
@@ -217,7 +220,7 @@ test("跨项目等待完成后可在当前项目继续，不在通知轮跨项�
       [app("read_task", target), app("update_task", { taskId: "t", title: "已核对库存" })],
     ];
   });
-  const other = join(realpathSync(f.root), "仓库");
+  const other = join(realpathSync.native(f.root), "仓库");
   mkdirSync(other);
   await f.trust(other);
   await f.send({
@@ -524,7 +527,7 @@ test("跨到同名的已信任项目，列表、搜索、阅读和等待共用�
       [],
     ];
   });
-  const other = join(realpathSync(f.root), "other", "project");
+  const other = join(realpathSync.native(f.root), "other", "project");
   mkdirSync(other, { recursive: true });
   await f.trust(other);
   await f.send({
@@ -568,7 +571,7 @@ test("全部不问也先核对跨项目读取，撤信任即失效，重新信�
     const read = app("list_tasks", { project });
     return [[read, read], [read], [read, app("search_tasks", { project, text: "用户" })]];
   });
-  const other = join(realpathSync(f.root), "归档");
+  const other = join(realpathSync.native(f.root), "归档");
   mkdirSync(other);
   await f.trust(other);
   await f.create("看归档", "t", "all");

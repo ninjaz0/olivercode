@@ -39,6 +39,8 @@ import { loginsFor } from "../pages/settings/ai/login.ts";
 import { direction } from "../pages/task/direction.ts";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { QuotePart } from "../pages/task/QuotePart.tsx";
+import { aliasesFor, taskOwner } from "../pages/task/SecretAliases.ts";
+import { useSecretPaste } from "../pages/task/SecretPasteGuard.tsx";
 import { textAnswer } from "../pages/task/schema.ts";
 import { ComposerUsage } from "../pages/usage/Extra.tsx";
 import { configShortcut } from "../shortcuts/config.ts";
@@ -500,6 +502,7 @@ function TaskComposer({
     return () => window.removeEventListener("keydown", shortcut);
   });
   const inlinePaste = useRef(false);
+  const privatePaste = useSecretPaste();
   function add(...parts: Part[]) {
     const issue = problem([...draft.get().parts, ...parts]);
     if (issue) {
@@ -877,6 +880,11 @@ function TaskComposer({
         settings: config,
         modelId,
       });
+      aliasesFor(client).bind(
+        draft,
+        [text, ...original.parts.flatMap((p) => ("paste" in p && p.paste ? [p.paste] : []))],
+        taskOwner({ taskId: id, agentId, projectDir: folder }),
+      );
       draft.sent(original);
       if (groupId)
         await inheritReminder(engine, groupId, [id]).catch(() =>
@@ -988,6 +996,7 @@ function TaskComposer({
   const showStop = running && !task.recording && !ready;
   return (
     <>
+      {privatePaste.prompt}
       {privateEntry && (
         <Sheet label="私密填写" onClose={() => setPrivateEntry(false)}>
           <span className="av lg">
@@ -1182,17 +1191,26 @@ function TaskComposer({
             }
             const force = inlinePaste.current;
             inlinePaste.current = false;
+            const { selectionStart: from, selectionEnd: to } = e.currentTarget;
+            const attach = (value: string) =>
+              shouldAttach(state.text, from, to, value, force) &&
+              participants.every((id) => agents.get(id)?.status.capabilities.file);
             if (
               plain &&
-              shouldAttach(
-                state.text,
-                e.currentTarget.selectionStart,
-                e.currentTarget.selectionEnd,
+              privatePaste.guard(
                 plain,
-                force,
-              ) &&
-              participants.every((id) => agents.get(id)?.status.capabilities.file)
+                e.currentTarget,
+                (value) => {
+                  if (attach(value)) add(pasted(value));
+                  else draft.insert(value.replace(/\r\n?/g, "\n"), from, to);
+                },
+                task ? taskOwner(task) : multi ? undefined : draft,
+              )
             ) {
+              e.preventDefault();
+              return;
+            }
+            if (plain && attach(plain)) {
               e.preventDefault();
               add(pasted(plain));
               return;

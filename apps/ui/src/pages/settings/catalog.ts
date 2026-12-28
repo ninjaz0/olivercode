@@ -35,6 +35,7 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
       ["mcp", "tool"],
       ["voice", "mic"],
       ["issues", "issue"],
+      ["vaults", "lock"],
     ],
   },
   {
@@ -62,6 +63,7 @@ export type Catalog = Record<Section, Group[]>;
 export function sectionOf(section?: string): Section {
   const aliases = new Map<string, Section>([
     ["sgen", "general"],
+    ["sec", "vaults"],
     ["look/edit", "look"],
     ["sai", "ai"],
     ["saic", "ai"],

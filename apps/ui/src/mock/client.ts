@@ -19,6 +19,7 @@ import { speechMock } from "./speech.ts";
 import { terminalMock } from "./terminal.ts";
 import { toolsMock } from "./tools.ts";
 import { usageService } from "./usage.ts";
+import { vaultsMock } from "./vaults.ts";
 
 export function sceneRoute(scene: string, mac = false): Route | undefined {
   if (scene === "tpr" || scene === "prcommit")
@@ -218,6 +219,7 @@ export function createMockClient(): AppClient {
     engine,
     git,
     connect: connectMock(),
+    vaults: vaultsMock(params),
     forge: forgeMock(params, git, engine),
     appearance: appearanceMock(() => settings),
     ...helpersMock(engine.finishSecret.bind(engine)),

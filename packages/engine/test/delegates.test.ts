@@ -992,7 +992,8 @@ test("更换登录立即清除旧一次性引用、待填卡片和一直允许�
     requestId: card.requestId,
     value: randomUUID(),
   });
-  const { ref } = await held;
+  const { file } = await held;
+  assert.ok(existsSync(file));
   const rejected = assert.rejects(
     vault.request(scope, new AbortController().signal, () => true),
     /secret_expired/,
@@ -1008,10 +1009,7 @@ test("更换登录立即清除旧一次性引用、待填卡片和一直允许�
     ]),
   });
   await rejected;
-  await assert.rejects(
-    f.engine.consumeSecret(scope, ref, async () => assert.fail()),
-    /secret_expired/,
-  );
+  assert.ok(!existsSync(file));
   await assert.rejects(
     vault.handlers.submit({
       taskId: "t",

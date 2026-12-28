@@ -1,0 +1,24 @@
+.oc-vault-sheet {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.oc-vault-sheet h3,
+.oc-vault-sheet .bs {
+  margin: 0;
+}
+.oc-vault-list {
+  max-height: min(36vh, 340px);
+  overflow-y: auto;
+}
+.oc-vault-sheet .sr {
+  text-align: left;
+}
+.oc-vault-sheet .sr .v {
+  max-width: 56%;
+  flex-shrink: 0;
+}
+.oc-vault-state {
+  max-width: 18em;
+  white-space: normal;
+}

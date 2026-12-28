@@ -33,6 +33,7 @@ export * from "./terminal.ts";
 export * from "./text.ts";
 export * from "./tools.ts";
 export * from "./usage.ts";
+export * from "./vaults.ts";
 
 import { ChildLink, NativeHelper, ToolScope } from "./delegates.ts";
 import { Visual } from "./render.ts";

@@ -160,9 +160,11 @@ function rpc(socket: Socket, access: Access, handle: Handler, menu?: ToolMenu) {
             ? error.reason === "busy"
               ? "已有 4 个帮手在忙，结束本轮等帮手做完再派。"
               : "主任务本轮已派 6 个帮手，本轮不能再派。"
-            : call.name === "tool_call" || call.name === "tool_search"
-              ? toolFailure(error)
-              : "操作未获允许或已失效。不要重试。";
+            : call.name === "request_secret"
+              ? "用户没有提供密钥或私密卡已过期。请停下这项操作，等用户决定，不要在对话中索要明文。"
+              : call.name === "tool_call" || call.name === "tool_search"
+                ? toolFailure(error)
+                : "操作未获允许或已失效。不要重试。";
       send({
         result: {
           isError: true,

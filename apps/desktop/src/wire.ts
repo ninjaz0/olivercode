@@ -38,6 +38,7 @@ export function secretCall(value: unknown): boolean {
     typeof value === "object" &&
     "service" in value &&
     (value.service === "secrets" ||
+      value.service === "vaults" ||
       (value.service === "shell" &&
         "method" in value &&
         (value.method === "setProxy" || value.method === "testProxy")) ||

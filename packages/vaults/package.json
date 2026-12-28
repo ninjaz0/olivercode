@@ -1,0 +1,12 @@
+{
+  "name": "@olivercode/vaults",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@olivercode/agents": "workspace:*",
+    "@olivercode/contracts": "workspace:*",
+    "@olivercode/setup": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

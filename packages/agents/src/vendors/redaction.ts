@@ -82,7 +82,8 @@ export function protectOutput(emit: AgentSink, secrets: string[]): AgentSink {
   let pending: Chunk | undefined;
   let received: boolean | undefined;
   let discard = false;
-  const limit = secrets.reduce((n, s) => Math.max(n, s.length), 8192);
+  // A secret handed over during the turn joins the same list.
+  const longest = () => secrets.reduce((n, s) => Math.max(n, s.length), 8192);
   const terminal = new Map<string, string | null>();
   return (event, draining) => {
     if (event.type === "end") {
@@ -107,9 +108,9 @@ export function protectOutput(emit: AgentSink, secrets: string[]): AgentSink {
       const at = boundary(text, secrets);
       const tail = text.slice(at);
       terminal.delete(key);
-      if (tail) terminal.set(key, tail.length > limit ? null : tail);
+      if (tail) terminal.set(key, tail.length > longest() ? null : tail);
       if (terminal.size > 64) terminal.delete(terminal.keys().next().value ?? "");
-      const ready = text.slice(0, at) + (tail.length > limit ? "[已隐藏]" : "");
+      const ready = text.slice(0, at) + (tail.length > longest() ? "[已隐藏]" : "");
       if (ready || !event.append) emit(redact({ ...event, text: ready }, secrets), draining);
       return;
     }
@@ -134,7 +135,7 @@ export function protectOutput(emit: AgentSink, secrets: string[]): AgentSink {
     const at = boundary(text, secrets);
     const tail = text.slice(at);
     received = draining;
-    discard = tail.length > limit;
+    discard = tail.length > longest();
     pending = tail && !discard ? { ...event, text: tail } : undefined;
     const ready = text.slice(0, at) + (discard ? "[已隐藏]" : "");
     if (ready) emit(redact({ ...event, text: ready }, secrets), draining);

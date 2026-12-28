@@ -66,7 +66,8 @@ const tools = {
   agents: { read: true, description: "可选 AI 和模型。", schema: z.strictObject({}) },
   request_secret: {
     read: false,
-    description: "请用户给指定操作一次性引用，不返回明文。",
+    description:
+      "请用户私下给一项密钥。同意后返回一个文件位置，在命令里读它，别打印内容，本轮结束就删。对话中有【密钥·…】代号时，把代号作为字段。",
     schema: z.strictObject({ service: label(100), purpose: label(240), field: label(80) }),
   },
   history: {

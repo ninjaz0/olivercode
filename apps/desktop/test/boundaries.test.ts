@@ -56,6 +56,12 @@ test("密钥不能走普通调用，专用通道拒绝其他服务和文件授�
   assert.ok(HostMessage.safeParse({ ...envelope, call: save }).success);
   assert.ok(!HostMessage.safeParse({ ...envelope, type: "call", grants: {}, call: save }).success);
   assert.ok(!HostMessage.safeParse({ ...envelope, call: { ...save, method: "probe" } }).success);
+  const list = { service: "vaults", method: "list", input: {} };
+  assert.ok(HostMessage.safeParse({ ...envelope, call: list }).success);
+  assert.ok(!HostMessage.safeParse({ ...envelope, type: "call", grants: {}, call: list }).success);
+  assert.throws(() =>
+    parseEvent({ service: "vaults", event: { type: "changed", value: input.value } }),
+  );
   assert.throws(() => parseEvent({ service: "secrets", event: input }));
   assert.deepEqual(
     await respond(call, async () => {
@@ -122,7 +128,10 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "terminal",
     "tools",
     "usage",
+    "vaults",
   ]);
+  assert.equal("read" in client.vaults, false);
+  assert.equal("resolve" in client.vaults, false);
   assert.equal("invoke" in client.shell, false);
   assert.equal("request" in client.forge, false);
   await assert.rejects(

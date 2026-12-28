@@ -184,6 +184,10 @@ export function helpersMock(
         finish(taskId, turnId, requestId, true);
         return { ok: true };
       },
+      submitReference: async ({ taskId, turnId, requestId }) => {
+        finish(taskId, turnId, requestId, true);
+        return { ok: true };
+      },
       decline: async ({ taskId, turnId, requestId }) => {
         finish(taskId, turnId, requestId, false);
         return { ok: true };

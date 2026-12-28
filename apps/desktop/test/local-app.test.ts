@@ -80,6 +80,9 @@ test("terminal keeps user tools and custom variables while AI only receives its 
     OliverCode_Test: "hidden",
     PYTHONPATH: "example",
     CUSTOM_VAR: "private",
+    OP_SERVICE_ACCOUNT_TOKEN: "hidden",
+    op_session_work: "hidden",
+    OP_CONNECT_TOKEN: "hidden",
     EMPTY: "",
     UNSET: undefined,
   };

@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, sep } from "node:path";
 import { test } from "node:test";
 import { Task, Turn } from "@olivercode/contracts";
 import { Ledger } from "../src/ledger.ts";
 import { Secrets } from "../src/secrets.ts";
 import { sqlite } from "../src/store.ts";
 
-test("一次性引用绑定任务、轮次、项目、AI、服务、用途与字段，消费并发互斥，撤销后清零", async (t) => {
+test("同意后密钥放进只给自己读的临时文件，命令能读到，本轮结束、撤回来源或退出时删掉", async (t) => {
   const db = sqlite(":memory:", () => {});
   const ledger = new Ledger(db);
-  const vault = new Secrets(ledger);
+  const source = new AbortController();
+  const stored = Buffer.from("  first line\nsecond'line\n");
+  const vault = new Secrets(ledger, async () => ({ bytes: stored, invalidated: source.signal }));
   t.after(async () => {
     await vault.close();
     db.close();
@@ -42,52 +48,65 @@ test("一次性引用绑定任务、轮次、项目、AI、服务、用途与字
     field: "Key",
     purpose: "确认",
   };
-  async function fill() {
-    const response = vault.request(scope, new AbortController().signal, () => true);
+  const heard: string[] = [];
+  async function fill(value: string = randomUUID()) {
+    const response = vault.request(
+      scope,
+      new AbortController().signal,
+      () => true,
+      (v) => heard.push(v),
+    );
     const { secret } = ledger.task("id");
     assert.ok(secret);
-    const input = {
-      taskId: "id",
-      turnId: "turn",
-      requestId: secret.requestId,
-      value: randomUUID(),
-    };
+    const input = { taskId: "id", turnId: "turn", requestId: secret.requestId, value };
     await vault.handlers.submit(input);
     assert.equal(input.value, "");
-    return (await response).ref;
+    return response;
   }
-  const ref = await fill();
-  for (const field of Object.keys(scope))
-    await assert.rejects(
-      vault.consume({ ...scope, [field]: "wrong" }, ref, async () => assert.fail()),
-      /secret_expired/,
+  const value = `it's "$HOME" \\ ${randomUUID()}`;
+  const given = await fill(value);
+  assert.ok(!JSON.stringify(given).includes(value));
+  assert.equal(readFileSync(given.file, "utf8"), value);
+  assert.equal(heard.pop(), value);
+  assert.ok(!given.file.startsWith(projectDir + sep));
+  if (process.platform !== "win32") {
+    assert.equal(statSync(given.file).mode & 0o777, 0o600);
+    assert.equal(statSync(dirname(given.file)).mode & 0o777, 0o700);
+    // The hint must work when pasted into a command as it is.
+    assert.equal(
+      execFileSync("sh", ["-c", `printf %s ${given.read}`], { encoding: "utf8" }),
+      value,
     );
-  const gate = Promise.withResolvers<void>();
-  let bytes: Uint8Array | undefined;
-  const first = vault.consume(scope, ref, async (data) => {
-    bytes = data;
-    await gate.promise;
-  });
-  assert.ok(bytes?.some((v) => v !== 0));
-  await assert.rejects(
-    vault.consume(scope, ref, async () => assert.fail()),
-    /secret_expired/,
-  );
+  } else {
+    const command = `[Console]::Out.Write(${given.read})`;
+    const out = execFileSync("powershell.exe", [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      command,
+    ]);
+    assert.equal(out.toString(), value);
+  }
+  const other = await fill();
+  assert.notEqual(other.file, given.file);
+  vault.revoke("someone else");
+  assert.ok(existsSync(given.file));
   vault.revoke("id");
-  assert.ok(bytes?.every((v) => v === 0));
-  gate.resolve();
-  await first;
-  const failed = await fill();
-  await assert.rejects(
-    vault.consume(scope, failed, async (data) => {
-      throw new Error(Buffer.from(data).toString());
-    }),
-    /^Error: secret_failed$/,
-  );
-  await assert.rejects(
-    vault.consume(scope, failed, async () => assert.fail()),
-    /secret_expired/,
-  );
+  for (const { file } of [given, other]) assert.ok(!existsSync(dirname(file)));
+  const reading = vault.request(scope, new AbortController().signal, () => true);
+  const { secret } = ledger.task("id");
+  assert.ok(secret);
+  await vault.handlers.submitReference({
+    taskId: "id",
+    turnId: "turn",
+    requestId: secret.requestId,
+    reference: { sourceId: randomUUID(), vaultId: "v", itemId: "i", field: "password" },
+  });
+  const { file } = await reading;
+  assert.equal(readFileSync(file, "utf8"), "  first line\nsecond'line\n");
+  assert.ok(stored.every((b) => b === 0));
+  source.abort();
+  assert.ok(!existsSync(file));
   const cancel = new AbortController();
   const waiting = vault.request(scope, cancel.signal, () => true);
   cancel.abort();
@@ -103,12 +122,16 @@ test("一次性引用绑定任务、轮次、项目、AI、服务、用途与字
   await assert.rejects(deadline, /secret_expired/);
   assert.equal(late.value, "");
   assert.equal(ledger.task("id").secret, undefined);
-  const old = await fill();
-  t.mock.timers.tick(60000);
-  await assert.rejects(
-    vault.consume(scope, old, async () => assert.fail()),
-    /secret_expired/,
-  );
+  t.mock.timers.reset();
+  const last = await fill();
+  await vault.close();
+  assert.ok(!existsSync(last.file));
+  // A folder left by a process that no longer runs goes at the next start.
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  const left = mkdtempSync(join(tmpdir(), `olivercode-secret-${gone}-`));
+  writeFileSync(join(left, "x"), "x");
+  await new Secrets(ledger).close();
+  assert.ok(!existsSync(left));
 });
 
 test("历史只取当前任务、清空之后的消息，忽略思考和整轮或部分撤回，分页限长", (t) => {
