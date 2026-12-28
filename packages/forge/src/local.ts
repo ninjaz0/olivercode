@@ -77,7 +77,9 @@ async function config(dir: string) {
 async function bind(dir: string, remote: string, version: string) {
   const { path, before, mode } = await config(dir),
     lock = `${path}.lock`;
-  const body = `\n[remote "origin"]\n\turl = ${remote}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
+  // A backslash starts an escape in this file. Only a test's own path can have one.
+  const address = remote.replaceAll("\\", "/");
+  const body = `\n[remote "origin"]\n\turl = ${address}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n`;
   await writeFile(lock, Buffer.concat([before, Buffer.from(body)]), {
     flag: "wx",
     mode,
