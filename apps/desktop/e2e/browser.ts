@@ -319,23 +319,29 @@ async function running(desktop: ElectronApplication, page: Page, task: RunningTa
     { task: JSON.stringify(task), seq: seq + offset },
   );
 }
+// Requests overlap, so one lasting hook sorts the replies. Replacing and restoring it
+// per request would let the first reply remove the hook the second still waits on.
 function askPage(desktop: ElectronApplication, scope: RunningTask, operation: BrowserAction) {
   return desktop.evaluate(
     async (_, { request, id }) => {
       const child = Reflect.get(globalThis, "testEngine") as Electron.UtilityProcess;
-      const post = child.postMessage;
-      try {
-        const reply = await new Promise<BrowserReply | null>((resolve) => {
-          child.postMessage = (value, transfer) => {
-            if (value?.type === "webResult" && value.id === id) resolve(value.reply ?? null);
-            else post.call(child, value, transfer);
-          };
-          child.emit("message", { type: "webCall", request, id });
-        });
-        return reply;
-      } finally {
-        child.postMessage = post;
+      type Waiting = Map<string, (reply: BrowserReply | null) => void>;
+      let waiting = Reflect.get(child, "testReplies") as Waiting | undefined;
+      if (!waiting) {
+        const replies: Waiting = new Map();
+        const post = child.postMessage;
+        child.postMessage = (value, transfer) => {
+          const done = value?.type === "webResult" ? replies.get(value.id) : undefined;
+          if (!done) return post.call(child, value, transfer);
+          replies.delete(value.id);
+          done(value.reply ?? null);
+        };
+        Reflect.set(child, "testReplies", replies);
+        waiting = replies;
       }
+      const reply = new Promise<BrowserReply | null>((resolve) => waiting.set(id, resolve));
+      child.emit("message", { type: "webCall", request, id });
+      return reply;
     },
     { id: randomUUID(), request: { taskId: scope.taskId, turnId: scope.turnId, operation } },
   );

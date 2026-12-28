@@ -1,4 +1,5 @@
 import type { AgentStatus, ConfigOption, Settings } from "@olivercode/contracts";
+import { networkSecrets } from "../../../launcher/proxy.ts";
 import { acpFactory } from "../acp.ts";
 import type { Launch } from "../config.ts";
 import {
@@ -28,6 +29,7 @@ interface Instance {
 export { sessionScope } from "./session.ts";
 
 export function instanceFactory(launch: Launch, instance: Instance): AgentFactory {
+  instance = { ...instance, secrets: [...instance.secrets, ...networkSecrets()] };
   const build = launch.driverId === "pi" ? piFactory(launch) : acpFactory(launch);
 
   const create = (

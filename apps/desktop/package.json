@@ -21,6 +21,7 @@
     "@olivercode/terminal": "workspace:*",
     "@olivercode/tools": "workspace:*",
     "@olivercode/usage": "workspace:*",
+    "socks": "2.8.7",
     "zod": "4.6.7"
   },
   "devDependencies": {

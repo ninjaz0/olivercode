@@ -18,6 +18,7 @@ import {
   Menu,
   nativeTheme,
   powerMonitor,
+  safeStorage,
   screen,
   type WebContents,
 } from "electron";
@@ -27,6 +28,7 @@ import { attachBridge } from "./bridge.ts";
 import { appDirectory, devDirectory, runtime } from "./config.ts";
 import { Host } from "./host.ts";
 import { createModeSwitch, readRealAI, rememberMode } from "./modes.ts";
+import { networkService } from "./network/index.ts";
 import { declareScheme, home, isolated, lockContents, serveUI } from "./pages.ts";
 import { createPreview } from "./preview.ts";
 import { promptInbox } from "./prompt-links.ts";
@@ -35,6 +37,7 @@ import { createRecovery } from "./recovery.ts";
 import { atomic, LocalLog, readJson } from "./storage.ts";
 import { createSystem } from "./system.ts";
 import { text } from "./text.ts";
+import { createVault } from "./vault.ts";
 import { applyVisualTheme } from "./visual.ts";
 import { fitWindow, minimum, placement, QuitKeys } from "./window-state.ts";
 import { taskWindows, type Windows } from "./windows/index.ts";
@@ -135,7 +138,33 @@ async function start() {
     webPreferences: { ...isolated, preload: join(__dirname, "preload.cjs") },
   });
   lockContents(win.webContents, () => false);
-  const config = (confirmed: boolean) => runtime(dataDir, __dirname, app.isPackaged, confirmed);
+  const proxies = win.webContents.session;
+  let engine: Host | undefined;
+  const network = await networkService(
+    dataDir,
+    createVault(dataDir, safeStorage),
+    (url) => proxies.resolveProxy(url),
+    process.env,
+    (state) => engine?.setNetwork(state),
+  ).catch(() => {
+    // A machine that forbids loopback listeners can still start and work offline.
+    const unavailable = async (): Promise<never> => {
+      throw new Error("network_unavailable");
+    };
+    return {
+      handlers: { getProxy: unavailable, setProxy: unavailable, testProxy: unavailable },
+      defaults: () => undefined,
+      close: async () => {},
+    };
+  });
+  if (closing) {
+    await network.close();
+    return;
+  }
+  const config = (confirmed: boolean): import("./config.ts").Runtime => ({
+    ...runtime(dataDir, __dirname, app.isPackaged, confirmed),
+    network: network.defaults(),
+  });
   let settings = AppSettings.parse({});
   let accepting = false;
   let replacing = false;
@@ -356,6 +385,7 @@ async function start() {
       recovery.crashed();
     },
   });
+  engine = host;
   let locked = powerMonitor.getSystemIdleState(60) === "locked";
   function reportPower() {
     host.power({ locked, battery: powerMonitor.isOnBatteryPower() });
@@ -492,6 +522,7 @@ async function start() {
       if (!shuttingDown)
         await dialog.showMessageBox(win, { type: "error", message: text.saveError });
     }
+    await network.close();
     system.close();
     await stopped(win);
   }
@@ -644,6 +675,7 @@ async function start() {
     },
   });
   const bridge = attachBridge({
+    network: network.handlers,
     windows: children,
     prompts,
     win,

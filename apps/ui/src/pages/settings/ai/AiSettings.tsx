@@ -18,6 +18,7 @@ import {
 } from "./controls.tsx";
 import { Accounts, InstancePreferences, Models, ProjectAgents, UpdateRows } from "./Instances.tsx";
 import { loggingIn } from "./login.ts";
+import { NetworkProxy } from "./NetworkProxy.tsx";
 import { ProgramForm } from "./ProgramForm.tsx";
 import { copy, problem } from "./text.ts";
 import { useSetup, type View } from "./useSetup.ts";
@@ -554,6 +555,11 @@ export function AiSettings({
             </div>
           )}
           <UpdateRows view={view} />
+          <NetworkProxy
+            agents={items
+              .filter((a) => a.enabled && a.state === "ready")
+              .map((a) => a.driverId ?? a.agentId)}
+          />
           <ProjectAgents view={view} />
         </>
       )}

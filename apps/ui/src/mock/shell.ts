@@ -1,14 +1,34 @@
-import { type AppClient, parsePrompt } from "@olivercode/contracts";
+import {
+  type AppClient,
+  type ProxyState,
+  parsePrompt,
+  parseProxy,
+  proxySites,
+} from "@olivercode/contracts";
 import { t } from "../pages/task/text.ts";
 import { browserMock } from "./browser.ts";
 import { missing } from "./missing.ts";
 
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
 export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] => {
+  let proxy: ProxyState = { mode: "system", inherited: false };
   let links = false,
     consumed = false;
   return missing<AppClient["shell"]>("shell", {
     ...browserMock(),
+    getProxy: async () => proxy,
+    setProxy: async ({ mode, address }) => {
+      const url = address && parseProxy(address);
+      proxy = { mode, inherited: false, address: url ? `${url.protocol}//${url.host}` : undefined };
+      return proxy;
+    },
+    testProxy: async ({ sites, mode }) =>
+      ["GitHub", ...sites.map((id) => proxySites[id])].map((site, i) => ({
+        site,
+        ms: (i + 1) * 73,
+        route: mode === "direct" ? "直连" : "模拟代理",
+        result: "ok" as const,
+      })),
     prompt: async ({ ack }) => {
       if (ack === "sample") consumed = true;
       const url =

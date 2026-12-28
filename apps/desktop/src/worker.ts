@@ -1,4 +1,6 @@
+import { setGlobalProxyFromEnv } from "node:http";
 import { z } from "zod";
+import { configureNetwork, relayEnvironment } from "../../../packages/launcher/proxy.ts";
 import { assemble } from "./assembly.ts";
 import { webClient } from "./browser/transport.ts";
 import { Runtime } from "./config.ts";
@@ -12,6 +14,7 @@ const incoming = z.union([
   HostMessage,
   z.strictObject({ type: z.literal("initialize"), config: Runtime }),
 ]);
+let network: Runtime["network"];
 let opening: ReturnType<typeof assemble> | undefined;
 const stop = new AbortController();
 const { signal } = stop;
@@ -24,6 +27,10 @@ const pending = new Set<Promise<void>>();
 async function receive(data: unknown) {
   if (signal.aborted) return;
   const message = incoming.parse(data);
+  if (message.type === "network") {
+    if (network) Object.assign(network, { direct: message.direct, idle: message.idle });
+    return;
+  }
   if (message.type === "webResult") return web.receive(message);
   if (message.type === "vaultResult") return vault.receive(message);
   if (message.type === "close") {
@@ -36,6 +43,11 @@ async function receive(data: unknown) {
   }
   if (message.type === "initialize") {
     if (opening) throw new Error("already_initialized");
+    network = message.config.network;
+    if (network) {
+      configureNetwork(network);
+      setGlobalProxyFromEnv(relayEnvironment(network.relay));
+    }
     opening = assemble(
       message.config,
       (push) => send({ type: "push", push: parseEvent(push) }),

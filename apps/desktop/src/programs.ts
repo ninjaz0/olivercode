@@ -17,6 +17,11 @@ import {
 } from "@olivercode/setup";
 import { instanceFactory } from "../../../packages/agents/src/vendors/instance.ts";
 import { piFactory } from "../../../packages/agents/src/vendors/pi-rpc.ts";
+import {
+  networkEnvironment,
+  networkRelay,
+  relayEnvironment,
+} from "../../../packages/launcher/proxy.ts";
 import { childEnvironment, type Runtime } from "./config.ts";
 
 type External = Extract<Runtime["ai"], { mode: "external" }>;
@@ -31,9 +36,14 @@ export function setupIO(
     progress?: (value: number) => void,
   ): Promise<T> {
     signal.throwIfAborted();
+    const relay = networkRelay();
+    const vars =
+      relay && "type" in workerData && workerData.type !== "run"
+        ? { ...env, ...relayEnvironment(relay), http_proxy: relay, https_proxy: relay }
+        : networkEnvironment(env);
     const worker = new Worker(
       new URL(import.meta.url.endsWith(".ts") ? "./probe.ts" : "./probe.mjs", import.meta.url),
-      { workerData, env, execArgv: [] },
+      { workerData, env: vars, execArgv: [] },
     );
     // setup can stop awaiting a cancelled operation before the native child
     // has exited. Keep shutdown pending until its runner has actually exited.

@@ -14,6 +14,7 @@ import {
 } from "@olivercode/contracts";
 import { type IPty, spawn } from "node-pty";
 import { type StopJob, windowsJob } from "../../launcher/job.ts";
+import { networkEnvironment, terminalEnvironment } from "../../launcher/proxy.ts";
 import { ActionPlans, actionShell, candidates, validCommand } from "./actions.ts";
 import { conptyStartup } from "./conpty.ts";
 import { History } from "./history.ts";
@@ -373,7 +374,7 @@ export function createTerminals(options: TerminalOptions): Terminals & {
         cols,
         rows,
         cwd: root.cwd,
-        env: shell.env ?? process.env,
+        env: terminalEnvironment(shell.env ?? process.env),
         useConpty: true,
       });
     } catch {
@@ -556,7 +557,7 @@ export function createTerminals(options: TerminalOptions): Terminals & {
               cols,
               rows,
               cwd: root.cwd,
-              env: plan.env,
+              env: networkEnvironment(plan.env),
               useConpty: true,
             });
           } catch {

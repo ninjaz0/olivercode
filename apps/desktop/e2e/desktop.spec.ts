@@ -1476,6 +1476,8 @@ async function detachWindow(desktop: ElectronApplication) {
       return { response: options.buttons?.includes("继续打开") ? 1 : 0, checkboxChecked: false };
     };
   });
+  // A narrow window with a panel open hides the sidebar, as on the CI machines.
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.locator(".oc-side [data-task]").first().click({ button: "right" });
   const next = desktop.waitForEvent("window", { timeout: 8000 });
   await button("在独立窗口打开").click();
@@ -1629,4 +1631,44 @@ test("独立任务窗口定位主窗引用，应用退出后重开保留未发�
   await requestQuit(reopened);
   await finish(reopened);
   await checkStopped();
+});
+
+test("网络代理默认跟随系统，错误地址不能试连，切换不用后保留", async () => {
+  await writeFile(join(data, "settings.json"), JSON.stringify({ welcomed: true, theme: "light" }));
+  const desktop = await launch();
+  await button("设置").first().click();
+  await page.locator(".settings-side").getByRole("button", { name: "AI", exact: true }).click();
+  const group = page.locator(".ai-proxy");
+  await expect(button("跟随系统").first()).toBeVisible();
+  await expect(group.getByRole("button", { name: "跟随系统" })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await shot("网络代理-浅色-宽");
+  await group.getByRole("button", { name: "自己填" }).click();
+  const field = group.getByLabel("代理地址");
+  await field.fill("127.0.0.1:99999");
+  await expect(group.getByText(/请填主机和端口/)).toBeVisible();
+  await expect(group.getByRole("button", { name: "试一下" })).toBeDisabled();
+  await field.fill("127.0.0.1:7890");
+  await expect(group.getByRole("button", { name: "试一下" })).toBeEnabled();
+  await page.setViewportSize({ width: 1120, height: 660 });
+  await shot("网络代理-浅色-窄");
+  await page.evaluate(() => window.olivercode.settings.set({ theme: "dark" }));
+  await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
+  await shot("网络代理-深色-窄");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await shot("网络代理-深色-宽");
+  await group.getByRole("button", { name: "不用", exact: true }).click();
+  await group.getByRole("button", { name: "保存" }).click();
+  await expect
+    .poll(async () => (await page.evaluate(() => window.olivercode.shell.getProxy({}))).mode)
+    .toBe("direct");
+  await requestQuit(desktop);
+  await finish(desktop);
+  await launch();
+  expect(await page.evaluate(() => window.olivercode.shell.getProxy({}))).toMatchObject({
+    mode: "direct",
+  });
 });

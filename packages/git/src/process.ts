@@ -5,6 +5,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { type GitApi, type Handlers, ServiceError } from "@olivercode/contracts";
 import { keyForRoot, validPath } from "@olivercode/snapshots";
+import { networkEnvironment } from "../../launcher/proxy.ts";
 import type { LocalState } from "./state.ts";
 
 export type Input<K extends keyof typeof GitApi.methods> = Parameters<
@@ -117,7 +118,7 @@ export async function run(exe: string, args: string[], opts: Run) {
   if (opts.signal?.aborted) fail("cancelled");
   const child = spawn(exe, args, {
     cwd: opts.cwd,
-    env: opts.env,
+    env: networkEnvironment(opts.env),
     windowsVerbatimArguments: opts.windowsVerbatimArguments,
     windowsHide: true,
     detached: !windows,

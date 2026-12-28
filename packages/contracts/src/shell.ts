@@ -2,11 +2,13 @@
 import { z } from "zod";
 import { ShortcutFile, SoundEvent, ThemeExport } from "./appearance.ts";
 import { BrowserApi, BrowserNotice } from "./browser.ts";
+import { NetworkMethods } from "./network.ts";
 import { Prompt } from "./prompt.ts";
 import { Visual } from "./render.ts";
 import { done, id, none, type ServiceDef, time } from "./service.ts";
 
 export * from "./browser.ts";
+export * from "./network.ts";
 export * from "./prompt.ts";
 export const ShellApi = {
   methods: {
@@ -85,6 +87,7 @@ export const ShellApi = {
       input: z.strictObject({ data: z.base64().min(1).max(4194304) }),
       output: z.strictObject({ saved: z.boolean() }),
     },
+    ...NetworkMethods,
     ...BrowserApi.methods,
   },
   events: z.discriminatedUnion("type", [

@@ -72,7 +72,7 @@ function launch(
           break;
         }
         case "vault": {
-          if (config.ai.mode !== "external" || message.request.name.startsWith("speech/"))
+          if (config.ai.mode !== "external" || /^(?:speech|network)\//.test(message.request.name))
             throw new Error("simulation_only");
           const respond = (reply?: Awaited<ReturnType<typeof vault>>) => {
             if (!stopping && child.pid)
@@ -115,6 +115,9 @@ function launch(
   });
   return {
     ready: ready.promise,
+    setNetwork(state: { direct: boolean; idle: boolean }) {
+      if (spawned && !stopping) child.postMessage({ type: "network", ...state });
+    },
     power(power: { battery: boolean; locked: boolean }) {
       if (started && !stopping) child.postMessage({ type: "power", power });
     },
@@ -163,6 +166,10 @@ export class Host {
     this.vault = createVault(config.dataDir, safeStorage);
   }
 
+  setNetwork(state: { direct: boolean; idle: boolean }) {
+    if (this.config.network) Object.assign(this.config.network, state);
+    this.worker?.setNetwork(state);
+  }
   get realAI() {
     return this.config.ai.mode === "external";
   }

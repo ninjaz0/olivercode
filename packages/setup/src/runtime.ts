@@ -53,7 +53,7 @@ export const runProgram: Runner = async ({
   // A version probe or vendor installer does not need agent credentials.
   for (const [key, value] of Object.entries(process.env)) {
     if (
-      /^(tmp|temp|tmpdir|lang|lc_\w+|user|username|shell|comspec|systemroot|windir|programfiles(\(x86\))?|programdata|localappdata|appdata|processor_architecture|pathext|psmodulepath|https?_proxy|no_proxy|ssl_cert_(file|dir))$/i.test(
+      /^(tmp|temp|tmpdir|lang|lc_\w+|user|username|shell|comspec|systemroot|windir|programfiles(\(x86\))?|programdata|localappdata|appdata|processor_architecture|pathext|psmodulepath|node_use_env_proxy|https?_proxy|all_proxy|no_proxy|ssl_cert_(file|dir))$/i.test(
         key,
       )
     )

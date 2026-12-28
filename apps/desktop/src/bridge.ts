@@ -56,6 +56,7 @@ import {
 } from "./wire.ts";
 
 interface Options {
+  network: Awaited<ReturnType<typeof import("./network/index.ts").networkService>>["handlers"];
   windows: import("./windows/index.ts").Windows;
   prompts: ReturnType<typeof promptInbox>;
   win: BrowserWindow;
@@ -209,6 +210,7 @@ export function attachBridge(options: Options) {
   const links = windowsPrompts(app, process.platform, app.isPackaged, process.execPath);
   const { showApp, ...visuals } = visualHandlers(win, save);
   const handlers: Handlers<typeof ShellApi> = {
+    ...options.network,
     async prompt({ ack }) {
       return options.prompts.read(ack);
     },
@@ -797,6 +799,7 @@ export function attachBridge(options: Options) {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
     return respond(raw, (call) => {
       if (!secretCall(call)) throw new ServiceError("invalid_service");
+      if (call.service === "shell") return hold(() => invoke(options.network, call));
       if (call.service === "connect") return hold(() => connect(call));
       return host.call(call);
     });

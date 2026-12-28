@@ -11,6 +11,30 @@ import { dictionaryRequest } from "../src/desktop.ts";
 // The Git client talks to the remote chosen by the user, not a fixed URL.
 // Its network() call sites are registered separately from JavaScript fetch.
 const urls: Record<string, string[]> = {
+  "packages/contracts/src/network.ts": [`http://\${input}`],
+  "apps/desktop/src/network/relay.ts": [
+    `http://\${address}`,
+    `https://\${address}`,
+    `http://oc:\${token}@127.0.0.1:\${address.port}`,
+  ],
+  "apps/desktop/src/network/index.ts": [
+    "https://chatgpt.com",
+    "https://claude.ai",
+    "https://antigravity.google",
+    "https://github.com/features/copilot",
+    "https://opencode.ai",
+    "https://kiro.dev",
+    "https://grok.com",
+    "https://cursor.com",
+    "https://pi.dev",
+    "https://dev.meta.ai",
+    "https://fx.sh",
+    "https://qwen.ai",
+    "https://kimi.com",
+    "https://www.codebuddy.cn",
+    "https://www.trae.cn",
+    "https://github.com",
+  ],
   // The local editor can prefill one of these addresses. No background refresh.
   "apps/ui/src/pages/settings/tools/catalog.ts": [
     "https://mcp.notion.com/mcp",
@@ -186,6 +210,18 @@ const urls: Record<string, string[]> = {
   ],
 };
 const calls: Record<string, string[]> = {
+  "apps/desktop/src/network/relay.ts": ["node:http", "node:net"],
+  "apps/desktop/src/network/dial.ts": [
+    "node:dns",
+    "node:http",
+    "node:https",
+    "node:net",
+    "node:tls",
+  ],
+  "apps/desktop/src/network/index.ts": ["node:http", "node:https", "node:tls"],
+  "apps/desktop/src/network/routes.ts": ["node:dns", "node:net"],
+  "apps/desktop/src/worker.ts": ["node:http"],
+  "packages/launcher/pinned.ts": ["node:http", "node:net", "node:tls"],
   "packages/connect/src/login.ts": ["node:http"],
   "packages/connect/src/network.ts": ["node:dns", "node:http", "node:https", "node:net"],
   "apps/desktop/src/bridge.ts": [
@@ -228,7 +264,11 @@ const calls: Record<string, string[]> = {
 test("登记运行时代码的联网地址和调用点，变更时同步核对隐私说明", () => {
   const cwd = resolve(import.meta.dirname, "../../..");
   const files = globSync(
-    ["apps/*/src/**/*.{ts,tsx,mjs,js}", "packages/*/src/**/*.{ts,tsx,mjs,js}"],
+    [
+      "apps/*/src/**/*.{ts,tsx,mjs,js}",
+      "packages/*/src/**/*.{ts,tsx,mjs,js}",
+      "packages/launcher/*.ts",
+    ],
     { cwd },
   );
   const foundUrls: Record<string, string[]> = {};

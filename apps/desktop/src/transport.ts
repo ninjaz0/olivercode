@@ -15,6 +15,7 @@ const Grants = z.strictObject({
 });
 export type Grants = z.infer<typeof Grants>;
 export const HostMessage = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("network"), direct: z.boolean(), idle: z.boolean() }),
   z.strictObject({ type: z.literal("power"), power: PowerState }),
   z.strictObject({
     type: z.literal("call"),

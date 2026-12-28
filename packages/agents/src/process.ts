@@ -9,6 +9,7 @@ import { win32 } from "node:path";
 import { PassThrough } from "node:stream";
 import { promisify } from "node:util";
 import { type StopJob, windowsJob, windowsWord } from "../../launcher/job.ts";
+import { networkEnvironment } from "../../launcher/proxy.ts";
 import type { Launch } from "./config.ts";
 
 const systemTool = (name: string) =>
@@ -71,7 +72,7 @@ export function spawnProgram(command: string, args: string[], cwd: string, env: 
     cwd,
     windowsHide: true,
     shell: false,
-    env,
+    env: networkEnvironment(env),
     stdio: "pipe",
     detached: plan.detached,
     windowsVerbatimArguments: !!job || plan.windowsVerbatimArguments,

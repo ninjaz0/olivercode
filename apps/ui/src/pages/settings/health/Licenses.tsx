@@ -7,6 +7,7 @@ import pinyin from "../../../../../../packages/speech/node_modules/pinyin-pro/LI
 import pty from "../../../../../../packages/terminal/node_modules/node-pty/LICENSE?raw";
 import fflate from "../../../../../../packages/tools/node_modules/fflate/LICENSE?raw";
 import electron from "../../../../../desktop/node_modules/electron/LICENSE?raw";
+import socks from "../../../../../desktop/node_modules/socks/LICENSE?raw";
 import virtual from "../../../../node_modules/@tanstack/react-virtual/LICENSE?raw";
 import fit from "../../../../node_modules/@xterm/addon-fit/LICENSE?raw";
 import xterm from "../../../../node_modules/@xterm/xterm/LICENSE?raw";
@@ -50,6 +51,7 @@ const licenses = [
   ["sax", "BlueOak-1.0.0", sax],
   ["sql.js", "MIT", sql],
   ["unified", "MIT", unified],
+  ["socks", "MIT", socks],
   ["electron", "MIT", electron],
   ["@agentclientprotocol/sdk", "Apache-2.0", acp],
   ["iconv-lite", "MIT", iconv],

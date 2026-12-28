@@ -3,6 +3,7 @@ import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { type ForgeConnection, ForgeHost, ForgeScope } from "@olivercode/contracts";
 import { z } from "zod";
+import { networkEnvironment } from "../../launcher/proxy.ts";
 import { artifact, type Download, install, release, trusted } from "./install.ts";
 import { createGitHubRequest } from "./issues.ts";
 import { codeOf, fail, hash, type Input, json, Plans, type Records, repoKey } from "./safety.ts";
@@ -53,7 +54,7 @@ export function runner(
     };
     try {
       const child = spawn(exe, [...prefix, ...args], {
-        env,
+        env: networkEnvironment(env),
         cwd,
         windowsHide: true,
         stdio: "pipe",

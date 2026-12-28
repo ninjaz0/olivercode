@@ -3,6 +3,7 @@ import { request as http } from "node:http";
 import { request as https } from "node:https";
 import { BlockList, isIP } from "node:net";
 import { Readable } from "node:stream";
+import { pinnedConnection } from "../../launcher/pinned.ts";
 import { fail, loopback, plainHttp } from "./config.ts";
 
 const special = new BlockList();
@@ -95,6 +96,11 @@ export async function request(
   const ip = await destination(url, root, signal);
   signal.throwIfAborted();
   if (options.allowed && !options.allowed()) fail("denied");
+  const socket = await pinnedConnection(url, ip.address, signal);
+  if (socket && (signal.aborted || (options.allowed && !options.allowed()))) {
+    socket.destroy();
+    fail("denied");
+  }
   const send = url.protocol === "https:" ? https : http;
   return new Promise<Response>((resolve, reject) => {
     const req = send(
@@ -102,7 +108,7 @@ export async function request(
       {
         method: options.body === undefined ? "GET" : "POST",
         signal,
-        agent: false,
+        ...(socket ? { createConnection: () => socket } : { agent: false as const }),
         maxHeaderSize: 16384,
         headers: Object.fromEntries(options.headers),
         family: ip.family,

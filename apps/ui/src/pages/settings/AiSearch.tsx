@@ -3,7 +3,7 @@ import { useClient } from "../../app/client.tsx";
 import { useApp } from "../../app/store.ts";
 import { Icon } from "../../kit/basic.tsx";
 import { account, summary } from "./ai/controls.tsx";
-import { copy } from "./ai/text.ts";
+import { copy, networkText } from "./ai/text.ts";
 import { group, item } from "./Controls.tsx";
 import { shared } from "./text.ts";
 import { useRead } from "./useAction.ts";
@@ -94,6 +94,7 @@ export function useAiResults(active: boolean, open: (section: string) => void) {
         copy.custom,
         copy.addAi.replaceAll(" ", ""),
       ),
+      link("ai", networkText.title, "", "VPN Clash HTTP SOCKS PAC 连不上 超时 上网"),
       ...(result === null
         ? [
             item(

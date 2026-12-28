@@ -269,3 +269,38 @@ export function problem(error: unknown, fallback: string) {
       return fallback;
   }
 }
+
+export const networkText = {
+  show: "显示",
+  hide: "隐藏",
+  section: "网络",
+  title: "网络代理",
+  modes: [
+    { value: "system", label: "跟随系统" },
+    { value: "direct", label: "不用" },
+    { value: "manual", label: "自己填" },
+  ] as const,
+  address: "代理地址",
+  example: "127.0.0.1:7890 或 socks5://主机:端口",
+  test: "试一下",
+  testing: "正在连接…",
+  save: "保存",
+  saving: "保存中…",
+  failed: "没能保存代理。请检查地址或重试。",
+  unavailable: "没能读取网络代理，请重试。",
+  retry: "重试",
+  invalid: "请填主机和端口，可使用 HTTP、HTTPS 或 SOCKS，地址末尾不要带路径。",
+  testFailed: "无法测试，请检查代理地址后再试。",
+  memory: "系统加密不可用，关闭软件后需要重新填写。",
+  missing: "没能读取已保存的代理，请重新填写或切换到跟随系统。",
+  inherited: "已有的代理环境变量优先。",
+  ms: "毫秒",
+  result: {
+    ok: "能连上",
+    auth: "代理拒绝了登录，请核对账号和密码。",
+    timeout: "连接超时，请检查网络后重试。",
+    certificate: "证书校验失败，请检查系统时间和代理证书。",
+    blocked: "网站拒绝了测试请求，请在浏览器里确认。",
+    offline: "连接失败，请检查代理是否开启、地址是否正确。",
+  },
+};

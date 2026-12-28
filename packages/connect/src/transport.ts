@@ -1,6 +1,7 @@
 import { type ConnectDraft, credential, ServiceError } from "@olivercode/contracts";
 import { z } from "zod";
 import { endTree, spawnProgram } from "../../agents/src/process.ts";
+import { networkSecrets } from "../../launcher/proxy.ts";
 import { address, fail, fillPath, type Machine, resolveProgram, valuesFor } from "./config.ts";
 import { request } from "./network.ts";
 
@@ -292,6 +293,7 @@ export async function transport(
     return remote(raw, fields, raw === target.url ? auth : { ...auth, discover: undefined });
   }
   if (!program) fail();
+  for (const secret of networkSecrets()) auth.hide.add(secret);
   auth.hide.add(program.file);
   return local(program.file, target.args, cwd, {
     ...baseEnvironment(machine, program.path),

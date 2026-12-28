@@ -6,6 +6,14 @@ import { z } from "zod";
 
 const ceiling = z.enum(["ask", "edit", "auto", "all"]);
 export const Runtime = z.strictObject({
+  network: z
+    .strictObject({
+      relay: z.string(),
+      inherited: z.record(z.string(), z.string()),
+      direct: z.boolean(),
+      idle: z.boolean(),
+    })
+    .optional(),
   initialLaunch: z.boolean().optional(),
   permissionCeiling: ceiling.optional(),
   dataDir: z.string().refine(isAbsolute),

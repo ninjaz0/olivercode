@@ -270,3 +270,12 @@
 .ai-presets {
   flex-wrap: wrap;
 }
+.ai-setup .ai-proxy .sr,
+.ai-setup .ai-proxy .sr .v {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.ai-proxy input.fld {
+  min-width: 0;
+  flex: 1;
+}
