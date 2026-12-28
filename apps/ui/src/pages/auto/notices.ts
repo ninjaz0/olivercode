@@ -2,8 +2,7 @@ import type { Schedule } from "@olivercode/contracts";
 import { useCallback, useEffect } from "react";
 import { useClient } from "../../app/client.tsx";
 import { useToast } from "../../kit/overlay.tsx";
-import { label } from "./model.ts";
-import { problems, text } from "./text.ts";
+import { blocked, label, problems } from "./shared/text.ts";
 
 const seen = new Map<string, string>();
 function firstNotice(job: Schedule) {
@@ -20,22 +19,26 @@ function firstNotice(job: Schedule) {
   return true;
 }
 
-// Can also be mounted by the app shell outside the scheduling page.
-export function useScheduleNotices() {
-  const { schedules } = useClient();
+export function useScheduleNoticeSnapshot() {
   const toast = useToast();
-  const notify = useCallback(
+  return useCallback(
     (jobs: Schedule[]) => {
       const fresh = jobs.filter(firstNotice);
       const job = fresh[0];
       if (!job?.problem) return;
-      if (fresh.length > 1) return toast(text.blocked(fresh.length));
+      if (fresh.length > 1) return toast(blocked(fresh.length));
       const title = Array.from(label(job.title));
       const brief = title.length > 20 ? `${title.slice(0, 20).join("")}…` : title.join("");
       toast(`${brief} · ${problems[job.problem]}`);
     },
     [toast],
   );
+}
+
+// The shell owns the live subscription, even when the list is not mounted.
+export function useScheduleNotices() {
+  const { schedules } = useClient();
+  const notify = useScheduleNoticeSnapshot();
   useEffect(
     () =>
       schedules.subscribe((event) => {
@@ -43,5 +46,4 @@ export function useScheduleNotices() {
       }),
     [schedules, notify],
   );
-  return notify;
 }

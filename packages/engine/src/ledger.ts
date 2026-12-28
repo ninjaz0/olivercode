@@ -13,6 +13,7 @@ import {
   Turn,
 } from "@olivercode/contracts";
 import {
+  type Copies,
   cancelQueuedCopy,
   copyProject,
   folderMissing,
@@ -22,6 +23,7 @@ import {
 import { finishGoal, pauseGoal } from "./goals.ts";
 import { pathKey } from "./paths.ts";
 import { readyPlan } from "./plans.ts";
+import { wake } from "./reminders.ts";
 import { type SeedHooks, SeedStorage } from "./seeds.ts";
 import type { Outcome } from "./signals.ts";
 import { active, transition } from "./state.ts";
@@ -205,6 +207,7 @@ export class Ledger {
   }
   move(task: Task, row: TurnRecord, to: TaskState) {
     task.state = transition(task.state, to);
+    if (to === "login_required" || to === "failed") wake(task, to);
     row.turn.state = task.state;
     this.saveTask(task);
     this.saveTurn(row);
@@ -225,8 +228,12 @@ export class Ledger {
           ? "command"
           : "action"
         : undefined;
-    if (first && !task.sideOf) task.unread = true;
-    if (task.state !== state) this.move(task, this.turn(task.taskId, task.turnId), state);
+    const row = this.turn(task.taskId, task.turnId);
+    if (first && !task.sideOf && first.entryId !== row.plan.snoozedEntryId) {
+      task.unread = true;
+      if (state !== "running") wake(task, state);
+    }
+    if (task.state !== state) this.move(task, row, state);
     else this.saveTask(task);
   }
   queue(taskId: string) {
@@ -243,6 +250,20 @@ export class Ledger {
         taskId,
         list.map((m) => ({ ...m, paused: true })),
       );
+  }
+  agentEnded(taskId: string, turnId: string, at: number, recording: boolean) {
+    this.db.transaction(() => {
+      const task = this.task(taskId);
+      if (task.turnId !== turnId || !active(task.state)) return;
+      const row = this.turn(taskId, turnId);
+      // Existing list and conversation clocks both read endedAt.
+      row.turn.agentEndedAt = at;
+      row.turn.endedAt = at;
+      task.endedAt = at;
+      if (recording) task.recording = true;
+      this.saveTurn(row);
+      this.saveTask(task);
+    });
   }
   finish(
     task: Task,
@@ -269,6 +290,8 @@ export class Ledger {
     if (to !== "completed" && !(advance && to === "stopped")) this.pause(task.taskId);
     for (const e of entries) {
       const cancelled = cancelEntry(e);
+      if (cancelled?.kind === "tool" && row.turn.agentEndedAt !== undefined)
+        cancelled.endedAt = row.turn.agentEndedAt;
       if (cancelled) this.saveEntry(cancelled);
     }
     const thisTurn = entries.filter((e) => e.turnId === task.turnId);
@@ -299,7 +322,8 @@ export class Ledger {
     task.unread = !task.sideOf && !task.nothingToReport && task.goal?.state !== "active";
     task.reason = reason;
     task.resetsAt = resetsAt;
-    task.endedAt = Date.now();
+    task.endedAt = row.turn.agentEndedAt ?? Date.now();
+    task.recording = undefined;
     task.pending = undefined;
     task.pendingUnclear = undefined;
     task.backingUp = undefined;
@@ -320,6 +344,12 @@ export class Ledger {
   // them as ordinary settings. Never carry those into a new session.
   cleanModes(agents: ReadonlyMap<string, AgentFactory>) {
     for (const task of this.db.all("tasks")) {
+      // Older versions consumed the plan but kept its card waiting on the source.
+      if (task.planReady && this.db.get("turns", task.turnId)?.plan.acceptedAs) {
+        task.planReady = undefined;
+        task.unread = false;
+        this.saveTask(task, task.updatedAt);
+      }
       const keys = agents.get(task.agentId)?.modes?.keys;
       const commands = task.commands.filter(availableCommand);
       const options = task.configOptions.filter((o) => !keys?.has(o.id));
@@ -357,11 +387,43 @@ export class Ledger {
         if (intent.receipt.status === "accepted") this.receipt(intent.command, "interrupted");
     });
   }
+  private readonly copyProgress = new Map<string, SnapshotProgress>();
+  async prepareCopy(copies: Copies, task: Task, signal?: AbortSignal) {
+    const { taskId, turnId } = task;
+    if (task.workspace?.kind !== "copy" || task.workspace.state !== "preparing")
+      return copies.prepare(taskId, signal);
+    const report = this.progress(taskId, turnId);
+    const step: SnapshotProgress = {
+      phase: "before",
+      copying: true,
+      files: 0,
+      bytes: 0,
+      cached: 0,
+      done: false,
+    };
+    this.copyProgress.set(turnId, step);
+    try {
+      report(step);
+      return await copies.prepare(taskId, signal);
+    } finally {
+      this.copyProgress.delete(turnId);
+      report({ ...step, done: true });
+    }
+  }
   progress(taskId: string, turnId: string) {
-    return (progress: SnapshotProgress) =>
+    return (progress: SnapshotProgress) => {
+      const copy = this.copyProgress.get(turnId);
+      if (copy && !progress.copying) {
+        // The copier finishes transferring bytes before the baseline is stored.
+        // Keep the final counts visible while the workspace is still preparing.
+        copy.files = progress.files;
+        copy.bytes = progress.bytes;
+        progress = { ...copy };
+      }
       this.db.transaction(() =>
         this.db.publish({ type: "snapshot_progress", taskId, turnId, progress }),
       );
+    };
   }
   agentEvent(taskId: string, turnId: string, event: AgentEvent, registered = true) {
     const task = this.task(taskId);

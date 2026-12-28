@@ -17,7 +17,7 @@ for (const name of ["codex", "claude"] as const)
     });
     const status = await agent.status();
     assert.equal(status.capabilities.plan, true);
-    assert.equal(status.capabilities.readOnly, name === "codex");
+    assert.equal(status.capabilities.readOnly, true);
     assert.ok(status.configOptions.every((o) => !["mode", "collaboration_mode"].includes(o.id)));
     const session = await agent.newSession({}, "plan");
     await assert.rejects(agent.setConfig({ mode: "default" }), /unsupported_config/);
@@ -39,6 +39,20 @@ for (const name of ["codex", "claude"] as const)
       assert.ok(log.includes("new mode=plan"));
       assert.ok(log.includes("resume mode=default"));
       assert.ok(log.includes("fork mode=plan"));
-      await assert.rejects(agent.newSession({}, "readOnly"), /unsupported/);
+      const side = await agent.newSession({}, "readOnly");
+      await agent.resume(side, "readOnly");
+      for (const method of ["new", "resume"]) {
+        const meta = trace(dir).filter((line) => line.startsWith(`${method} meta=`));
+        assert.equal(meta.length, 1);
+        assert.deepEqual(JSON.parse(meta[0]?.split("=")[1] ?? "").claudeCode.options, {
+          tools: ["Read", "Glob", "Grep"],
+          settingSources: [],
+          skills: [],
+          strictMcpConfig: true,
+          allowDangerouslySkipPermissions: false,
+          settings: { disableAllHooks: true, useAutoModeDuringPlan: false },
+        });
+      }
+      assert.equal(await agent.prompt("proposal"), "end_turn");
     }
   });

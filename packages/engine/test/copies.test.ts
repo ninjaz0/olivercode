@@ -22,6 +22,8 @@ import { sqlite } from "../src/store.ts";
 import { fixture, gitPath, temporary } from "./fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+// Copying and starting the adapter takes seconds on a busy Windows machine.
+const SLOW = { timeout: 20_000 };
 function create(f: Fixture, taskId = "t", base?: string) {
   return f.send({
     type: "create",
@@ -552,6 +554,8 @@ test("a moved Git original repairs only this copy's pointer, paused operations a
   await create(f);
   const { workDir, projectDir } = await completed(f);
   const own = read(workDir, ".git");
+  // Git hides .git on Windows, where opening a hidden file with "w" is refused.
+  rmSync(join(workDir, ".git"));
   write(workDir, ".git", foreignPointer);
   assert.equal((await transfer(f, "remove_copy", "wrong", { force: true })).status, "failed");
   assert.equal(read(neighbor, "distinct"), "retain");
@@ -860,7 +864,7 @@ test("edit permission uses only the copy and keeps project instructions protecte
     const { entries } = await f.conversation();
     const approvals = entries.filter((e) => e.kind === "approval");
     assert.ok(approvals[0]?.approval.automatic && approvals[1]?.approval.status === "pending");
-  });
+  }, SLOW);
   const pending = (await f.conversation()).entries.filter((e) => e.kind === "approval")[1];
   assert.ok(pending);
   await f.send({
@@ -874,7 +878,7 @@ test("edit permission uses only the copy and keeps project instructions protecte
     const { entries } = await f.conversation();
     const approvals = entries.filter((e) => e.kind === "approval");
     assert.equal(approvals[2]?.approval.status, "pending");
-  });
+  }, SLOW);
   const search = await f.send({ type: "search", text: "副本搜索" });
   assert.ok(
     search.type === "search" &&

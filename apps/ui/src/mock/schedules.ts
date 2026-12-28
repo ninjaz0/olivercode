@@ -9,6 +9,7 @@ import {
   upcomingTimes,
 } from "@olivercode/contracts";
 import { go } from "../app/route.ts";
+import { openHistory } from "../pages/auto/model.ts";
 import { text } from "../pages/auto/text.ts";
 
 const id = () => crypto.randomUUID();
@@ -62,6 +63,37 @@ export function schedulesMock(): AppClient["schedules"] {
       items.set(scheduleId, job);
       history.set(scheduleId, [lastRun]);
     }
+  }
+  if (params.get("scene") === "jobh" && items.has("j1")) {
+    const job = get("j1");
+    const samples = [
+      text.orderExample,
+      text.nothing,
+      undefined,
+      text.editExample,
+      text.earlierExample,
+    ];
+    const runs: ScheduleRun[] = samples.map((note, i) => {
+      const day = new Date(now);
+      const dueAt = +new Date(day.getFullYear(), day.getMonth(), day.getDate() - i, 8, 30);
+      const missed = i === 2;
+      const waiting = i === 3;
+      return {
+        scheduleId: job.scheduleId,
+        runId: id(),
+        manual: false,
+        dueAt,
+        startedAt: missed ? undefined : dueAt,
+        endedAt: waiting ? undefined : dueAt + (i === 0 ? 64 : i === 1 ? 38 : 58) * 1000,
+        state: missed ? "missed" : waiting ? "waiting" : "done",
+        reason: waiting ? "awaiting_approval" : undefined,
+        note,
+        taskId: missed ? undefined : waiting ? "inv" : "done",
+      };
+    });
+    job.lastRun = runs[0];
+    history.set(job.scheduleId, runs);
+    openHistory(job.scheduleId);
   }
   if (params.get("scene") === "jobed") go({ page: "auto", editId: "j1" });
   function emit(event: Event) {

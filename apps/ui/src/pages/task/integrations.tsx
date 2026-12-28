@@ -109,7 +109,7 @@ export function MiniTerminal({ task }: { task: Task }) {
       onPreview={(url) => openPanel(task.taskId, "web", url)}
     />
   ) : (
-    <div className="pn dk oc-mini">
+    <div className="pn dk oc-mini-term">
       <div className="ph">
         <b>{t.terminal}</b>
         <span className="sp" />

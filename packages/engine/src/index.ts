@@ -27,6 +27,7 @@ import {
   type Seed,
   Snapshots,
 } from "@olivercode/snapshots";
+import { Backups } from "./backups.ts";
 import { branch } from "./branch.ts";
 import { changeContext, historyPrompt, resetSession } from "./context.ts";
 import { Copies, projectStatus } from "./copies.ts";
@@ -39,7 +40,8 @@ import {
   saveGoal,
 } from "./goals.ts";
 import { type ImportedConversation, saveHistory } from "./history.ts";
-import { answerEntry, entryBase, Ledger, requireValue, summarize } from "./ledger.ts";
+import { checkMessage } from "./input.ts";
+import { answerEntry, entryBase, Ledger, outstanding, requireValue, summarize } from "./ledger.ts";
 import { Outbox } from "./outbox.ts";
 import { missingPath, overlaps, pathKey } from "./paths.ts";
 import { requirePlan } from "./plans.ts";
@@ -50,12 +52,15 @@ import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
 import type { SeedHooks } from "./seeds.ts";
 import { archiveSides, stopSides } from "./sides.ts";
 import { active, transition } from "./state.ts";
+import { StepRetention } from "./steps.ts";
 import { storage } from "./storage.ts";
 import { digest, firstSentence, type Plan, sqlite } from "./store.ts";
 
 export type { ImportedConversation, Seed };
 export interface EngineSettings
-  extends Partial<Pick<AppSettings, "keepBackupsDays" | "maxFileMegabytes" | "copies">> {
+  extends Partial<
+    Pick<AppSettings, "keepBackupsDays" | "keepStepsDays" | "maxFileMegabytes" | "copies">
+  > {
   agents?: ReadonlyMap<string, AgentFactory>;
   maxFileBytes?: number;
   snapshotRetentionDays?: number;
@@ -68,6 +73,7 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   concurrency?: number;
   probeConcurrency?: number;
   idleTimeoutMs?: number;
+  backupTimeoutMs?: number;
   eventLimit?: number;
   autoResumeQuota?: boolean | (() => boolean);
   // Read when the engine opens and again when it closes.
@@ -87,6 +93,7 @@ function limits(patch: EngineSettings, current = { bytes: 16 * 1024 * 1024, days
   const days = patch.keepBackupsDays ?? patch.snapshotRetentionDays ?? current.days;
   const bytes = mb !== undefined ? mb * 1024 * 1024 : (patch.maxFileBytes ?? current.bytes);
   if (
+    (patch.keepStepsDays !== undefined && ![0, 30, 90].includes(patch.keepStepsDays)) ||
     !Number.isSafeInteger(bytes) ||
     bytes < 1 ||
     !Number.isFinite(days) ||
@@ -105,6 +112,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   const eventLimit = options.eventLimit ?? 10000;
   let backups = limits(options);
   if (
+    (options.backupTimeoutMs !== undefined &&
+      (!Number.isSafeInteger(options.backupTimeoutMs) ||
+        options.backupTimeoutMs < 1 ||
+        options.backupTimeoutMs > 2147483647)) ||
     !Number.isSafeInteger(probeLimit) ||
     probeLimit < 1 ||
     !Number.isSafeInteger(eventLimit) ||
@@ -135,6 +146,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     eventLimit,
   );
   const ledger = new Ledger(db, options);
+  const steps = new StepRetention(ledger, options.keepStepsDays);
   const stores = new Map<string, Promise<Snapshots>>();
   function snapshots(root: string): Promise<Snapshots> {
     const key = pathKey(root);
@@ -164,8 +176,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     changing,
     settings: options.copies,
   });
+  const initialBackup = new Backups(ledger, () => backups.bytes, options.backupTimeoutMs);
   const scheduler = new Scheduler(ledger, {
     copies,
+    initialBackup,
     agents: new Map(options.agents),
     resolveSeed: options.resolveSeed,
     snapshots,
@@ -253,6 +267,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     if (released.size) db.transaction(() => db.put("snapshotReleases", key, []));
   }
   async function cleanup(startup = false) {
+    if (!startup) await steps.clean();
     let failed = false;
     await copies.cleanup(scheduler);
     await copies.cleanStores(scheduler, (root) =>
@@ -304,12 +319,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       try {
         const root = await scheduler.trusted(ledger.task(turn.taskId).workDir);
         const store = await snapshots(root);
-        if (!(await store.pending()))
-          await scheduler.capture(
-            { ...turn, controller: new AbortController() },
-            store,
-            "recovery",
-          );
+        if (!(await store.pending())) await scheduler.capture(turn, store, "recovery");
       } catch {
         // Preserve the missing after snapshot and retry when the drive is available.
       }
@@ -318,8 +328,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     await cleanup(true);
     reminders.start();
     resumes.open(options.resumeAfterRestart?.() === true);
+    steps.start();
   } catch (e) {
     closed = true;
+    steps.close();
     await reminders.close();
     db.close();
     throw e;
@@ -521,6 +533,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           throw new Error("unsupported");
         prior.plan.acceptedAs = id;
         db.put("turns", old.turnId, prior, old.taskId);
+        if (fresh) ledger.saveTask({ ...old, planReady: undefined, unread: false }, old.updatedAt);
       }
       // Only retry the original message when no session was ever established.
       // An undo also clears task.sessionId, but must never replay discarded work.
@@ -581,6 +594,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       plan.report = round?.tracker.report ?? report;
       plan.goalId = round?.tracker.id;
       plan.attachments = "attachments" in c ? c.attachments : retry?.attachments;
+      // Automatic goals, restored turns and accepted plans can originate in
+      // older records. The new request itself may carry only a reference.
+      if (round || retry || accepting)
+        checkMessage({ text: round?.goal.text ?? text, attachments: plan.attachments });
       if (
         !fresh &&
         old &&
@@ -609,10 +626,19 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         box: "active",
         wakeAt: undefined,
         wakeOnQuota: false,
+        wakeReason: fresh
+          ? undefined
+          : old?.box === "snoozed"
+            ? "new_turn"
+            : automatic
+              ? old?.wakeReason
+              : undefined,
         unread: false,
         pending: undefined,
         pendingUnclear: undefined,
         backingUp: undefined,
+        recording: undefined,
+        backupSkipped: undefined,
         startedAt: undefined,
         endedAt: undefined,
         summary: undefined,
@@ -782,6 +808,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       const task = ledger.task(c.taskId);
       if (active(task.state) || task.state === "queued") throw new Error("task_busy");
       if (ledger.project(task.workDir).recoveryPending) throw new Error("recovery_pending");
+      if ((c.type === "undo" || c.type === "redo") && ledger.turn(c.taskId, c.turnId).turn.noBackup)
+        return db.transaction(() =>
+          ledger.receipt(c, "failed", { error: "snapshots_unavailable" }),
+        );
       if (c.type === "rewind" && !c.files) {
         rewindSelection(ledger, c);
         await scheduler.discard(c.taskId);
@@ -1095,6 +1125,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           )
             throw new Error("unsupported");
           task.box = c.box;
+          task.wakeReason = undefined;
           if (c.box !== "active") pauseGoal(task);
           task.wakeAt = c.box === "snoozed" ? c.wakeAt : undefined;
           task.wakeOnQuota = c.box === "snoozed" && !!c.wakeOnQuota;
@@ -1109,6 +1140,16 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         if (c.type === "mark_read") task.unread = c.unread;
         return db.transaction(() => {
           if (c.type === "set_box") {
+            if (
+              task.box === "snoozed" &&
+              (task.state === "awaiting_approval" || task.state === "awaiting_answer")
+            ) {
+              // Re-reading the same card (including after an unrelated reply)
+              // must not undo an explicit decision to snooze it again.
+              const row = ledger.turn(task.taskId, task.turnId);
+              row.plan.snoozedEntryId = outstanding(db.all("entries", task.taskId))[0]?.entryId;
+              db.put("turns", task.turnId, row, task.taskId);
+            }
             if (
               task.box !== "active" &&
               task.state === "queued" &&
@@ -1237,6 +1278,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           });
         }
       }
+      case "skip_backup":
+        return initialBackup.skip(c);
       case "stop": {
         const task = ledger.task(c.taskId);
         if (task.state === "completed" && task.goal?.state === "active")
@@ -1314,6 +1357,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   async function send(input: Request) {
     if (closed) throw new Error("engine_closed");
     const parsed = Request.parse(input);
+    if ("commandId" in parsed) {
+      if ("text" in parsed) checkMessage(parsed);
+      if ("goal" in parsed && parsed.goal) checkMessage(parsed.goal);
+    }
     // Preserve the wire representation for idempotency after a restart.
     // Optional undefined fields do not survive transport or SQLite JSON.
     const message: Request = JSON.parse(JSON.stringify(parsed));
@@ -1346,7 +1393,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     // A running turn keeps its store, so both captures use the same limit.
     if (next.bytes !== backups.bytes) stores.clear();
     backups = next;
-    await replacing;
+    const trimming =
+      patch.keepStepsDays !== undefined ? steps.configure(patch.keepStepsDays) : undefined;
+    await Promise.all([replacing, trimming]);
     if (replacing && !closed) resumes.run();
   }
   function track<T>(result: Promise<T>) {
@@ -1377,6 +1426,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (closed) return;
       closed = true;
       const cut = options.resumeAfterRestart?.() ? resumes.collect() : [];
+      steps.close();
       copies.close();
       outbox.close();
       await Promise.all([reminders.close(), scheduler.close()]);

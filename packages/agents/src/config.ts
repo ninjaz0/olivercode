@@ -15,6 +15,8 @@ export interface SessionModes {
   do: NativeOptions;
   plan?: NativeOptions;
   readOnly?: NativeOptions;
+  // Native session-only restrictions. Never taken from task settings.
+  readOnlyMeta?: Record<string, unknown>;
   // Never offer a switch to implementation as an ordinary tool permission.
   exit?: { allow: string[]; reject: string; interrupts?: boolean };
 }
@@ -71,6 +73,19 @@ export const claude = (cli: string, command = "claude-agent-acp"): Launch => ({
   modes: {
     do: { mode: "default" },
     plan: { mode: "plan" },
+    readOnly: { mode: "plan" },
+    readOnlyMeta: {
+      claudeCode: {
+        options: {
+          tools: ["Read", "Glob", "Grep"],
+          settingSources: [],
+          skills: [],
+          strictMcpConfig: true,
+          allowDangerouslySkipPermissions: false,
+          settings: { disableAllHooks: true, useAutoModeDuringPlan: false },
+        },
+      },
+    },
     exit: {
       allow: ["exit-plan-default", "exit-plan-auto", "exit-plan-accept-edits", "exit-plan-bypass"],
       reject: "reject",

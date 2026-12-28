@@ -30,6 +30,7 @@ function Sources({ model }: { model: SpeechModel }) {
   }
   return (
     <small className="voice-sources">
+      <span>{w[model.provider ?? "modelscope"]}</span>
       {model.author && <span>{model.author}</span>}
       {model.original && link(w.source, model.original)}
       {link(model.converter ?? details.link, model.source)}

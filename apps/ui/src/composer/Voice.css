@@ -32,3 +32,17 @@
     padding-inline: 0;
   }
 }
+.oc-voice-get {
+  padding: 9px 10px 8px;
+}
+.oc-voice-get p {
+  margin: 5px 0 13px;
+  line-height: 1.6;
+}
+.oc-voice-get .f {
+  gap: 7px;
+  justify-content: flex-end;
+}
+.oc-voice-progress {
+  flex: none;
+}

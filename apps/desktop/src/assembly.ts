@@ -75,11 +75,13 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     if (
       next.maxFileMegabytes !== current.maxFileMegabytes ||
       next.keepBackupsDays !== current.keepBackupsDays ||
+      next.keepStepsDays !== current.keepStepsDays ||
       JSON.stringify(next.copies) !== JSON.stringify(current.copies)
     ) {
       await engine.updateSettings({
         maxFileMegabytes: next.maxFileMegabytes,
         keepBackupsDays: next.keepBackupsDays,
+        keepStepsDays: next.keepStepsDays,
         copies: next.copies,
       });
     }
@@ -109,6 +111,7 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
     maxFileMegabytes: current.maxFileMegabytes,
     keepBackupsDays: current.keepBackupsDays,
+    keepStepsDays: current.keepStepsDays,
     copies: current.copies,
     autoResumeQuota: () => current.autoResumeQuota,
     resumeAfterRestart: () => current.resumeAfterRestart,

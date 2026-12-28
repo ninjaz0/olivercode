@@ -177,7 +177,7 @@ class AcpAgent implements Agent {
           const refusal = params.options.filter((o) => o.optionId === exit.reject);
           if (refusal.length !== 1 || refusal[0]?.kind !== "reject_once")
             return { outcome: { outcome: "cancelled" as const } };
-          if (this.mode === "plan" && this.modeVerified && !this.stopping) {
+          if (this.mode !== "do" && this.modeVerified && !this.stopping) {
             // Use the full structured input. Tool previews may be truncated.
             const input = params.toolCall.rawInput;
             const content = z.object({ plan: z.string() }).safeParse(input).data;
@@ -593,6 +593,7 @@ class AcpAgent implements Agent {
     return {
       cwd: this.cwd,
       mcpServers: [],
+      _meta: mode === "readOnly" ? this.config.modes?.readOnlyMeta : undefined,
       configOptions: configOptions.length ? configOptions : undefined,
     };
   }

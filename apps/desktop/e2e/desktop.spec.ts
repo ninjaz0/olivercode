@@ -774,6 +774,104 @@ test("关闭托盘后关窗可取消，确认一次后退出", async () => {
   await checkStopped();
 });
 
+const historyButton = () => page.getByRole("button", { name: /^看以前几次/ });
+const scheduleHistory = () => page.getByRole("region", { name: "看以前几次" });
+
+async function scheduledOrder() {
+  await start();
+  await button("选择文件夹").click();
+  await button("其他文件夹").click();
+  await button("信任").click();
+  await showSidebar();
+  await button("自动").click();
+  await expect(page.getByText("还没有定时任务")).toBeVisible();
+  // The picker has minute precision. Use the production IPC for a nearer time
+  // without changing either the machine's clock or the packaged app.
+  return page.evaluate(
+    (projectDir) =>
+      window.olivercode.schedules.save({
+        schedule: {
+          work: { kind: "text", text: "汇总昨天的订单" },
+          projectDir,
+          agentId: "test",
+          cadence: { kind: "once", at: Date.now() + 1500 },
+          quiet: true,
+        },
+      }),
+    project,
+  );
+}
+
+test("定时任务到点后等同意、在历史中看结果，重开不重复，删掉任务仍保留记录", async () => {
+  const desktop = await launch();
+  const { scheduleId } = await scheduledOrder();
+  await expect(button("开机自动打开")).toBeVisible();
+  await historyButton().click();
+  await expect(scheduleHistory()).toContainText("等你同意");
+  await expect(scheduleHistory()).toContainText("模拟结果.txt");
+  await expect(button("开机自动打开")).toHaveCount(0);
+  expect(existsSync(output())).toBe(false);
+  await scheduleHistory().getByRole("button").click();
+  await approve();
+  await page.locator(".oc-task-head").getByRole("button", { name: "更多" }).click();
+  await button("看定时任务").click();
+  await expect(page.getByLabel("到时间要做什么")).toHaveValue("汇总昨天的订单");
+  await page.keyboard.press("Escape");
+  await historyButton().click();
+  await expect(scheduleHistory()).toContainText("写好了。");
+  await expect(page.getByRole("banner")).toBeInViewport({ ratio: 1 });
+  await shot("定时任务历史");
+  await requestQuit(desktop);
+  await finish(desktop);
+  await checkStopped();
+  await launch();
+  await showSidebar();
+  await button("自动").click();
+  await historyButton().click();
+  await expect(scheduleHistory()).toContainText("写好了。");
+  const { runs } = await page.evaluate(
+    (scheduleId) => window.olivercode.schedules.runs({ scheduleId }),
+    scheduleId,
+  );
+  expect(runs).toHaveLength(1);
+  const run = runs[0];
+  if (!run?.taskId || !run.entryId) throw new Error("missing_schedule_target");
+  expect(run.manual).toBe(false);
+  expect(run.dueAt).toBeLessThanOrEqual(run.startedAt ?? 0);
+  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
+  await page.evaluate(
+    (taskId) =>
+      window.olivercode.engine.request({ type: "delete", taskId, commandId: crypto.randomUUID() }),
+    run.taskId,
+  );
+  await expect(scheduleHistory().getByRole("button")).toBeDisabled();
+  await expect(scheduleHistory()).toContainText("写好了。");
+});
+
+test("定时任务等同意时引擎退出，恢复后保留中断记录且不再派发", async () => {
+  const desktop = await launch("engine");
+  await scheduledOrder();
+  await historyButton().click();
+  await expect(scheduleHistory()).toContainText("等你同意");
+  expect(
+    await desktop.evaluate(() =>
+      (Reflect.get(globalThis, "testEngine") as Electron.UtilityProcess).kill(),
+    ),
+  ).toBe(true);
+  await expect
+    .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "promptMessage")))
+    .toBe("任务引擎已重新启动");
+  await showSidebar();
+  await expect(page.getByText("停在一半", { exact: true }).first()).toBeVisible();
+  await expect(historyButton()).toHaveAccessibleName(/没做成/);
+  await expect(historyButton()).toHaveAttribute("aria-expanded", "true");
+  await expect(scheduleHistory()).toContainText("停在一半");
+  await expect(scheduleHistory().getByRole("button")).toHaveCount(1);
+  await checkStopped();
+  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
+  expect(existsSync(output())).toBe(false);
+});
+
 test("引擎被杀后页面自动显示中断，只有点继续才再运行", async () => {
   const desktop = await launch("engine");
   await create();

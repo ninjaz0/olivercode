@@ -32,6 +32,19 @@ test("pinned adapters require manual permissions and supported sign-in methods",
     modes: {
       do: { mode: "default" },
       plan: { mode: "plan" },
+      readOnly: { mode: "plan" },
+      readOnlyMeta: {
+        claudeCode: {
+          options: {
+            tools: ["Read", "Glob", "Grep"],
+            settingSources: [],
+            skills: [],
+            strictMcpConfig: true,
+            allowDangerouslySkipPermissions: false,
+            settings: { disableAllHooks: true, useAutoModeDuringPlan: false },
+          },
+        },
+      },
       exit: {
         allow: [
           "exit-plan-default",

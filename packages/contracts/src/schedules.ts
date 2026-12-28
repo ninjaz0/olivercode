@@ -39,6 +39,13 @@ export const ScheduleRun = z.object({
   state: z.enum(["running", "waiting", "done", "failed", "skipped", "missed"]),
   // The task may have been deleted since.
   taskId: id.optional(),
+  // First message of this run. A reused task may contain many turns.
+  entryId: id.optional(),
+  note: z
+    .string()
+    .max(240)
+    .refine((s) => Array.from(s).length <= 120)
+    .optional(),
   reason: z.string().optional(),
 });
 export type ScheduleRun = z.infer<typeof ScheduleRun>;

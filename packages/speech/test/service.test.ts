@@ -30,7 +30,7 @@ async function setup(t: TestContext, enabled = true) {
     name: "fixture",
     bytes: 1,
     sha256: createHash("sha256").update("x").digest("hex"),
-    url: "https://huggingface.co/model",
+    sources: [{ provider: "huggingface" as const, url: "https://huggingface.co/model" }],
   };
   await writeFile(join(dataDir, asset.name), "x");
   const instance = service(

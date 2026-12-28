@@ -12,6 +12,7 @@ export const SpeechModel = z.object({
   received: time.optional(),
   // Where it comes from and on what terms, shown before downloading.
   source: z.url(),
+  provider: z.enum(["modelscope", "huggingface"]).optional(),
   original: z.url().optional(),
   author: z.string().optional(),
   converter: z.string().optional(),

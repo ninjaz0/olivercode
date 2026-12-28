@@ -1,30 +1,41 @@
-import { createHash } from "node:crypto";
-import { type FileHandle, lstat, mkdir, open, rename, statfs, unlink } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { ServiceError, type SpeechModel } from "@olivercode/contracts";
+
+import { type Provider, type Source, transfer } from "./download.ts";
 
 const source =
   "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
 const release = `${source}/resolve/2365baeacb507f821a0c8120fcee3d484dba7a07/`;
+const mirror =
+  "https://modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue/resolve/73eca47697f980daa3d16112404174b6b950b514/";
+export const silero = {
+  name: "vad.onnx",
+  url: "https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad_16k_op15.onnx",
+  bytes: 1250932,
+  sha256: "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b",
+};
+type Digest = { name: string; bytes: number; sha256: string };
+type Asset = Digest & { sources: Source[] };
+function asset(name: string, bytes: number, sha256: string): Asset {
+  return {
+    name,
+    bytes,
+    sha256,
+    sources: [
+      { provider: "modelscope", url: mirror + name },
+      { provider: "huggingface", url: release + name },
+    ],
+  };
+}
 export const files = [
-  {
-    name: "model.int8.onnx",
-    url: `${release}model.int8.onnx`,
-    bytes: 239233841,
-    sha256: "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
-  },
-  {
-    name: "tokens.txt",
-    url: `${release}tokens.txt`,
-    bytes: 315894,
-    sha256: "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc",
-  },
-  {
-    name: "vad.onnx",
-    url: "https://raw.githubusercontent.com/snakers4/silero-vad/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/src/silero_vad/data/silero_vad_16k_op15.onnx",
-    bytes: 1250932,
-    sha256: "59892301a48e373121ff29ef512598b4e5ff7ebba1a461e05d490fb3c21b354b",
-  },
+  asset(
+    "model.int8.onnx",
+    239233841,
+    "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51",
+  ),
+  asset("tokens.txt", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
 ];
 
 export const modelInfo = {
@@ -46,7 +57,6 @@ export const modelInfo = {
   },
 };
 
-type Asset = (typeof files)[number];
 type Problem = NonNullable<SpeechModel["error"]>;
 
 async function info(path: string) {
@@ -88,7 +98,7 @@ async function checkedOpen(path: string, write: boolean) {
   }
 }
 
-async function valid(path: string, asset: Asset, signal?: AbortSignal) {
+async function valid(path: string, asset: Digest, signal?: AbortSignal) {
   if ((await regular(path))?.size !== asset.bytes) return false;
   const file = await checkedOpen(path, false);
   try {
@@ -101,102 +111,81 @@ async function valid(path: string, asset: Asset, signal?: AbortSignal) {
   }
 }
 
-// Only follow HTTPS redirects between publisher-controlled distribution hosts.
-// In particular a redirect cannot turn a model request into a local network request.
-async function responseFor(url: string, offset: number, signal: AbortSignal) {
-  for (let i = 0; i <= 5; i++) {
-    const target = new URL(url);
-    if (
-      target.protocol !== "https:" ||
-      target.username ||
-      target.password ||
-      target.port ||
-      !(
-        target.hostname === "huggingface.co" ||
-        target.hostname.endsWith(".hf.co") ||
-        target.hostname === "raw.githubusercontent.com"
-      )
-    )
-      throw new ServiceError("failed");
-    const response = await fetch(target, {
-      headers: { "Accept-Encoding": "identity", ...(offset ? { Range: `bytes=${offset}-` } : {}) },
-      redirect: "manual",
-      signal,
-    });
-    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
-    await response.body?.cancel();
-    const location = response.headers.get("location");
-    if (!location) throw new ServiceError("failed");
-    url = new URL(location, target).href;
-  }
-  throw new ServiceError("failed");
-}
-
-async function transfer(
-  dir: string,
-  file: FileHandle,
-  asset: Asset,
-  signal: AbortSignal,
-  progress: (bytes: number) => void,
-) {
-  let offset = (await file.stat()).size;
-  if (offset === asset.bytes) return;
-  if (offset > asset.bytes) {
-    await file.truncate(0);
-    offset = 0;
-  }
-  const timeout = new AbortController();
-  const stop = AbortSignal.any([signal, timeout.signal]);
-  const timer = setTimeout(() => timeout.abort(), 30000);
+async function replace(path: string, data: Buffer) {
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  const file = await open(tmp, "wx", 0o600);
   try {
-    const response = await responseFor(asset.url, offset, stop).catch((error) => {
-      if (error instanceof ServiceError) throw error;
-      throw new ServiceError("offline");
-    });
     try {
-      if (!response.body || (response.status !== 200 && response.status !== 206))
-        throw new ServiceError("offline");
-      if (response.status === 200) offset = 0;
-      else if (
-        response.headers.get("content-range") !==
-        `bytes ${offset}-${asset.bytes - 1}/${asset.bytes}`
-      )
-        throw new ServiceError("damaged");
-      const length = response.headers.get("content-length");
-      if (length && Number(length) !== asset.bytes - offset) throw new ServiceError("damaged");
-      if (!offset) await file.truncate(0);
-      const { bavail, bsize } = await statfs(dir);
-      if (bavail * bsize < asset.bytes - offset) throw new ServiceError("no_space");
-      const reader = response.body.getReader();
-      try {
-        for (;;) {
-          timer.refresh();
-          const { value, done } = await reader.read().catch(() => {
-            throw new ServiceError("offline");
-          });
-          if (done) break;
-          stop.throwIfAborted();
-          if (offset + value.byteLength > asset.bytes) throw new ServiceError("damaged");
-          let sent = 0;
-          while (sent < value.length) {
-            const { bytesWritten } = await file.write(value, sent, value.length - sent, offset);
-            if (!bytesWritten) throw new ServiceError("failed");
-            offset += bytesWritten;
-            sent += bytesWritten;
-          }
-          progress(offset);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      if (offset !== asset.bytes) throw new ServiceError("offline");
+      await file.writeFile(data);
       await file.sync();
     } finally {
-      await response.body?.cancel().catch(() => {});
+      await file.close();
     }
+    await rename(tmp, path);
   } finally {
-    clearTimeout(timer);
+    await unlink(tmp).catch(() => {});
   }
+}
+
+// Reuse the first release's verified file. Only ASCII paths go into the binding.
+export async function prepareVad(dir: string, bundled: string, signal: AbortSignal) {
+  const path = join(dir, silero.name);
+  if (await valid(path, silero, signal)) return;
+  signal.throwIfAborted();
+  const file = await checkedOpen(bundled, false);
+  try {
+    if ((await file.stat()).size !== silero.bytes) throw new ServiceError("damaged");
+    const data = await file.readFile({ signal });
+    if (createHash("sha256").update(data).digest("hex") !== silero.sha256)
+      throw new ServiceError("damaged");
+    signal.throwIfAborted();
+    await replace(path, data);
+  } finally {
+    await file.close();
+  }
+}
+
+async function downloadFile(
+  dir: string,
+  asset: Asset,
+  signal: AbortSignal,
+  progress: (provider: Provider, bytes: number) => void,
+) {
+  const path = join(dir, asset.name),
+    part = `${path}.part`;
+  for (const [index, source] of asset.sources.entries()) {
+    const more = index + 1 < asset.sources.length;
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      const file = await checkedOpen(part, true);
+      let prefix: number;
+      try {
+        prefix = (await file.stat()).size;
+        progress(source.provider, Math.min(prefix, asset.bytes));
+        await transfer(dir, file, asset.bytes, source, more, signal, (bytes) =>
+          progress(source.provider, bytes),
+        );
+      } catch (error) {
+        signal.throwIfAborted();
+        if (!more || !(error instanceof ServiceError) || error.code === "no_space") throw error;
+        break;
+      } finally {
+        await file.close();
+      }
+      signal.throwIfAborted();
+      if (await valid(part, asset, signal)) {
+        signal.throwIfAborted();
+        await rename(part, path);
+        return source.provider;
+      }
+      await unlink(part);
+      // A bad prefix can come from a previous mirror. Give the last source
+      // one clean try before asking the user to download again.
+      if (more) break;
+      if (!prefix || attempt || index === 0) throw new ServiceError("damaged");
+    }
+  }
+  throw new ServiceError("offline");
 }
 
 function problem(error: unknown): Problem {
@@ -215,11 +204,25 @@ export function modelStore(
   dir: string,
   publish: (model: SpeechModel) => void,
   assets: readonly Asset[] = files,
+  bundledVad?: string,
 ) {
   const base = { ...modelInfo, bytes: assets.reduce((sum, file) => sum + file.bytes, 0) };
   let current: SpeechModel | undefined;
   let job: { abort: AbortController; done: Promise<void> } | undefined;
   let failure: Problem | undefined;
+  const stamp = join(dir, "model.source");
+  async function provider(): Promise<Provider> {
+    // Installations predating the marker downloaded the HF conversion.
+    if ((await regular(stamp))?.size === "modelscope".length) {
+      const file = await checkedOpen(stamp, false);
+      try {
+        if ((await file.readFile("utf8")) === "modelscope") return "modelscope";
+      } finally {
+        await file.close();
+      }
+    }
+    return "huggingface";
+  }
   async function inspect(signal?: AbortSignal): Promise<SpeechModel> {
     let received = 0;
     let broken = false;
@@ -236,11 +239,12 @@ export function modelStore(
             received += Math.min((await regular(`${path}.part`))?.size ?? 0, asset.bytes);
           }
         }
+      if (complete === assets.length)
+        return { ...base, provider: await provider(), state: "ready" };
     } catch (error) {
       signal?.throwIfAborted();
       return { ...base, state: "broken", error: problem(error) };
     }
-    if (complete === assets.length) return { ...base, state: "ready" };
     return {
       ...base,
       state: broken || failure === "damaged" ? "broken" : "missing",
@@ -255,32 +259,25 @@ export function modelStore(
     for (const asset of assets) {
       signal.throwIfAborted();
       const path = join(dir, asset.name);
-      const part = `${path}.part`;
       if (!(await valid(path, asset, signal))) {
-        const file = await checkedOpen(part, true);
-        try {
-          await transfer(dir, file, asset, signal, (bytes) => {
-            current = { ...base, state: "downloading", received: received + bytes };
-            if (Date.now() - last >= 150) {
-              publish(current);
-              last = Date.now();
-            }
-          });
-        } finally {
-          await file.close();
-        }
-        signal.throwIfAborted();
-        if (!(await valid(part, asset, signal))) {
-          await unlink(part);
-          throw new ServiceError("damaged");
-        }
-        signal.throwIfAborted();
-        await rename(part, path);
+        const from = await downloadFile(dir, asset, signal, (source, bytes) => {
+          const switched = current?.provider !== source || (!current?.received && bytes > 0);
+          current = { ...base, provider: source, state: "downloading", received: received + bytes };
+          if (switched || Date.now() - last >= 150 || bytes === asset.bytes) {
+            publish(current);
+            last = Date.now();
+          }
+        });
+        if (asset === assets[0]) await replace(stamp, Buffer.from(from));
       }
       received += asset.bytes;
     }
+    return provider();
   }
   return {
+    async prepare(signal: AbortSignal) {
+      if (bundledVad) await prepareVad(dir, bundledVad, signal);
+    },
     busy: () => !!job,
     async status(signal?: AbortSignal) {
       if (current) return current;
@@ -294,7 +291,7 @@ export function modelStore(
       const abort = new AbortController();
       const done = install(abort.signal)
         .then(
-          (): SpeechModel => ({ ...base, state: "ready" }),
+          (provider): SpeechModel => ({ ...base, provider, state: "ready" }),
           async (error) => {
             if (!abort.signal.aborted) failure = problem(error);
             return inspect();
@@ -314,7 +311,7 @@ export function modelStore(
     },
     async remove() {
       if (await directory(dir))
-        for (const { name } of assets) {
+        for (const { name } of [...assets, silero, { name: "model.source" }]) {
           for (const path of [join(dir, name), join(dir, `${name}.part`)]) {
             if (await info(path)) await unlink(path);
           }

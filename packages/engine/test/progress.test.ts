@@ -222,3 +222,94 @@ test("a failed initial snapshot clears backup activity without inventing a times
     history.type === "events" && history.events.some((e) => e.type === "task" && e.task.backingUp),
   );
 });
+
+test("agent time stops before the final scan while the next task and undo still wait for the folder", async (t) => {
+  const f = await fixture(t, { turns: [[{ op: "write", name: "a", text: "a" }], []] });
+  await f.trust();
+  const pause = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const take = Snapshots.prototype.take;
+  t.mock.method(
+    Snapshots.prototype,
+    "take",
+    async function (this: Snapshots, options: Parameters<typeof take>[0]) {
+      if (options?.phase === "after") {
+        pause.resolve();
+        await resume.promise;
+      }
+      return take.call(this, options);
+    },
+  );
+  await f.create();
+  await pause.promise;
+  try {
+    const busy = await f.conversation();
+    const at = busy.turns[0]?.agentEndedAt;
+    assert.ok(at && at <= Date.now());
+    assert.equal(busy.turns[0]?.endedAt, at);
+    assert.equal(busy.task.endedAt, at);
+    assert.equal(busy.task.state, "running");
+    assert.equal(busy.task.recording, true);
+    assert.equal(busy.turns[0]?.after, undefined);
+    await f.create("next");
+    assert.equal((await f.conversation("next")).task.state, "queued");
+    await assert.rejects(
+      f.send({ type: "undo", taskId: "t", turnId: busy.task.turnId, commandId: "undo" }),
+      /task_busy/,
+    );
+    resume.resolve();
+    const done = await f.wait("completed");
+    assert.equal(done.task.recording, undefined);
+    assert.equal(done.task.endedAt, at);
+    assert.equal(done.turns[0]?.agentEndedAt, at);
+    assert.ok(done.turns[0]?.after);
+    await f.wait("completed", "next");
+    await f.reopen();
+    assert.equal((await f.conversation()).turns[0]?.agentEndedAt, at);
+  } finally {
+    resume.resolve();
+  }
+});
+
+test("failure of the final scan keeps the time when the agent finished but clears recording", async (t) => {
+  const f = await fixture(t, { turns: [[]] });
+  const take = Snapshots.prototype.take;
+  t.mock.method(
+    Snapshots.prototype,
+    "take",
+    async function (this: Snapshots, options: Parameters<typeof take>[0]) {
+      if (options?.phase === "after") throw new Error("no space");
+      return take.call(this, options);
+    },
+  );
+  await f.trust();
+  await f.create();
+  const failed = await f.wait("failed");
+  assert.equal(failed.task.reason, "snapshot_failed");
+  assert.ok(failed.turns[0]?.agentEndedAt);
+  assert.equal(failed.task.endedAt, failed.turns[0]?.agentEndedAt);
+  assert.equal(failed.task.recording, undefined);
+});
+
+test("a snoozed permission stays snoozed until the first pending entry changes, even for identical titles", (t) => {
+  const { db, ledger, emit } = running(t);
+  const ask = (requestId: string) =>
+    emit({
+      type: "approval",
+      approval: Approval.parse({ requestId, status: "pending", title: "读取文件", options: [] }),
+    });
+  ask("one");
+  db.transaction(() => {
+    const task = ledger.task("t");
+    const row = ledger.turn("t", "u");
+    row.plan.snoozedEntryId = db.all("entries", "t")[0]?.entryId;
+    db.put("turns", "u", row, "t");
+    ledger.saveTask({ ...task, box: "snoozed", unread: false });
+  });
+  ask("two");
+  assert.equal(ledger.task("t").box, "snoozed");
+  assert.equal(ledger.task("t").unread, false);
+  emit({ type: "cancel_request", requestId: "one" });
+  assert.equal(ledger.task("t").box, "active");
+  assert.equal(ledger.task("t").wakeReason, "awaiting_approval");
+});

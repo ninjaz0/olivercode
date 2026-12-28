@@ -111,7 +111,7 @@ export async function branch(ledger: Ledger, copies: Copies, c: Branch) {
   });
   if (!c.copy) return receipt;
   try {
-    await copies.prepare(taskId);
+    await ledger.prepareCopy(copies, task);
     return db.transaction(() => ledger.receipt(c, "done"));
   } catch (error) {
     // Nothing was said there yet, so a task without its files is only in the way.

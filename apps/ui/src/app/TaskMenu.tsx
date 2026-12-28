@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Button, Icon, Key, Spinner } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
 import { type Anchor, Popover, useToast } from "../kit/overlay.tsx";
+import { viewSchedule } from "../pages/auto/shared/text.ts";
 import { workspaceReady } from "../pages/task/side.ts";
 import { useClient } from "./client.tsx";
 import { batch, command, type Placement, type Preset, restoreBox, snooze } from "./commands.ts";
@@ -249,6 +250,11 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
               )}
               {item("list", text.manage, next("manage"), true)}
               {item("ext", text.openFolder, next("open"), true)}
+              {task.scheduleId &&
+                item("clock", viewSchedule, () => {
+                  close();
+                  go({ page: "auto", editId: task.scheduleId });
+                })}
               {onSaveTool &&
                 task.state === "completed" &&
                 item(

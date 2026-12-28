@@ -1,27 +1,18 @@
-import type { AppClient, Schedule, ScheduleRun } from "@olivercode/contracts";
+import type { AppClient, Schedule } from "@olivercode/contracts";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { folderName } from "../../app/list.ts";
 import { go, type Route, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
-import { Avatar, agentIcon, agentName, useOperation } from "../../app/shared.tsx";
-import { useApp } from "../../app/store.ts";
-import {
-  Button,
-  Done,
-  Empty,
-  Failed,
-  Icon,
-  IconButton,
-  Spinner,
-  Toggle,
-  Waiting,
-} from "../../kit/basic.tsx";
+import { Avatar, agentIcon, agentName, useOperation, useSave } from "../../app/shared.tsx";
+
+import { Button, Empty, Icon, IconButton, Spinner, Toggle } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { type Editing, Editor } from "./Editor.tsx";
-import { dateLabel, label, when } from "./model.ts";
-import { useScheduleNotices } from "./notices.ts";
-import { errorLabel, modes, problems, reasonLabel, states, text } from "./text.ts";
+import { History, Result, type Time } from "./History.tsx";
+import { dateLabel, historyFor, label, when } from "./model.ts";
+import { useScheduleNoticeSnapshot } from "./notices.ts";
+import { errorLabel, modes, problems, reasonLabel, text } from "./text.ts";
 import "./auto.css";
 
 type Change = Parameters<Parameters<AppClient["schedules"]["subscribe"]>[0]>[0];
@@ -33,7 +24,7 @@ function update(rows: Schedule[], event: Change) {
 }
 function useSchedules() {
   const { schedules } = useClient();
-  const notify = useScheduleNotices();
+  const notify = useScheduleNoticeSnapshot();
   const [rows, setRows] = useState<Schedule[]>();
   const [error, setError] = useState(false);
   const [damaged, setDamaged] = useState(0);
@@ -80,54 +71,46 @@ function useSchedules() {
   return { rows, error, damaged, retry: () => retry((n) => n + 1) };
 }
 
-function Result({ run, now, clock }: { run: ScheduleRun } & Time) {
-  const { state, taskId } = run;
-  const exists = useApp((s) => !!taskId && s.tasks.has(taskId));
-  const time = run.endedAt ?? run.startedAt ?? run.dueAt;
-  const at = dateLabel(time, now, clock);
-  const good = state === "done";
-  const detail = reasonLabel(run);
-  const title = `${at} · ${detail ?? states[state]}`;
-  const body = (
-    <>
-      {good ? (
-        <Done />
-      ) : state === "failed" ? (
-        <Failed />
-      ) : state === "waiting" ? (
-        <Waiting />
-      ) : state === "running" ? (
-        <Spinner />
-      ) : (
-        <Icon name="clock" size="s" />
-      )}
-      <span>{good ? dateLabel(time, now, clock, "last") : states[state]}</span>
-    </>
-  );
-  return taskId && exists && run.startedAt !== undefined ? (
-    <button
-      type="button"
-      className="f n auto-result"
-      aria-label={title}
-      title={title}
-      onClick={() => go({ page: "task", taskId })}
-    >
-      {body}
-    </button>
-  ) : (
-    <span className="f n auto-result" title={title}>
-      {body}
-    </span>
+function Startup() {
+  const { settings } = useSettings();
+  const { busy, run } = useOperation();
+  const save = useSave();
+  const toast = useToast();
+  if (settings.launchAtLogin && !busy) return null;
+  return (
+    <div className="ln">
+      <Icon name="clock" />
+      <span>{text.openHint}</span>
+      <span className="sp" />
+      <Button
+        size="sm"
+        disabled={busy}
+        onClick={() =>
+          void run(async () => {
+            if (await save({ launchAtLogin: true })) toast(text.launched);
+          })
+        }
+      >
+        {busy && <Spinner />}
+        {text.launch}
+      </Button>
+    </div>
   );
 }
 
-type Time = { now: number; clock: Intl.DateTimeFormat };
 const Row = memo(function Row({
   job,
   edit,
+  expanded,
+  toggle,
   now,
   clock,
-}: Time & { job: Schedule; edit: (job: Schedule) => void }) {
+}: Time & {
+  job: Schedule;
+  edit: (job: Schedule) => void;
+  expanded: boolean;
+  toggle: (id: string) => void;
+}) {
   const { schedules } = useClient();
   const toast = useToast();
   const { busy, run } = useOperation();
@@ -138,7 +121,8 @@ const Row = memo(function Row({
   const next =
     enabled && job.nextAt !== undefined
       ? dateLabel(job.nextAt, now, clock)
-      : job.cadence.kind === "once" && job.cadence.at <= now
+      : job.cadence.kind === "once" &&
+          (job.cadence.at <= now || (!lastRun?.manual && lastRun?.dueAt === job.cadence.at))
         ? text.finished
         : text.off;
   const detail = problem
@@ -163,52 +147,61 @@ const Row = memo(function Row({
     }, text.failed);
   }
   return (
-    <tr className={enabled ? undefined : "k3"} aria-busy={busy}>
-      <td>
-        <div className="f auto-job">
-          <Avatar icon={agentIcon(job.agentId)} label={label(agentName(job.agentId))} />
-          <span className="el">
-            <b className="el" title={title}>
-              <bdi>{title}</bdi>
-            </b>
-            <small className="k3 t12 el" title={label(projectDir)}>
-              <bdi>{folder}</bdi>，{modes[job.mode]}
-            </small>
-            {detail && <small className="rd t12">{detail}</small>}
-          </span>
-        </div>
-      </td>
-      <td className="n">{cadence}</td>
-      <td className="n">{next}</td>
-      <td>
-        {lastRun ? (
-          <Result run={lastRun} now={now} clock={clock} />
-        ) : (
-          <span className="k3">{text.never}</span>
-        )}
-      </td>
-      <td>
-        <fieldset disabled={busy} className="f auto-actions" aria-label={title}>
-          <Button size="sm" aria-label={text.now} onClick={start}>
-            {busy ? <Spinner /> : text.now}
-          </Button>
-          <IconButton icon="pen" label={text.change} size="sm" onClick={() => edit(job)} />
-          <Toggle
-            checked={enabled}
-            label={text.enable}
-            onChange={(value) =>
-              void run(async () => {
-                try {
-                  await schedules.setEnabled({ scheduleId, enabled: value });
-                } catch (e) {
-                  toast(errorLabel(e, text.saveFailure));
-                }
-              })
-            }
-          />
-        </fieldset>
-      </td>
-    </tr>
+    <>
+      <tr className={enabled ? undefined : "k3"} aria-busy={busy}>
+        <td>
+          <div className="f auto-job">
+            <Avatar icon={agentIcon(job.agentId)} label={label(agentName(job.agentId))} />
+            <span className="el">
+              <b className="el" title={title}>
+                <bdi>{title}</bdi>
+              </b>
+              <small className="k3 t12 el" title={label(projectDir)}>
+                <bdi>{folder}</bdi>，{modes[job.mode]}
+              </small>
+              {detail && <small className="rd t12">{detail}</small>}
+            </span>
+          </div>
+        </td>
+        <td className="n">{cadence}</td>
+        <td className="n">{next}</td>
+        <td>
+          {lastRun ? (
+            <Result
+              run={lastRun}
+              now={now}
+              clock={clock}
+              expanded={expanded}
+              toggle={() => toggle(scheduleId)}
+            />
+          ) : (
+            <span className="k3">{text.never}</span>
+          )}
+        </td>
+        <td>
+          <fieldset disabled={busy} className="f auto-actions" aria-label={title}>
+            <Button size="sm" aria-label={text.now} onClick={start}>
+              {busy ? <Spinner /> : text.now}
+            </Button>
+            <IconButton icon="pen" label={text.change} size="sm" onClick={() => edit(job)} />
+            <Toggle
+              checked={enabled}
+              label={text.enable}
+              onChange={(value) =>
+                void run(async () => {
+                  try {
+                    await schedules.setEnabled({ scheduleId, enabled: value });
+                  } catch (e) {
+                    toast(errorLabel(e, text.saveFailure));
+                  }
+                })
+              }
+            />
+          </fieldset>
+        </td>
+      </tr>
+      {expanded && lastRun && <History scheduleId={scheduleId} now={now} clock={clock} />}
+    </>
   );
 });
 
@@ -222,6 +215,11 @@ export default function AutoPage() {
   const toast = useToast();
   const { run } = useOperation();
   const route = useRoute();
+  const [expanded, setExpanded] = useState(() => historyFor(route));
+  const toggle = useCallback(
+    (id: string) => setExpanded((prev) => (prev === id ? undefined : id)),
+    [],
+  );
   const opened = useRef<Route>(undefined);
   const [editing, setEditing] = useState<Editing>();
   const edit = useCallback((job: Schedule) => setEditing(editJob(job)), []);
@@ -273,6 +271,7 @@ export default function AutoPage() {
     <main className="mid pn auto-page">
       <div className="ph">
         <b>{text.title}</b>
+        {rows && !error && <span className="k3 n">{rows.length}</span>}
         <span className="sp" />
         <Button kind="primary" size="sm" disabled={!rows || error} onClick={() => setEditing({})}>
           <Icon name="plus" size="xs" />
@@ -280,6 +279,7 @@ export default function AutoPage() {
         </Button>
       </div>
       <div className="pb">
+        {!error && rows?.some((job) => job.enabled) && <Startup />}
         {damaged > 0 && (
           <p role="alert" className="rd">
             {text.damaged(damaged)}
@@ -310,7 +310,15 @@ export default function AutoPage() {
               </thead>
               <tbody>
                 {rows.map((job) => (
-                  <Row key={job.scheduleId} job={job} now={now} clock={clock} edit={edit} />
+                  <Row
+                    key={job.scheduleId}
+                    job={job}
+                    now={now}
+                    clock={clock}
+                    edit={edit}
+                    expanded={expanded === job.scheduleId}
+                    toggle={toggle}
+                  />
                 ))}
               </tbody>
             </table>

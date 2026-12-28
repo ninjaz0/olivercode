@@ -47,6 +47,15 @@ export function hasQuota(quota: Quota) {
   );
 }
 
+export function wake(task: Task, reason: NonNullable<Task["wakeReason"]>) {
+  if (task.sideOf || task.box !== "snoozed") return;
+  task.box = "active";
+  task.wakeAt = undefined;
+  task.wakeOnQuota = false;
+  task.wakeReason = reason;
+  task.unread = true;
+}
+
 export class Reminders {
   private readonly ledger: Ledger;
   private readonly scheduler: Scheduler;
@@ -102,14 +111,9 @@ export class Reminders {
       return false;
     }
   }
-  private wake(task: Task) {
-    this.ledger.saveTask({
-      ...task,
-      box: "active",
-      wakeAt: undefined,
-      wakeOnQuota: false,
-      unread: true,
-    });
+  private wake(task: Task, reason: "quota" | "time") {
+    wake(task, reason);
+    this.ledger.saveTask(task);
   }
   observed(agentId: string, quota: Quota) {
     if (!hasQuota(quota)) return;
@@ -117,7 +121,7 @@ export class Reminders {
     db.transaction(() => {
       for (const task of db.all("tasks"))
         if (!task.sideOf && task.agentId === agentId && task.box === "snoozed" && task.wakeOnQuota)
-          this.wake({ ...task, quota });
+          this.wake({ ...task, quota }, "quota");
     });
   }
   private tick() {
@@ -128,7 +132,7 @@ export class Reminders {
     for (const task of db.all("tasks")) {
       if (task.sideOf) continue;
       if (task.box === "snoozed" && task.wakeAt !== undefined) {
-        if (task.wakeAt <= now) db.transaction(() => this.wake(task));
+        if (task.wakeAt <= now) db.transaction(() => this.wake(task, "time"));
         else next = Math.min(next, task.wakeAt);
       }
       if (!task.resetsAt || task.box === "archived" || task.folderMissing) continue;
@@ -201,7 +205,7 @@ export class Reminders {
     task.quota = quota;
     const ready = hasQuota(quota);
     db.transaction(() => {
-      if (ready && task.box === "snoozed" && task.wakeOnQuota) this.wake(task);
+      if (ready && task.box === "snoozed" && task.wakeOnQuota) this.wake(task, "quota");
       else this.ledger.saveTask(task);
     });
     if (ready && auto && this.enabled(task) && !db.get("turns", task.turnId)?.plan.quotaCancelled) {

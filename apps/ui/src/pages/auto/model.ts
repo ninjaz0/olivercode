@@ -9,9 +9,7 @@ import { go, type Route } from "../../app/route.ts";
 import { blanksOf, reading } from "../tools/model.ts";
 import { kindNames, text, weekdays } from "./text.ts";
 
-export function label(value: string) {
-  return value.replace(/[\p{Bidi_Control}\p{Cc}]/gu, " ");
-}
+export { label } from "./shared/text.ts";
 export const pad = (n: number) => String(n).padStart(2, "0");
 function stamp(at: number) {
   const d = new Date(at);
@@ -111,3 +109,23 @@ export function titleOf(job?: Schedule) {
     ? undefined
     : job?.title;
 }
+
+export function historyDate(at: number, now: number, clock: Intl.DateTimeFormat) {
+  const d = new Date(at);
+  const days = (calendarDay(at) - calendarDay(now)) / dayMs;
+  const date =
+    days === 0
+      ? text.today
+      : days === -1
+        ? text.yesterday
+        : text.monthDate(d.getMonth() + 1, d.getDate());
+  return `${date} ${clock.format(at)}`;
+}
+
+const expanded = new WeakMap<Route, string>();
+export function openHistory(scheduleId: string) {
+  const route = { page: "auto" } as const;
+  expanded.set(route, scheduleId);
+  go(route);
+}
+export const historyFor = (route: Route) => expanded.get(route);

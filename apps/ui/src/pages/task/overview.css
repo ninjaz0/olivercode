@@ -48,12 +48,12 @@
   color: var(--amberink);
   user-select: text;
 }
-.oc-mini,
+.oc-mini-term,
 .oc-overview .term-peek {
   min-height: 150px;
   flex: 1;
 }
-.oc-mini .tm .none {
+.oc-mini-term .tm .none {
   color: inherit;
 }
 .oc-detail {

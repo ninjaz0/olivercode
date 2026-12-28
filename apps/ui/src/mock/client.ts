@@ -48,7 +48,19 @@ export function sceneRoute(scene: string): Route | undefined {
     ppt: ["ask"],
     book: ["paused", "signin"],
     menu: ["queue"],
-    done: ["done", "find", "rewind", "recover", "undo", "undone", "popmod", "popperm", "boxes"],
+    done: [
+      "done",
+      "micget",
+      "micdl",
+      "find",
+      "rewind",
+      "recover",
+      "undo",
+      "undone",
+      "popmod",
+      "popperm",
+      "boxes",
+    ],
   };
   for (const [taskId, names] of Object.entries(tasks))
     if (names.includes(scene)) return { page: "task", taskId };

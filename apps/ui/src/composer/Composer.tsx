@@ -193,15 +193,6 @@ function TaskComposer({
     (!task ||
       task.box === "archived" ||
       (task.workspace.kind === "copy" && task.workspace.state !== "ready"));
-  const voice = useVoice({
-    projectDir: dir,
-    disabled: locked || pending || composing,
-    onText: (text) => {
-      const { start, end, direction } = draft.get();
-      const cursor = direction === "backward" ? start : end;
-      draft.insert(text, cursor, cursor);
-    },
-  });
   const approval = request?.kind === "approval" ? request.approval : undefined;
   const deny = approval?.options.find((o) => o.kind === "reject_once");
   const question = request?.kind === "question" ? request.question : undefined;
@@ -211,6 +202,23 @@ function TaskComposer({
       ? words.planChange
       : placeholder(task?.state, approval?.detailsMissing);
   const submitLabel = state.editing ? words.save : deny ? words.denyAndSend : words.send;
+  const voice = useVoice({
+    projectDir: dir,
+    disabled: locked || pending,
+    composing,
+    submit:
+      state.editing || reading || !agentId
+        ? undefined
+        : {
+            label: submitLabel,
+            run: (background) => void send(background),
+          },
+    onText: (text) => {
+      const { start, end, direction } = draft.get();
+      const cursor = direction === "backward" ? start : end;
+      draft.insert(text, cursor, cursor);
+    },
+  });
   const inactive =
     !!task && !["running", "queued", "awaiting_approval", "awaiting_answer"].includes(task.state);
   const writingPlan = !inactive && turn?.mode === "plan";
@@ -403,7 +411,9 @@ function TaskComposer({
     else draft.patch({ permission: next });
   }
   async function send(background: boolean, trustedDir?: string) {
-    if (locked || !ready || reading || ime.current || pending || voice.active) return;
+    if (locked || reading || ime.current || pending) return;
+    if (voice.active) return voice.finishAndSend(background);
+    if (!ready) return;
     if (multi && multi.length < 2) return toast(words.tooFew);
     if (planning && !canPlan)
       return toast(!supports("plan") ? words.planUnsupported : words.planBusy);

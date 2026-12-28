@@ -120,7 +120,7 @@ test("plan blocks writes without exposing pending approvals, asks on reads, acce
   assert.equal((await f.conversation()).turns.length, 2);
 });
 
-test("only the last answer is the fallback plan and a separate acceptance leaves the source untouched", async (t) => {
+test("only the last answer is the fallback plan and a separate acceptance clears the waiting card without changing the source conversation", async (t) => {
   const f = await fixture(t, {
     turns: [
       [
@@ -155,15 +155,21 @@ test("only the last answer is the fallback plan and a separate acceptance leaves
       (e) => e.kind === "message" && e.role === "assistant" && e.text.includes("先读再改"),
     ),
   );
+  delete source.task.planReady;
+  source.task.unread = false;
   assert.deepEqual(await f.conversation(), source);
   await f.reopen();
+  assert.deepEqual(await f.conversation(), source);
   await assert.rejects(f.send({ ...accept, commandId: "again", newTaskId: "again" }), /stale_plan/);
-  await f.send({
-    type: "dismiss_plan",
-    taskId: "t",
-    commandId: "dismiss",
-    entryId: proposal.entryId,
-  });
+  await assert.rejects(
+    f.send({
+      type: "dismiss_plan",
+      taskId: "t",
+      commandId: "dismiss",
+      entryId: proposal.entryId,
+    }),
+    /stale_plan/,
+  );
   assert.equal((await f.conversation()).task.planReady, undefined);
 });
 

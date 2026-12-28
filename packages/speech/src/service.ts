@@ -140,6 +140,8 @@ export function service(options: Options, enabled: boolean, makeStore: typeof mo
           const model = await store.status(session.abort.signal);
           if (session !== active) throw new ServiceError("cancelled");
           if (model.state !== "ready") throw new ServiceError("model_missing");
+          await store.prepare(session.abort.signal);
+          if (session !== active) throw new ServiceError("cancelled");
           await getDecoder(language).call({
             type: "start",
             language,

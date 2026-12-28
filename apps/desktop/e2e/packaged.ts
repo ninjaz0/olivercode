@@ -11,6 +11,7 @@ import { _electron, type ElectronApplication, expect, type Page, test } from "@p
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment } from "../src/config.ts";
 import { readLog } from "./fixture.ts";
+import { speechTests } from "./speech.ts";
 import { windowsJobs } from "./windows-jobs.ts";
 
 const release = resolve(import.meta.dirname, "../../../release");
@@ -38,7 +39,8 @@ const saved = async () =>
 test.beforeEach(async () => {
   // Preserve Windows TEMP's 8.3 spelling on input, and assert the canonical
   // name inside the app. macOS /var and /private/var also exercise this.
-  home = await mkdtemp(join(tmpdir(), "oc-app-"));
+  const prefix = test.info().titlePath.includes("语音") ? "中文 用户-" : "oc-app-";
+  home = await mkdtemp(join(tmpdir(), prefix));
   root = await realpath(home);
   data = join(root, mac ? "Library/Application Support" : "AppData/Roaming", "OliverCode");
   project = join(root, "活动准备");
@@ -72,7 +74,11 @@ async function launch(copy?: string) {
     ...launchOptions(),
     executablePath: copy ? join(copy, "OliverCode.exe") : executablePath,
   });
-  const identity = await desktop.evaluate(({ app, dialog, Notification }, project) => {
+  // A packaged app does not wait for Playwright, and Node's inspector can run
+  // this in the middle of Electron loading its own modules. Take the next turn.
+  const identity = await desktop.evaluate(async (electron, project) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    const { app, dialog, Notification } = electron;
     const changes: boolean[] = [];
     Reflect.set(globalThis, "loginChanges", changes);
     // Keep real startup items and the user's notification settings untouched.
@@ -143,6 +149,8 @@ test.afterEach(async () => {
   }
   expect(errors).toEqual([]);
 });
+
+speechTests(code, executablePath, () => ({ root, data, launch, page: () => page }));
 
 test("首次打开、关窗、第二次启动唤回、开机启动、退出再开", async () => {
   if (process.platform === "win32") expect(existsSync(join(code, "oc-launch.exe"))).toBe(true);
@@ -314,8 +322,11 @@ for (let round = 1; round <= 20; round++) {
     const now = () => Number(process.hrtime.bigint() / 1_000_000n);
     const exited = new Promise<number>((resolve) => child.once("exit", () => resolve(now())));
     const result = await client.evaluate(
-      ({ app, BrowserWindow, dialog }, { delay, closeWindow }) =>
-        new Promise<{
+      async (electron, { delay, closeWindow }) => {
+        // See launch(): never look at a half-loaded BrowserWindow.
+        await new Promise((resolve) => setImmediate(resolve));
+        const { app, BrowserWindow, dialog } = electron;
+        return new Promise<{
           pid?: number;
           prompts: number;
           start: number;
@@ -349,7 +360,8 @@ for (let round = 1; round <= 20; round++) {
           const win = BrowserWindow.getAllWindows()[0];
           if (win) watch(win);
           else app.once("browser-window-created", (_event, created) => watch(created));
-        }),
+        });
+      },
       { delay, closeWindow },
     );
     const detach = now();

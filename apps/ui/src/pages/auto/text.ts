@@ -1,4 +1,7 @@
-import type { Cadence, Schedule, ScheduleRun } from "@olivercode/contracts";
+import type { Cadence, ScheduleRun } from "@olivercode/contracts";
+import { problems } from "./shared/text.ts";
+
+export { problems };
 
 export const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
 export const kindNames = {
@@ -9,12 +12,6 @@ export const kindNames = {
   once: "一次",
 } satisfies Record<Cadence["kind"], string>;
 export const modes = { new: "每次新开一个", same: "接着同一个任务" };
-export const problems = {
-  untrusted: "文件夹不再受信任，请重新选择并确认",
-  folder_missing: "找不到文件夹，请检查位置或重新选择",
-  agent_missing: "AI 不可用，请在设置里启用或换一个 AI",
-  tool_missing: "找不到工具，请在工具箱里恢复它",
-} satisfies Record<NonNullable<Schedule["problem"]>, string>;
 export const states = {
   running: "在做",
   waiting: "等你",
@@ -54,6 +51,17 @@ export const text = {
   when: "什么时候",
   next: "下一次",
   last: "上一次",
+  history: "看以前几次",
+  moreRuns: "再看以前的",
+  historyFailure: "没能读出以前的记录，请重试。",
+  deletedTask: "任务已删除",
+  openHint: "OliverCode 开着才会按时做",
+  launch: "开机自动打开",
+  launched: "以后开机自动打开",
+  nothing: "没什么事",
+  orderExample: "汇总了 23 单，一共 4,812 元",
+  earlierExample: "汇总了 19 单，一共 3,960 元",
+  editExample: "改 汇总.xlsx",
   never: "还没做过",
   off: "停着",
   finished: "已结束",
@@ -98,7 +106,6 @@ export const text = {
   loadFailure: "没能读出定时任务，请检查磁盘空间和文件权限后重试。",
   damaged: (n: number) =>
     `有 ${n} 个定时任务的文件损坏，已备份原文件。请检查列表，重新添加缺少的任务。`,
-  blocked: (n: number) => `有 ${n} 个定时任务没能开始，请查看定时任务列表`,
   saveFailure: "没能保存，请检查文件夹和磁盘空间后重试。",
   toolFailure: "没能读出工具，请检查工具箱后重试。",
   failed: "没能开始，请检查文件夹和 AI 设置后重试。",
@@ -134,4 +141,29 @@ export function errorLabel(error: unknown, fallback: string) {
   if (code === "schedule_pending") return text.pending;
   if (code === "not_found") return text.noJob;
   return fallback;
+}
+
+export function duration(run: ScheduleRun) {
+  if (
+    run.startedAt === undefined ||
+    run.endedAt === undefined ||
+    run.endedAt < run.startedAt ||
+    run.state === "skipped" ||
+    run.state === "missed"
+  )
+    return "";
+  const seconds = Math.max(1, Math.round((run.endedAt - run.startedAt) / 1000));
+  if (seconds < 60) return `${seconds} 秒`;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  return `${hours ? `${hours} 小时 ${pad(minutes)}` : minutes} 分 ${pad(seconds % 60)} 秒`;
+}
+
+export function historyLine(run: ScheduleRun) {
+  if (run.state === "missed") return "没做，软件没开着或电脑在睡眠";
+  if (run.state === "skipped" && run.reason === "task_busy") return "没做，上一次还没做完";
+  if (run.state === "waiting" && run.note)
+    return `${reasonLabel(run) ?? states.waiting} · ${run.note}`;
+  return run.note ?? reasonLabel(run) ?? states[run.state];
 }

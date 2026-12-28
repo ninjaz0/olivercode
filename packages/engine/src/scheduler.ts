@@ -9,6 +9,7 @@ import {
 } from "@olivercode/agents";
 import type { Approval, Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
 import { canonical, type Seed, type Snapshots } from "@olivercode/snapshots";
+import type { Backups } from "./backups.ts";
 import { historyPrompt } from "./context.ts";
 import { type Copies, CopyError } from "./copies.ts";
 import { type Ledger, requireValue, summarize } from "./ledger.ts";
@@ -47,6 +48,7 @@ interface Connection {
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
   copies: Copies;
+  initialBackup: Backups;
   resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
   agents: ReadonlyMap<string, AgentFactory>;
   snapshots: (root: string) => Promise<Snapshots>;
@@ -497,25 +499,13 @@ export class Scheduler {
     if (Object.keys(task.settings).length) await agent.setConfig(task.settings);
     return row.plan;
   }
-  async capture(
-    job: Pick<Job, "taskId" | "turnId" | "controller">,
-    store: Snapshots,
-    side: "before" | "after" | "recovery",
-  ) {
-    if (side === "before") {
-      this.db.transaction(() => {
-        const task = this.ledger.task(job.taskId);
-        task.backingUp = true;
-        this.ledger.saveTask(task);
-      });
-    }
+  async capture(job: Pick<Job, "taskId" | "turnId">, store: Snapshots, side: "after" | "recovery") {
     const snapshot = await store.take({
       phase: side,
       onProgress: this.ledger.progress(job.taskId, job.turnId),
-      signal: side === "before" ? job.controller.signal : undefined,
     });
     const start = this.ledger.turn(job.taskId, job.turnId).turn.before;
-    const delta = side !== "before" && start ? await store.changes(start, snapshot.id) : undefined;
+    const delta = start ? await store.changes(start, snapshot.id) : undefined;
     this.db.transaction(() => {
       const row = this.ledger.turn(job.taskId, job.turnId);
       const task = this.ledger.task(job.taskId);
@@ -527,18 +517,13 @@ export class Scheduler {
         }));
         row.summary = summarize(row);
       }
-      if (side === "before") {
-        row.turn.backedUpAt = Date.now();
-        task.backingUp = undefined;
-        this.ledger.saveTask(task);
-      }
       if (delta && task.turnId === job.turnId) {
         if (delta.changes.length) this.runtime.copies.changed(task);
         task.summary = row.summary;
         this.ledger.saveTask(task);
       }
       if (side === "recovery") row.turn.mayIncludeUserChanges = true;
-      row.turn[side === "before" ? "before" : "after"] = snapshot.id;
+      row.turn.after = snapshot.id;
       const skips = [...row.turn.skipped, ...snapshot.skipped];
       row.turn.skipped = [...new Map(skips.map((s) => [`${s.path}\0${s.reason}`, s])).values()];
       this.ledger.saveTurn(row);
@@ -551,26 +536,33 @@ export class Scheduler {
     let store: Snapshots | undefined;
     let before = false;
     let cleanupFailed = false;
+    let agentEndedAt: number | undefined;
     let connection: Connection | undefined;
     const signals = new Signals();
     const saveText = (e: Extract<Parameters<AgentSink>[0], { type: "message" }>) =>
       this.ledger.agentEvent(job.taskId, job.turnId, e, false);
     try {
       this.factory(task.agentId);
-      task = await this.runtime.copies.prepare(task.taskId, job.controller.signal);
+      task = await this.ledger.prepareCopy(this.runtime.copies, task, job.controller.signal);
       const root = await this.trusted(job.workDir);
       if (job.mode !== "readOnly") {
-        store = await this.runtime.snapshots(root);
+        store = await this.runtime.initialBackup.run(
+          task,
+          () => this.runtime.snapshots(root),
+          job.controller.signal,
+        );
+        before = !!store;
         if (job.abort) return;
-        await this.capture(job, store, "before");
-        before = true;
-        if (job.abort) return;
+        if (!before && task.workspace?.kind === "copy")
+          this.db.transaction(() => this.runtime.copies.changed(this.ledger.task(task.taskId)));
         await this.trusted(root);
       }
       if (job.abort) return;
       const seedId = this.ledger.turn(job.taskId, job.turnId).plan.seedId;
       if (seedId) {
-        if (!store || job.mode !== "do") throw new AgentError("unsupported");
+        if (job.mode !== "do") throw new AgentError("unsupported");
+        store ??= await this.runtime.snapshots(root);
+        if (job.abort) return;
         try {
           const seed = await requireValue(this.runtime.resolveSeed)(seedId, job.controller.signal);
           if (job.abort) return;
@@ -598,6 +590,7 @@ export class Scheduler {
       }
       const completed = new Set<string>();
       let planDone = 0;
+      let sideAnswer: string | undefined;
       const emit: AgentSink = (event, receivedBeforeStop) => {
         if (
           (job.abort && !receivedBeforeStop && event.type !== "tokens") ||
@@ -608,6 +601,12 @@ export class Scheduler {
         if (event.type === "message") return signals.message(event, saveText);
         if ((event.type === "plan" || event.type === "plan_exit") && event.markdown)
           event = { ...event, markdown: withoutMarkers(event.markdown) };
+        if (job.mode === "readOnly" && (event.type === "plan" || event.type === "plan_exit")) {
+          // A peer may send both a preview and the final exit request.
+          if (event.type === "plan" && event.removed) sideAnswer = undefined;
+          else if (event.markdown?.trim()) sideAnswer = event.markdown;
+          return;
+        }
         const registered = !task.sideOf && !!connection && this.current(connection);
         if (event.type === "approval" && job.mode !== "do")
           event = { type: "approval", approval: restrictedApproval(event.approval) };
@@ -693,12 +692,24 @@ export class Scheduler {
         ? `${plan.text}\n\n本次工具自带的文件在工作目录下的子文件夹 ${JSON.stringify(plan.seedFolder)} 中。`
         : plan.text;
       const prompt = agent.prompt(
-        signals.prompt(text, !!plan.goalId, plan.report === "if_needed" && job.mode !== "plan"),
+        signals.prompt(
+          job.mode === "readOnly"
+            ? `请直接回答下面的问题，不要写方案、修改文件或开始实施。\n${text}`
+            : text,
+          !!plan.goalId,
+          plan.report === "if_needed" && job.mode !== "plan",
+        ),
         plan.attachments,
       );
       job.steering = status.capabilities.steer;
       this.runtime.deliver(job.taskId);
-      reason = await prompt;
+      try {
+        reason = await prompt;
+      } finally {
+        agentEndedAt = Date.now();
+      }
+      if (!job.abort && reason === "end_turn" && sideAnswer)
+        signals.message({ type: "message", role: "assistant", text: sideAnswer }, saveText);
       state = reason === "end_turn" ? "completed" : reason === "cancelled" ? "stopped" : "failed";
     } catch (e) {
       reason = reasonOf(e);
@@ -712,6 +723,8 @@ export class Scheduler {
     } finally {
       job.settling = true;
       const outcome = signals.finish(saveText);
+      if (agentEndedAt !== undefined)
+        this.ledger.agentEnded(job.taskId, job.turnId, agentEndedAt, before);
       try {
         if (
           job.mode === "do" &&

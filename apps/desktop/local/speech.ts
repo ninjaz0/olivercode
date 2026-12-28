@@ -3,7 +3,7 @@ import { copyFile, cp, mkdir, readFile, rename, writeFile } from "node:fs/promis
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { supported } from "@olivercode/speech";
-import { files, modelInfo } from "../../../packages/speech/src/model.ts";
+import { files, modelInfo, silero } from "../../../packages/speech/src/model.ts";
 
 const fromSpeech = createRequire(
   join(import.meta.dirname, "../../../packages/speech/package.json"),
@@ -14,6 +14,26 @@ const version = "2.0.4";
 
 export async function copySpeech(out: string) {
   if (!supported(process.platform, process.arch)) return;
+  const cache = join(import.meta.dirname, "../../../release/.cache/speech");
+  await mkdir(cache, { recursive: true });
+  const saved = join(cache, silero.sha256);
+  const valid = (data: Buffer) =>
+    data.length === silero.bytes &&
+    createHash("sha256").update(data).digest("hex") === silero.sha256;
+  let bytes = await readFile(saved).catch(() => undefined);
+  if (!bytes || !valid(bytes)) {
+    const response = await fetch(silero.url, {
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!response.ok) throw new Error("无法获取人声检测模型。");
+    bytes = Buffer.from(await response.arrayBuffer());
+    if (!valid(bytes)) throw new Error("人声检测模型 SHA-256 不匹配。");
+    const tmp = join(cache, `${silero.sha256}.${process.pid}.part`);
+    await writeFile(tmp, bytes, { flag: "wx" });
+    await rename(tmp, saved);
+  }
+  await writeFile(join(out, silero.name), bytes);
   const api = fromSpeech.resolve(`${runtime}/package.json`);
   for (const name of [runtime, native]) {
     const manifest = createRequire(api).resolve(`${name}/package.json`);
@@ -89,13 +109,14 @@ export async function speechLicenses(stage: string, cache: string, app: string) 
       "https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4",
       "Microsoft ONNX Runtime 1.28.2 · MIT",
       "pinyin-pro 3.29.5 · MIT · https://github.com/zh-lx/pinyin-pro",
-      "以上 npm 包没有安装脚本。以下模型由用户选择下载。",
+      "以上 npm 包没有安装脚本。SenseVoiceSmall 由用户选择下载，人声检测模型随软件提供。",
       `${modelInfo.name} · ${modelInfo.author} · ${modelInfo.original}`,
       `ONNX 转换 · ${modelInfo.converter} · ${modelInfo.source}`,
       `${modelInfo.license.name} · ${modelInfo.license.url}`,
       "第 3 条关于参考和学习的措辞见作者说明。第 6 条规定修订自动生效。",
       `Silero VAD · MIT · ${modelInfo.vad.license}`,
-      ...files.map((f) => `${f.url} SHA-256 ${f.sha256}`),
+      `${silero.url} SHA-256 ${silero.sha256}`,
+      ...files.flatMap((f) => f.sources.map((s) => `${s.url} SHA-256 ${f.sha256}`)),
       "",
     ].join("\n"),
   );

@@ -26,6 +26,7 @@ export function range(rows: TurnRecord[], strict: boolean): SnapshotRange[] {
   const result: SnapshotRange[] = [];
   for (const { turn } of rows) {
     if (turn.undone) continue;
+    if (turn.noBackup) throw new Error("snapshots_unavailable");
     if (turn.before && turn.after)
       result.push({ before: turn.before, after: turn.after, undonePaths: turn.undonePaths });
     else if (strict && (turn.before || turn.after || turn.sessionId))
@@ -52,6 +53,7 @@ export function truncate(ledger: Ledger, c: Rewind) {
   task.reason = last?.turn.reason;
   task.progress = undefined;
   task.summary = last?.summary;
+  task.backupSkipped = last?.turn.backupSkipped;
   task.nothingToReport = last?.turn.nothingToReport;
   task.pending = undefined;
   task.pendingUnclear = undefined;

@@ -1,4 +1,18 @@
 export const voiceText = {
+  first: (size: string) => `先下载识别模型，约 ${size}。声音只在这台电脑上识别。`,
+  progress: (percent: number) => `语音模型 ${percent}%`,
+  issue: {
+    offline: "网络中断",
+    no_space: "空间不足",
+    damaged: "模型校验失败",
+    failed: "下载失败",
+  },
+  canSpeak: "可以说话了",
+  decline: "不用了",
+  cancelDownload: "取消下载",
+  cancelled: "不下载了",
+  modelscope: "来自魔搭",
+  huggingface: "来自 Hugging Face",
   where: "在哪识别",
   local: "这台电脑",
   off: "关掉",

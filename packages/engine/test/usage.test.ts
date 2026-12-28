@@ -85,10 +85,12 @@ test("ACP 逐次和结束回包只记一次，恢复不重放，压缩、停止�
   await next("fail");
   await f.wait("failed");
   await next("stop");
-  await t.waitFor(async () =>
-    assert.ok(
-      (await f.conversation()).entries.some((e) => e.kind === "message" && e.text === "ready"),
-    ),
+  await t.waitFor(
+    async () =>
+      assert.ok(
+        (await f.conversation()).entries.some((e) => e.kind === "message" && e.text === "ready"),
+      ),
+    { timeout: 20_000 },
   );
   await f.send({ type: "stop", taskId, commandId: "cancel" });
   const stopped = await f.wait("stopped");

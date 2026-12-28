@@ -270,3 +270,28 @@ test("an additional blocked path on a Claude edit prevents automatic permission"
   });
   await f.wait("completed");
 });
+
+test("Claude side sessions decline implementation and convert the proposal to just an answer", async (t) => {
+  const f = await replay(t, "claude");
+  await f.start("again");
+  const before = await f.wait("completed");
+  await f.send({
+    type: "ask_side",
+    commandId: "ask",
+    taskId: "t",
+    newTaskId: "side",
+    text: "能解释一下吗？",
+  });
+  const side = await f.wait("completed", "side");
+  assert.equal(side.task.planReady, undefined);
+  assert.equal(
+    side.entries.some((e) => e.kind === "plan" || e.kind === "approval"),
+    false,
+  );
+  assert.deepEqual(
+    side.entries.flatMap((e) => (e.kind === "message" && e.role === "assistant" ? [e.text] : [])),
+    ["先检查文档，再修改标题。"],
+  );
+  assert.deepEqual(await f.conversation(), before);
+  assert.ok(trace(f.agentDir).some((line) => line.startsWith("new mode=plan")));
+});

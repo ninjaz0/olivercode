@@ -66,11 +66,14 @@ const app = new AgentApp()
   .onRequest("logout", () => ({}))
   .onRequest("quota/status", () => fixture.quota)
   .onRequest("session/options", () => ({ configOptions }))
-  .onRequest("session/new", ({ params }) => ({
-    sessionId: "session-1",
-    ...configure("new", params.configOptions),
-  }))
-  .onRequest("session/resume", ({ params }) => configure("resume", params.configOptions))
+  .onRequest("session/new", ({ params }) => {
+    if (params._meta) log(`new meta=${JSON.stringify(params._meta)}`);
+    return { sessionId: "session-1", ...configure("new", params.configOptions) };
+  })
+  .onRequest("session/resume", ({ params }) => {
+    if (params._meta) log(`resume meta=${JSON.stringify(params._meta)}`);
+    return configure("resume", params.configOptions);
+  })
   .onRequest("session/fork", ({ params }) => ({
     sessionId: "session-2",
     ...configure("fork", params.configOptions),
@@ -81,7 +84,7 @@ const app = new AgentApp()
     const scenario = first?.type === "text" ? first.text : "";
     const { sessionId } = params;
     log(`prompt ${scenario}`);
-    const frames = fixture.turns[scenario];
+    const frames = fixture.turns[scenario.startsWith("请直接回答") ? "proposal" : scenario];
     assert.ok(Array.isArray(frames));
     for (const frame of frames) {
       if ("update" in frame)

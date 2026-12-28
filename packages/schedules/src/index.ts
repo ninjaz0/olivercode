@@ -19,6 +19,7 @@ import {
   track,
   withProblem,
 } from "./dispatch.ts";
+import { annotate, RunText } from "./notes.ts";
 import { loadRecords, type RecordData, saveRecord } from "./storage.ts";
 import { cursor, dueTimes, historyLimit } from "./timing.ts";
 
@@ -69,6 +70,7 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
   const listeners = new Set<(event: Event) => void>();
   const records = new Map<string, RecordData>();
   const tasks = new Map<string, Task>();
+  const answers = new Map<string, RunText>();
   const watched = new Map<string, string>();
   const lanes = new Map<string, Promise<void>>();
   const failures = new Set<string>();
@@ -123,6 +125,9 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
   function index(data: RecordData) {
     const id = data.schedule.scheduleId;
     const before = records.get(id);
+    const previous = before?.active;
+    if (previous && (data.removed || previous.runId !== data.active?.runId))
+      answers.delete(previous.taskId);
     const ids = data.removed ? [] : [data.schedule.taskId, data.active?.taskId];
     for (const key of [before?.schedule.taskId, before?.active?.taskId]) {
       if (key && !ids.includes(key)) {
@@ -153,12 +158,20 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
     if (!data.active || data.active.pending) return data;
     const id = data.active.runId;
     const old = data.runs.find((r) => r.runId === id);
-    const next = track(data, task, clock.now());
+    const next = await annotate(
+      engine,
+      track(data, task, clock.now()),
+      data.active,
+      task,
+      answers.get(data.active.taskId),
+    );
     const run = next.runs.find((r) => r.runId === id);
     if (
       next.active?.turnId === data.active.turnId &&
       old?.state === run?.state &&
-      old?.reason === run?.reason
+      old?.reason === run?.reason &&
+      old?.note === run?.note &&
+      old?.entryId === run?.entryId
     )
       return data;
     await commit(next, id);
@@ -170,7 +183,13 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
     const old = tasks.get(taskId);
     if (task) tasks.set(taskId, task);
     else tasks.delete(taskId);
-    if (task && task.turnId === old?.turnId && task.state === old.state) return;
+    if (
+      task &&
+      task.turnId === old?.turnId &&
+      task.state === old.state &&
+      task.pending === old.pending
+    )
+      return;
     if (records.get(id)?.active?.taskId !== taskId) return;
     void serial(id, async () => {
       const data = records.get(id);
@@ -187,7 +206,12 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
   async function submit(data: RecordData, retry: boolean) {
     const active = data.active;
     if (!active?.pending || closing) return data;
-    const next = await dispatch(options, data, () => tasks.get(active.taskId), retry);
+    const result = await dispatch(options, data, () => tasks.get(active.taskId), retry);
+    const task = tasks.get(active.taskId);
+    const next =
+      active.pending.kind === "send" && active.pending.previous === task?.turnId
+        ? result
+        : await annotate(engine, result, active, task, answers.get(active.taskId));
     if (next !== data) await commit(next, active.runId);
     return next;
   }
@@ -325,6 +349,20 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
     // Events can overtake a snapshot, including deletion of a task it still lists.
     let buffer: Map<string, Task | undefined> | undefined = new Map();
     unsubscribe = engine.subscribe((e) => {
+      if (e.type === "entry") {
+        const { taskId, turnId } = e.entry;
+        const id = watched.get(taskId);
+        const active = id && records.get(id)?.active;
+        if (!active || active.taskId !== taskId || (active.turnId && active.turnId !== turnId))
+          return;
+        let text = answers.get(taskId);
+        if (!text) {
+          text = new RunText();
+          answers.set(taskId, text);
+        }
+        text.append(e.entry);
+        return;
+      }
       if (e.type !== "task" && e.type !== "task_deleted") return;
       const task = e.type === "task" ? e.task : undefined;
       const id = e.type === "task" ? e.task.taskId : e.taskId;
@@ -353,6 +391,7 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
       records.clear();
       watched.clear();
       tasks.clear();
+      answers.clear();
       opening = undefined;
       // A temporary read error at launch should heal without opening the page.
       if (!closing) cancel = clock.after(interval, () => start().catch(() => {}));
@@ -474,7 +513,8 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
             (t) => t.taskId === (old.active?.taskId ?? old.schedule.taskId),
           );
           if (task) tasks.set(task.taskId, task);
-          if (old.active) data = track(data, task, clock.now());
+          if (old.active)
+            data = await annotate(engine, track(data, task, clock.now()), old.active, task);
         }
         return commit(data);
       });

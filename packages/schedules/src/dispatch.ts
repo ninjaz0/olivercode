@@ -141,12 +141,18 @@ function outcome(
   at: number,
   reason?: string,
 ): RecordData {
+  // A refused send has no turn. Linking it to the reused task would open an
+  // unrelated user message, and a time spent checking permissions is not a run.
+  const refused =
+    active.pending && (state === "skipped" || (state === "failed" && reason !== "interrupted"));
   const runs = data.runs.map((r) =>
     r.runId === active.runId
       ? {
           ...r,
+          ...(refused && { taskId: undefined, startedAt: undefined, entryId: undefined }),
           state,
           reason,
+          note: undefined,
           endedAt: state === "running" || state === "waiting" ? undefined : at,
         }
       : r,

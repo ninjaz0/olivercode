@@ -63,6 +63,7 @@ export function finishGoal(
     return;
   }
   if (
+    row.turn.noBackup ||
     exhausted(task.quota) ||
     ledger.db.get("agents", task.agentId)?.status.login === "unauthenticated"
   )

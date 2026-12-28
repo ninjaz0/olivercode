@@ -215,6 +215,11 @@ export const Entry = z.discriminatedUnion("kind", [
     ...entry,
     kind: z.literal("tool"),
     ...ToolDetails.shape,
+    // After retention cleanup only the paths and source line counts remain.
+    trimmed: z.boolean().optional(),
+    diffLines: z
+      .array(z.object({ path: id, oldLines: time.optional(), newLines: time }))
+      .optional(),
     startedAt: time.optional(),
     endedAt: time.optional(),
     toolCallId: id,
@@ -282,6 +287,8 @@ export const UndoCandidate = z.object({
 export type UndoCandidate = z.infer<typeof UndoCandidate>;
 export const SnapshotProgress = z.object({
   phase: z.enum(["before", "after", "recovery", "backup"]),
+  // A copy being prepared uses the existing before phase, independently of backups.
+  copying: z.boolean().optional(),
   files: time,
   bytes: time,
   cached: time,
@@ -292,6 +299,9 @@ const identity = { taskId: id, turnId: id };
 // plan: read and write a plan, change nothing. do: the normal way of working.
 export const TurnMode = z.enum(["do", "plan"]);
 export type TurnMode = z.infer<typeof TurnMode>;
+// Repeated means two recent attempts in the same working directory failed
+// for size or time. Other errors still fail the turn.
+const BackupSkipped = z.enum(["user", "timeout", "too_large", "repeated"]);
 export const Turn = z.object({
   ...identity,
   mode: TurnMode.default("do"),
@@ -302,11 +312,16 @@ export const Turn = z.object({
   state: TaskState,
   startedAt: time,
   endedAt: time.optional(),
+  // Prompt completion time. Excludes process cleanup and the final snapshot.
+  agentEndedAt: time.optional(),
   sessionId: id.optional(),
   before: id.optional(),
   after: id.optional(),
   // When the "before" snapshot was finished, shown as "10:19 已备份".
   backedUpAt: time.optional(),
+  // This turn deliberately ran without an undo point.
+  noBackup: z.boolean().optional(),
+  backupSkipped: BackupSkipped.optional(),
   reason: z.string().optional(),
   resetsAt: resetTime.optional(),
   undone: z.boolean(),
@@ -397,6 +412,18 @@ export const Task = z.object({
   box: TaskBox.default("active"),
   wakeAt: time.optional(),
   wakeOnQuota: z.boolean().default(false),
+  // What most recently moved the task out of "snoozed". Cleared by set_box.
+  wakeReason: z
+    .enum([
+      "time",
+      "quota",
+      "awaiting_approval",
+      "awaiting_answer",
+      "login_required",
+      "failed",
+      "new_turn",
+    ])
+    .optional(),
   // The user asked for this one task to continue by itself when its quota resets.
   autoResume: z.boolean().default(false),
   groupId: id.optional(),
@@ -411,6 +438,10 @@ export const Task = z.object({
   pendingUnclear: z.enum(["command", "action"]).optional(),
   // True only while the snapshot before a turn is being taken.
   backingUp: z.boolean().optional(),
+  // The agent has finished. The folder stays busy while recording changes.
+  recording: z.boolean().optional(),
+  // Published before launching the agent, also on subsequent skipped turns.
+  backupSkipped: BackupSkipped.optional(),
   summary: z.object({ files: time, additions: time, deletions: time }).optional(),
   startedAt: time.optional(),
   endedAt: time.optional(),
@@ -487,6 +518,8 @@ export const Command = z.discriminatedUnion("type", [
   }),
   z.strictObject({ ...taskCommand, type: z.literal("steer"), attachments, text }),
   z.strictObject({ ...taskCommand, type: z.literal("stop") }),
+  // Only during this task's initial backup. Never skips recording after the agent stops.
+  z.strictObject({ ...taskCommand, type: z.literal("skip_backup") }),
   z.strictObject({ ...taskCommand, type: z.literal("approve"), requestId: id, optionId: id }),
   z.strictObject({
     ...taskCommand,

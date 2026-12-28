@@ -14,9 +14,44 @@ import {
   timeFields,
   titleOf,
 } from "./model.ts";
-import { text } from "./text.ts";
+import { duration, historyLine, text } from "./text.ts";
 
 const now = +new Date(2028, 0, 30, 9);
+
+test("历史显示每次的结果、等待内容和耗时，跳过、错过和回拨时不虚报时长", () => {
+  const done = {
+    scheduleId: "s",
+    runId: "r",
+    manual: false,
+    dueAt: now,
+    startedAt: now,
+    endedAt: now + 64000,
+    state: "done",
+    note: "汇总了 23 单",
+  } as const;
+  assert.equal(historyLine(done), "汇总了 23 单");
+  assert.equal(duration(done), "1 分 04 秒");
+  assert.equal(duration({ ...done, endedAt: now + 38000 }), "38 秒");
+  assert.equal(duration({ ...done, endedAt: now + 3661000 }), "1 小时 01 分 01 秒");
+  assert.equal(duration({ ...done, endedAt: now - 30000 }), "");
+  const skipped = { ...done, state: "skipped", reason: "task_busy", note: undefined } as const;
+  assert.equal(historyLine(skipped), "没做，上一次还没做完");
+  assert.equal(duration(skipped), "");
+  assert.match(historyLine({ ...skipped, state: "missed" }), /软件没开着/);
+  assert.match(
+    historyLine({ ...skipped, state: "failed", reason: "folder_missing" }),
+    /找不到文件夹/,
+  );
+  assert.match(
+    historyLine({
+      ...skipped,
+      state: "waiting",
+      reason: "awaiting_approval",
+      note: "改 汇总.xlsx",
+    }),
+    /等你同意.*汇总\.xlsx/,
+  );
+});
 
 test("改时间立即重算，五种设置可往返，没选星期和不合法的日期不能保存", () => {
   for (const value of [

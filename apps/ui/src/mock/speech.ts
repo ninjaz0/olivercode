@@ -27,9 +27,13 @@ export async function demoCapture({ signal, audio }: Input): Promise<Capture> {
 export function speechMock(): Speech {
   const listeners = new Set<Listener>();
   const params = new URLSearchParams(globalThis.location?.search);
+  const scene = params.get("scene");
+  const progress = scene === "micdl";
+  let failure = params.get("failure");
   let model: SpeechModel = {
     name: "SenseVoiceSmall INT8",
-    bytes: 240800667,
+    bytes: 239549735,
+    provider: "modelscope",
     author: "阿里巴巴集团 FunAudioLLM / FunASR",
     converter: "sherpa-onnx / csukuangfj",
     original: "https://modelscope.cn/models/iic/SenseVoiceSmall",
@@ -44,17 +48,35 @@ export function speechMock(): Speech {
       license:
         "https://github.com/snakers4/silero-vad/blob/446da2ad95fc90d67a3b12e12ea3f5410b9b3ec4/LICENSE",
     },
-    state: params.get("scene") === "s_voice" && !params.has("ready") ? "missing" : "ready",
+    state: progress
+      ? "downloading"
+      : scene === "micget" || (scene === "s_voice" && !params.has("ready"))
+        ? "missing"
+        : "ready",
+    received: progress ? Math.ceil(239549735 * 0.38) : 0,
   };
+  if (failure === "speech_unsupported") model.state = "unsupported";
   let timer: ReturnType<typeof setInterval> | undefined;
   let session: string | undefined,
     seq = 0,
     heard = false;
-  function change(state: SpeechModel["state"], received = 0) {
-    model = { ...model, state, received };
+  function change(state: SpeechModel["state"], received = 0, error?: SpeechModel["error"]) {
+    model = { ...model, state, received, error };
     if (state !== "downloading") clearInterval(timer);
     for (const listener of listeners) listener({ type: "model", model });
   }
+  function simulateDownload() {
+    timer = setInterval(() => {
+      if (failure === "offline" || failure === "damaged" || failure === "no_space") {
+        change("missing", model.received, failure);
+        failure = null;
+        return;
+      }
+      const bytes = Math.min(model.bytes, (model.received ?? 0) + Math.ceil(model.bytes / 25));
+      change(bytes === model.bytes ? "ready" : "downloading", bytes);
+    }, 160);
+  }
+  if (progress && !params.has("still")) simulateDownload();
   return {
     subscribe(fn) {
       listeners.add(fn);
@@ -68,10 +90,7 @@ export function speechMock(): Speech {
     async download() {
       if (model.state === "ready" || model.state === "downloading") return ok;
       change("downloading", model.received);
-      timer = setInterval(() => {
-        const bytes = Math.min(model.bytes, (model.received ?? 0) + 12040034);
-        change(bytes === model.bytes ? "ready" : "downloading", bytes);
-      }, 130);
+      simulateDownload();
       return ok;
     },
     async cancelDownload() {
@@ -101,9 +120,11 @@ export function speechMock(): Speech {
       return ok;
     },
     async finish({ sessionId }) {
+      if (params.has("slow")) await new Promise((resolve) => setTimeout(resolve, 650));
       if (session !== sessionId) throw new ServiceError("speech_inactive");
       session = undefined;
-      return { text: heard ? w.demo : "" };
+      if (failure === "speech_failed") throw new ServiceError(failure);
+      return { text: heard && failure !== "silence" ? w.demo : "" };
     },
     async cancel({ sessionId }) {
       if (session === sessionId) session = undefined;

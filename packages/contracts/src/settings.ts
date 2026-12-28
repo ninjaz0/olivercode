@@ -81,6 +81,8 @@ export const AppSettings = z.object({
       collapsed: z.boolean().default(false),
     })
     .prefault({}),
+  // Only tool step details expire, independently of file backups.
+  keepStepsDays: z.union([z.literal(0), z.literal(30), z.literal(90)]).default(0),
   keepBackupsDays: z.union([z.literal(7), z.literal(30), z.literal(0)]).default(30),
   maxFileMegabytes: z.union([z.literal(16), z.literal(100), z.literal(500)]).default(100),
   keepAwake: z.boolean().default(true),

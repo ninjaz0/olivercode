@@ -363,3 +363,43 @@ test("一次性任务失败后也检测修复，不补第二次，改成新时�
     ["running", "failed"],
   );
 });
+
+test("运行中切换到当前偏移相同、未来夏令时不同的时区，也要立刻更新下一次", async (t) => {
+  const previous = process.env.TZ;
+  t.after(() => {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  });
+  process.env.TZ = "America/Phoenix";
+  const f = await fixture(t);
+  const now = Date.UTC(2028, 2, 10, 20);
+  f.clock.time = now;
+  const first = await f.save({ cadence: { kind: "weekly", days: [7], time: "09:00" } });
+  assert.equal(first.nextAt, Date.UTC(2028, 2, 12, 16));
+  f.clock.refreshZone = () => {
+    process.env.TZ = "America/Denver";
+  };
+  await f.clock.jump(now + 30000);
+  assert.equal((await f.get(first.scheduleId)).nextAt, Date.UTC(2028, 2, 12, 15));
+  assert.equal(f.engine.commands.size, 0);
+});
+
+test("续做未确认时用户已换到权限更宽的轮次，不代用户放行，失败记录也不指向用户那一轮", async (t) => {
+  const f = await fixture(t);
+  const { scheduleId } = await f.save({ mode: "same" });
+  const first = await f.api.runNow({ scheduleId });
+  assert.ok(first.taskId);
+  f.engine.set(first.taskId, "completed");
+  f.engine.offline = "before";
+  await f.api.runNow({ scheduleId });
+  f.engine.offline = undefined;
+  f.engine.set(first.taskId, "completed", { turnId: "other", permission: "all" });
+  await f.restart();
+  const [last] = await f.runs(scheduleId);
+  assert.equal(last?.state, "failed");
+  assert.equal(last?.reason, "permission_changed");
+  assert.equal(last?.taskId, undefined);
+  assert.equal(last?.entryId, undefined);
+  assert.equal(last?.startedAt, undefined);
+  assert.equal(f.engine.commands.size, 1);
+});

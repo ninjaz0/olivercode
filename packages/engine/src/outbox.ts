@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Command, QueuedMessage } from "@olivercode/contracts";
+import { checkMessage } from "./input.ts";
 import { entryBase, type Ledger, requireValue } from "./ledger.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { active } from "./state.ts";
@@ -49,6 +50,7 @@ export class Outbox {
         message.paused = false;
         message.when = "now";
       }
+      if (c.type !== "remove_queued") checkMessage(message);
     }
     const receipt = ledger.db.transaction(() => {
       ledger.saveQueue(taskId, messages);
@@ -64,6 +66,12 @@ export class Outbox {
     const next =
       messages.find((m) => !m.paused && m.when === "now") ?? messages.find((m) => !m.paused);
     if (!next) return;
+    try {
+      checkMessage(next);
+    } catch {
+      ledger.db.transaction(() => ledger.pause(taskId));
+      return;
+    }
     const task = ledger.task(taskId);
     if (
       task.box === "archived" ||

@@ -38,6 +38,7 @@ export interface Plan {
   report?: Report;
   goalId?: string;
   acceptedAs?: string;
+  snoozedEntryId?: string;
   rebuilt?: boolean;
   automatic?: boolean;
   quotaChecked?: boolean;
@@ -54,6 +55,7 @@ export interface TurnRecord {
   lastApplied?: { id: string; previous?: Journal };
 }
 interface Records {
+  backupMisses: { count: number; at: number; maxBytes: number };
   copies: CopyRecord;
   imports: true;
   seedClaims: { taskId: string; seedId: string };
@@ -77,8 +79,15 @@ interface Records {
 }
 type WithoutEnvelope<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = WithoutEnvelope<EngineEvent>;
+type Step = Extract<Entry, { kind: "tool" }>;
 export interface Store {
   usage: ReturnType<typeof usageStore>;
+  stepPage(
+    source: "entries" | "events",
+    after: number,
+    limit: number,
+  ): { position: number; step?: Step }[];
+  replaceStepEvent(seq: number, step: Step): void;
   get<K extends keyof Records>(bucket: K, id: string): Records[K] | undefined;
   all<K extends keyof Records>(bucket: K, owner?: string): Records[K][];
   put<K extends keyof Records>(bucket: K, id: string, record: Records[K], owner?: string): void;
@@ -248,8 +257,31 @@ export function sqlite(
       ORDER BY stamp DESC,rowid DESC LIMIT ?`);
   const append = db.prepare("INSERT INTO events(body) VALUES(?)");
   const replay = db.prepare("SELECT seq,body FROM events WHERE seq>? ORDER BY seq LIMIT ?");
+  // Limit *scanned* rows, including non-tools. A filter in WHERE would scan
+  // an unbounded number of messages in one turn of the event loop.
+  const pages = {
+    entries: db.prepare(`SELECT rowid AS position,
+      CASE WHEN json_extract(body, '$.kind')='tool' THEN body END AS step
+      FROM records WHERE bucket='entries' AND rowid>? ORDER BY rowid LIMIT ?`),
+    events: db.prepare(`SELECT seq AS position,
+      CASE WHEN json_extract(body, '$.entry.kind')='tool' THEN json_extract(body, '$.entry') END AS step
+      FROM events WHERE seq>? ORDER BY seq LIMIT ?`),
+  };
+  const replaceStep = db.prepare(
+    "UPDATE events SET body=json_set(body,'$.entry',json(?)) WHERE seq=?",
+  );
   return {
     usage: usageStore(db),
+    stepPage(source, after, limit) {
+      return pages[source].all(after, limit).map((row) => ({
+        position: Number(row.position),
+        step: row.step ? JSON.parse(String(row.step)) : undefined,
+      }));
+    },
+    replaceStepEvent(seq, step) {
+      if (!outgoing) throw new Error("transaction_required");
+      replaceStep.run(JSON.stringify(step), seq);
+    },
     get(bucket, id) {
       const row = select.get(bucket, id);
       return row ? decode(row) : undefined;
