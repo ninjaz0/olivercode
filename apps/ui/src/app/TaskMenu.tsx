@@ -1,5 +1,6 @@
 import type { Task } from "@olivercode/contracts";
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { TrustFolder, trust } from "../composer/Composer.tsx";
 import { draftFor } from "../composer/draft.ts";
 import { Button, Icon, Key, Spinner } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
@@ -18,6 +19,7 @@ import {
   snooze,
 } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
+import { pathKey } from "./list.ts";
 import { currentRoute, go } from "./route.ts";
 import { useSettings } from "./settings.tsx";
 import { composing, MenuItems, useOperation, useSave } from "./shared.tsx";
@@ -26,9 +28,10 @@ import { useApp, useStore } from "./store.ts";
 import { branch } from "./taskActions.ts";
 import { text } from "./text.ts";
 import { order } from "./undo.ts";
+import { apply, flow, query, type Result } from "./workflows.ts";
 
 type Menu = "context" | "manage" | "open" | "later" | "bulk";
-type Form = "rename" | "group" | "delete" | "date";
+type Form = "rename" | "group" | "delete" | "date" | "move";
 type Layer = { kind: Menu | Form; ids: string[]; anchor: Anchor };
 export type SaveTool = (task: Task) => void | Promise<void>;
 export type OfferUndo = (message: string, undo: () => Promise<void>, id?: number) => void;
@@ -169,6 +172,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
         }
       });
     };
+    if (kind === "move") return <MoveDialog task={task} close={close} />;
     if (kind === "group") return <GroupDialog busy={busy} ids={ids} close={close} group={group} />;
     if (kind === "date")
       return (
@@ -260,7 +264,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
       }, text.noAccess);
     return (
       <Popover
-        width={kind === "bulk" ? 190 : 220}
+        width={kind === "bulk" ? 190 : kind === "later" ? 284 : 220}
         label={text.more}
         anchor={anchor}
         onClose={() => {
@@ -413,6 +417,24 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
             <>
               {back(text.manage)}
               {item("pen", text.rename, next("rename"))}
+              {task.box === "active" &&
+                !task.sideOf &&
+                !task.delegate &&
+                item("folder", flow.move, next("move"))}
+              {!task.sideOf &&
+                !task.delegate &&
+                item(
+                  "box",
+                  task.neverSettle ? flow.allow : flow.skip,
+                  action(async () => {
+                    await apply(engine, {
+                      type: "set_auto_settle",
+                      taskId,
+                      enabled: !!task.neverSettle,
+                    });
+                    toast(task.neverSettle ? flow.allow : flow.skip);
+                  }),
+                )}
               {item("list", text.moveGroup, next("group"))}
               {item(
                 "c2",
@@ -472,6 +494,10 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                 </button>
               ))}
               <div className="sep" />
+              <PresetTimes
+                busy={busy}
+                choose={(presetId) => move(ids, { box: "snoozed", presetId })}
+              />
               {item("clock", text.custom, next("date"))}
             </>
           )}
@@ -599,6 +625,142 @@ function GroupDialog({
           {busy ? <Spinner /> : text.createGroup}
         </Button>
       </div>
+    </Dialog>
+  );
+}
+
+function PresetTimes({ busy, choose }: { busy: boolean; choose: (id: string) => void }) {
+  const { engine } = useClient();
+  const [data, set] = useState<Result<"snooze_times"> | null>();
+  useEffect(() => {
+    let active = true;
+    void query(engine, { type: "snooze_times" }).then(
+      (r) => {
+        if (active) set(r);
+      },
+      () => {
+        if (active) set(null);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [engine]);
+  if (data === null) return <div className="lab">{flow.loadTimes}</div>;
+  if (!data?.times.length) return null;
+  return (
+    <>
+      {data.times.map((t) => (
+        <button
+          type="button"
+          key={t.presetId}
+          className="mi"
+          disabled={busy}
+          onClick={() => choose(t.presetId)}
+        >
+          <span className="el" title={t.label}>
+            {t.label}
+          </span>
+          <span className="v n">
+            {new Date(t.wakeAt).toLocaleString("zh-CN", {
+              month: "numeric",
+              day: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+            })}
+          </span>
+        </button>
+      ))}
+      <div className="sep" />
+    </>
+  );
+}
+
+function MoveDialog({ task, close }: { task: Task; close: () => void }) {
+  const client = useClient();
+  const projects = useApp((s) => s.projects);
+  const { run, busy } = useOperation();
+  const [dir, choose] = useState("");
+  const [untrusted, setUntrusted] = useState("");
+  const [source] = useState(task);
+  const toast = useToast();
+  const dirs = [...projects.values()].filter(
+    (p) => p.trusted && !p.missing && pathKey(p.projectDir) !== pathKey(source.projectDir),
+  );
+  const selected = dirs.some((p) => p.projectDir === dir);
+  const pick = () =>
+    void run(async () => {
+      const { path } = await client.shell.pickFolder({});
+      if (!path) return;
+      if (pathKey(path) === pathKey(source.projectDir)) return toast(flow.same);
+      const existing = dirs.find((p) => pathKey(p.projectDir) === pathKey(path));
+      if (existing) choose(existing.projectDir);
+      else setUntrusted(path);
+    });
+  const send = () =>
+    void run(async () => {
+      if (!selected || task.turnId !== source.turnId) return toast(flow.match);
+      const newTaskId = crypto.randomUUID();
+      const start = currentRoute();
+      const r = await apply(client.engine, {
+        type: "move_task",
+        taskId: source.taskId,
+        turnId: source.turnId,
+        projectDir: dir,
+        newTaskId,
+      });
+      close();
+      if (currentRoute() === start) go({ page: "task", taskId: r.taskId ?? newTaskId });
+      toast(flow.movedTask);
+    }, flow.unavailable);
+  if (untrusted)
+    return (
+      <TrustFolder
+        dir={untrusted}
+        pending={busy}
+        close={() => setUntrusted("")}
+        confirm={() =>
+          void run(async () => {
+            await trust(client, untrusted);
+            choose(untrusted);
+            setUntrusted("");
+          })
+        }
+      />
+    );
+  return (
+    <Dialog
+      title={flow.move}
+      busy={busy}
+      onClose={close}
+      body={flow.moving}
+      confirm={flow.moveConfirm}
+      onConfirm={send}
+      disabled={!selected || task.turnId !== source.turnId}
+    >
+      <fieldset className="oc-flow-list oc-groups oc-destinations" aria-label={flow.to}>
+        {dirs.map((p) => (
+          <button
+            type="button"
+            className="pk"
+            key={p.projectDir}
+            aria-pressed={dir === p.projectDir}
+            title={p.projectDir}
+            onClick={() => choose(p.projectDir)}
+          >
+            <Icon name="folder" />
+            <b className="el">{p.projectDir}</b>
+            <span className="sp" />
+            {dir === p.projectDir && <Icon name="check" />}
+          </button>
+        ))}
+        <button type="button" className="pk" onClick={pick}>
+          <Icon name="plus" />
+          {flow.picker}
+        </button>
+      </fieldset>
+      {selected && <div className="path m oc-path">{dir}</div>}
+      <p className="t12">{task.turnId === source.turnId ? flow.moveNote : flow.match}</p>
     </Dialog>
   );
 }

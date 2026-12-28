@@ -1,8 +1,11 @@
 import type { AgentStatus, AppSettings, PermissionMode } from "@olivercode/contracts";
 import { type NoticeKind, type NoticeMode, noticeMode } from "@olivercode/contracts";
+import { useCallback } from "react";
 import { agentName } from "../../app/agents.ts";
+import { useClient } from "../../app/client.tsx";
 import { taskBeforeSettings } from "../../app/route.ts";
 import { useApp } from "../../app/store.ts";
+import { flow } from "../../app/workflows.ts";
 import { Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { HelperGrants } from "../task/Helpers/Grants.tsx";
@@ -16,7 +19,8 @@ import { soundGroup } from "./look/Sounds.tsx";
 import { useStepRetention } from "./StepRetention.tsx";
 import { TextLimits } from "./TextLimits.tsx";
 import { permissionLabels, shared, words as w } from "./text.ts";
-import type { usePreferences } from "./useAction.ts";
+import { useAction, type usePreferences, useRead } from "./useAction.ts";
+import { taskPreferences } from "./Workflows.tsx";
 
 export type Ask = (info: Confirmation, apply: () => Promise<boolean>) => void;
 type Preferences = ReturnType<typeof usePreferences>;
@@ -68,6 +72,10 @@ export function usePreferenceGroups(
 ): Omit<Catalog, "proj" | "ai" | "wt" | "voice" | "arc" | "mnt" | "about"> {
   const { settings: s, save, agents, ask, space, trusted } = props;
   const toast = useToast();
+  const { shell } = useClient();
+  const { result: info, retry: refresh } = useRead(useCallback(() => shell.info({}), [shell]));
+  const protocol = useAction(shell, w.linkFailed);
+  const links = info?.promptLinks;
   const steps = useStepRetention(props, props.showSteps);
   const previous = taskBeforeSettings();
   const previousAgent = useApp((s) => (previous ? s.tasks.get(previous)?.agentId : undefined));
@@ -154,6 +162,20 @@ export function usePreferenceGroups(
         row(w.language, w.chinese, "", w.chinese),
         toggle(w.launch, s.launchAtLogin, (v) => void save({ launchAtLogin: v })),
         toggle(w.tray, s.keepInTray, (v) => void save({ keepInTray: v })),
+        ...(links === undefined
+          ? []
+          : [
+              toggle(
+                w.promptLinks,
+                links,
+                (enabled) =>
+                  void protocol.run(async () => {
+                    await shell.setPromptLinks({ enabled });
+                    await refresh();
+                  }),
+                w.protocolHint,
+              ),
+            ]),
         toggle(w.last, s.openAtLastPrompt, (v) => void save({ openAtLastPrompt: v })),
       ),
       group(
@@ -221,6 +243,8 @@ export function usePreferenceGroups(
           (v) => void save({ compactQueueOnRestart: v }),
           previousAgent && !compact ? w.noCompact : w.compactHint,
         ),
+        toggle(w.richComposer, s.richComposer, (v) => void save({ richComposer: v }), w.richHint),
+        toggle(w.fixedContext, s.showContextLeft, (v) => void save({ showContextLeft: v })),
         toggle(w.shrink, s.shrinkImages, (v) => void save({ shrinkImages: v })),
       ),
       group(
@@ -249,9 +273,18 @@ export function usePreferenceGroups(
     ],
     threads: [
       group("", modelRow(props)),
+      ...taskPreferences(),
       group(
-        w.dailyLimits,
-        item(w.dailyLimits, <TextLimits />, ...Object.values(w.purposes), w.dailyHint),
+        flow.jobs,
+        item(
+          flow.jobs,
+          <TextLimits agents={agents} />,
+          ...Object.values(w.purposes),
+          w.dailyHint,
+          w.dailyLimits,
+          flow.jobsHint,
+          flow.suggestHint,
+        ),
       ),
       group(
         w.later,

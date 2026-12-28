@@ -1,9 +1,12 @@
 import type { FileContent } from "@olivercode/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type ReactNode, useMemo, useRef } from "react";
+import { type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
+import type { FilePosition } from "../../app/route.ts";
 import { Empty } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
-import { useTerminalLocation } from "../TerminalPanel/location.ts";
+import { Excerpt } from "./Excerpt.tsx";
+import { lineIndex, revealColumn } from "./location.ts";
+import type { Source } from "./source.ts";
 import { t } from "./text.ts";
 
 function highlight(line: string, path: string) {
@@ -55,16 +58,20 @@ function highlight(line: string, path: string) {
 
 function Lines({
   path,
+  position,
   text,
   added,
   font,
   wrap,
+  cite,
 }: {
   path: string;
+  position?: FilePosition;
   text: string;
   added: boolean;
   font: string;
   wrap: boolean;
+  cite: Source["cite"];
 }) {
   const box = useRef<HTMLElement>(null);
   const rows = useMemo(() => text.split(/\r\n?|\n/), [text]);
@@ -74,59 +81,73 @@ function Lines({
     estimateSize: () => 20,
     overscan: 12,
   });
-  useTerminalLocation(path, box, rows, virtual);
+  const target = position ? lineIndex(rows.length, position) : undefined;
+  const shown = useRef<FilePosition | undefined>(undefined);
+  const items = virtual.getVirtualItems();
+  useLayoutEffect(() => {
+    if (target !== undefined && shown.current !== position)
+      virtual.scrollToIndex(target, { align: "center" });
+  }, [position, target, virtual]);
+  useLayoutEffect(() => {
+    if (!position || shown.current === position || !box.current || target === undefined) return;
+    if (
+      items.some((item) => item.index === target) &&
+      revealColumn(box.current, target, position.column)
+    )
+      shown.current = position;
+  }, [items, target, position]);
   return (
-    <section ref={box} className={cx("pb files-lines", wrap && "wrap")} aria-label={t.content}>
-      <div
-        style={{
-          height: virtual.getTotalSize(),
-          position: "relative",
-          fontFamily: font || undefined,
-        }}
-        className="m"
-      >
-        {virtual.getVirtualItems().map((row) => (
-          <div
-            key={row.key}
-            ref={virtual.measureElement}
-            data-index={row.index}
-            className={cx("cl one", added && "a")}
-            style={{ transform: `translateY(${row.start}px)` }}
-          >
-            <span>{row.index + 1}</span>
-            <span>{highlight(rows[row.index] ?? "", path)}</span>
-          </div>
-        ))}
-      </div>
-    </section>
+    <>
+      <Excerpt lines root={box} place="" cite={cite} />
+      <section ref={box} className={cx("pb files-lines", wrap && "wrap")} aria-label={t.content}>
+        <div
+          style={{
+            height: virtual.getTotalSize(),
+            position: "relative",
+            fontFamily: font || undefined,
+          }}
+          className="m"
+        >
+          {items.map((row) => (
+            <div
+              key={row.key}
+              ref={virtual.measureElement}
+              data-index={row.index}
+              className={cx("cl one", added && "a")}
+              style={{ transform: `translateY(${row.start}px)` }}
+            >
+              <span>{row.index + 1}</span>
+              <span>{highlight(rows[row.index] ?? "", path)}</span>
+            </div>
+          ))}
+        </div>
+      </section>
+    </>
   );
 }
 export function Content({
   item,
   path,
+  position,
   added,
   font,
   wrap,
+  cite,
 }: {
   item: FileContent;
   path: string;
+  position?: FilePosition;
   added: boolean;
   font: string;
   wrap: boolean;
+  cite: Source["cite"];
 }) {
   if (item.kind === "missing") return <Empty>{t.missing}</Empty>;
-  if (item.kind === "binary")
-    return item.data && /^image\/(png|jpeg|gif|webp)$/.test(item.mimeType) ? (
-      <div className="pb files-picture">
-        <img alt={path} src={`data:${item.mimeType};base64,${item.data}`} />
-      </div>
-    ) : (
-      <Empty>{t.binary}</Empty>
-    );
+  if (item.kind === "binary") return <Empty>{t.binary}</Empty>;
   return (
     <>
       {item.truncated && <div className="files-message">{t.tooLarge}</div>}
-      <Lines {...{ path, added, font, wrap }} text={item.text} />
+      <Lines {...{ path, position, added, font, wrap, cite }} text={item.text} />
     </>
   );
 }

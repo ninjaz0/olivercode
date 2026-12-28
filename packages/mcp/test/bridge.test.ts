@@ -35,7 +35,26 @@ test("发现与调用用相同权限，只读、通知和动手三种入口均�
     declarations("notify").map((t) => t.name),
     ["status", "answer", "agents", "history"],
   );
-  assert.equal(declarations("write").length, 7);
+  assert.equal(declarations("write").length, 8);
+  const chart = declarations("write").find((tool) => tool.name === "html_render");
+  assert.equal(chart?.annotations.readOnlyHint, false);
+  assert.equal(chart?.inputSchema.type, "object");
+  assert.equal(chart?.inputSchema.oneOf?.length, 2);
+  const chartArgs = {
+    kind: "bars",
+    title: "统计",
+    alt: "已售出两份",
+    items: [{ label: "甲", value: 2 }],
+  };
+  const call = { name: "html_render", arguments: chartArgs };
+  assert.deepEqual(parseCall(call, "write"), { name: call.name, args: chartArgs });
+  assert.equal(parseCall(call, "read"), undefined);
+  assert.equal(parseCall(call, "notify"), undefined);
+  for (const field of ["taskId", "turnId", "messageId", "entryId", "path"])
+    assert.equal(
+      parseCall({ ...call, arguments: { ...chartArgs, [field]: "other" } }, "write"),
+      undefined,
+    );
   const helper = "95e30ad3-1afc-44da-baee-bff4c05141ee";
   for (const offset of [-1, 1.5, "3", Number.MAX_SAFE_INTEGER + 1])
     assert.equal(parseCall({ name: "status", arguments: { helper, offset } }, "read"), undefined);
@@ -106,7 +125,7 @@ test("本地管道先验证一次性票据，重复请求不执行，关闭连�
   send(1, "initialize", { protocolVersion: "2025-06-18" });
   assert.equal((await next()).result.protocolVersion, "2025-06-18");
   send(2, "tools/list", {});
-  assert.equal((await next()).result.tools.length, 7);
+  assert.equal((await next()).result.tools.length, 8);
   send(3, "tools/call", { name: "agents" });
   assert.match((await next()).result.content[0].text, /available/);
   send(3, "tools/call", { name: "agents" });

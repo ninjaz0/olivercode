@@ -192,7 +192,8 @@ test("厂商目录只读，拦截权限和配置覆盖，不能删除强制确�
   const api = start().handlers;
   const list = await api.catalog({ source: "vendors" });
   assert.equal(list.items.length, 12);
-  assert.equal(list.items.find((i) => i.sourceId === "pi")?.action, "manual");
+  assert.equal(list.items.find((i) => i.sourceId === "pi")?.action, "local");
+  assert.match(list.items.find((i) => i.sourceId === "pi")?.command ?? "", /--mode rpc --no-tools/);
   assert.equal(runs, 0);
   const { agentId } = await api.addAccount({ driverId: "fx", name: "fx" });
   for (const args of [
@@ -389,5 +390,147 @@ test("固定发布地址只允许跳到官方文件服务一次，临时参数�
       { code: "download_failed" },
     );
     assert.equal(attempts, host === "example.org" ? 1 : 2);
+  }
+});
+
+test("未知参数必须由桌面按本次配置确认，重启保留，改值重问，密钥和绕过权限始终拒绝", async (t) => {
+  const { start, options, bin } = await fixture(t);
+  options.managed = true;
+  const confirmed = new WeakSet<object>();
+  options.confirmedArguments = confirmed;
+  options.run = async () => ({ exitCode: 0, stdout: "1.2.3" });
+  await put(join(bin, "demo"), "fake");
+  const api = start().handlers;
+  const input = {
+    name: "demo",
+    command: "demo",
+    args: ["acp", "--language", "中文", "--line-width=80"],
+    env: {},
+  };
+  await assert.rejects(api.addCustom(input), { code: "unknown_argument" });
+  confirmed.add(input);
+  const { agentId } = await api.addCustom(input);
+  const next = start().handlers;
+  const saved = (await next.status({})).agents.find((a) => a.agentId === agentId);
+  assert.deepEqual(saved?.args, input.args);
+  const patch = { agentId, args: ["--language", "English"] };
+  await assert.rejects(next.configure(patch), { code: "unknown_argument" });
+  confirmed.add(patch);
+  assert.deepEqual((await next.configure(patch)).args, patch.args);
+  for (const arg of [
+    "--auto-approve",
+    "--no-ask",
+    "--ignore-permissions",
+    "--dangerously-skip-permissions",
+    "--yes",
+    "--approval-mode=auto",
+    "--resume",
+    "--api-key=example",
+    "--header=Bearer test",
+  ]) {
+    const update = { agentId, args: [arg] };
+    confirmed.add(update);
+    await assert.rejects(next.configure(update), {
+      code: /api-key|Bearer/.test(arg) ? "secret_argument" : "unsafe_argument",
+    });
+  }
+});
+
+test("收藏与备用型号不能伪造可用模型，恢复偏好时不改变独立账号或相邻变量", async (t) => {
+  const { start, options, adapters, bin, secrets } = await fixture(t);
+  await put(join(bin, "codex"), "fake");
+  options.run = async () => ({ exitCode: 0, stdout: "9.0.0" });
+  options.permissionCeiling = "edit";
+  const manager = start(),
+    api = manager.handlers;
+  assert.equal((await api.policy({})).permissionCeiling, "edit");
+  await api.status({});
+  const base = await api.configure({ agentId: "codex", env: { KEY: "personal-test" } });
+  const second = await api.addAccount({ driverId: "codex", name: "第二个" });
+  const { agentId } = second;
+  const chosen = await api.configure({
+    agentId,
+    env: { KEY: "work-test" },
+    color: "blue",
+    timeoutSeconds: 105,
+    loginMethod: "chat-gpt",
+  });
+  assert.equal(chosen.color, "blue");
+  const launch = (await getLaunches(manager, adapters)).find((a) => a.id === agentId);
+  assert.ok(launch);
+  assert.equal(launch.responseMs, 105000);
+  await manager.observe(agentId, launch.revision, {
+    checkedAt: Date.now(),
+    models: [
+      { id: "a", name: "A" },
+      { id: "b", name: "B" },
+    ],
+  });
+  const models = [{ id: "a" }, { id: "b", favorite: true }, { id: "c", favorite: true }];
+  await assert.rejects(api.configure({ agentId, models, fallbackModelId: "c" }), {
+    code: "unverified_model",
+  });
+  const updated = await api.configure({
+    agentId,
+    models,
+    defaultModelId: "a",
+    fallbackModelId: "b",
+  });
+  assert.equal(updated.fallbackModelId, "b");
+  const displayed = displayOptions(
+    [
+      {
+        id: "model",
+        type: "select",
+        name: "型号",
+        category: "model",
+        currentValue: "a",
+        options: [
+          { name: "A", value: "a" },
+          { name: "B", value: "b" },
+        ],
+      },
+    ],
+    models,
+    "removed",
+    "b",
+  )[0];
+  assert.ok(displayed?.type === "select");
+  assert.equal(displayed.currentValue, "b");
+  assert.deepEqual(
+    displayed.options.map((o) => o.value),
+    ["b", "a"],
+  );
+  const next = start();
+  const saved = (await next.handlers.status({})).agents.find((a) => a.agentId === agentId);
+  assert.equal(saved?.loginMethod, "chat-gpt");
+  assert.equal(saved?.color, "blue");
+  assert.equal(saved?.fallbackModelId, "b");
+  const reset = await next.handlers.configure({ agentId, reset: true });
+  assert.equal(reset.loginGroupId, chosen.loginGroupId);
+  assert.notEqual(reset.loginGroupId, base.loginGroupId);
+  assert.equal(reset.configDir, chosen.configDir);
+  assert.equal(reset.color, undefined);
+  assert.equal(reset.timeoutSeconds, undefined);
+  assert.equal(reset.defaultModelId, undefined);
+  assert.equal(reset.fallbackModelId, undefined);
+  assert.deepEqual(reset.envNames, []);
+  assert.deepEqual([...secrets.values()], ["personal-test"]);
+});
+
+test("Pi 只允许思考等级，拒绝覆盖工具、会话或加载扩展", async (t) => {
+  const { start, options } = await fixture(t);
+  options.managed = true;
+  const api = start().handlers;
+  const pi = await api.addAccount({ driverId: "pi", name: "Pi" });
+  assert.equal(pi.canIsolate, true);
+  assert.ok(pi.configDir?.endsWith(join(".pi", "agent")));
+  for (const args of [
+    ["--tools", "bash"],
+    ["-e", "extension.js"],
+    ["--session-dir", "other"],
+    ["--thinking", "unknown"],
+  ]) {
+    await assert.rejects(api.configure({ agentId: pi.agentId, args }), { code: "unsafe_argument" });
   }
 });

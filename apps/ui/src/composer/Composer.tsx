@@ -1,4 +1,5 @@
 import type { AppClient, ConfigOption, PermissionMode, Settings } from "@olivercode/contracts";
+import { cleanPrompt, effectiveSettings, limitPermission, projectKey } from "@olivercode/contracts";
 import {
   type DragEvent,
   type KeyboardEvent,
@@ -11,30 +12,41 @@ import {
 } from "react";
 import { agentName } from "../app/agents.ts";
 import { useClient } from "../app/client.tsx";
+import { useCopyPrompt } from "../app/prompts.ts";
 import { currentRoute, go } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
 import { menuKeys } from "../app/shared.tsx";
 import { useApp } from "../app/store.ts";
 import { branch } from "../app/taskActions.ts";
+import { flow } from "../app/workflows.ts";
 import { Button, Icon, IconButton, Key, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
 import { ProjectActions } from "../pages/git/Projects.tsx";
+import { loginsFor } from "../pages/settings/ai/login.ts";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { textAnswer } from "../pages/task/schema.ts";
 import { configShortcut } from "../shortcuts/config.ts";
+import { formatShortcuts } from "../shortcuts/table.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
 import { useAction } from "./actions.ts";
 import { droppedPart, imagePart, pathPart } from "./attachments.ts";
 import { AgentChoices, ContextChoices, PermissionChoices, usable } from "./Choices.tsx";
 import { deliveryLabel, intention } from "./delivery.ts";
 import type { Part } from "./draft.ts";
-import { copyChoice, draftFor, message } from "./draft.ts";
-import { copyOptions, copyReason, goalText, launchBatch } from "./launch.ts";
+import { copyChoice, draftFor, linkText, marker, message } from "./draft.ts";
+import { Formatting } from "./Formatting.tsx";
+import { applyEdit, continueLine, type Format, formatText } from "./format.ts";
+import { History } from "./History.tsx";
+import { useHold } from "./hold.ts";
+import { copyOptions, copyReason, goalText, launchBatch, participant, variant } from "./launch.ts";
 import { imageLimit, materialize, pasted, problem, shouldAttach, tooLong } from "./limits.ts";
 import { agentIcon, baseName, isComposing, issue, once, selected, validSettings } from "./model.ts";
+import { useNextPrompt } from "./nextPrompt.ts";
+import { Stash } from "./Stash.tsx";
 import { useSuggestions } from "./Suggestions.tsx";
 import { prepare } from "./save.ts";
+import { Thumbnail } from "./Thumbnail.tsx";
 import { draftWarning, errorText, lostImage, permissions, placeholder, words } from "./text.ts";
 import { useVoice } from "./Voice.tsx";
 import "./composer.css";
@@ -113,12 +125,13 @@ function TaskComposer({
 }: ComposerProps) {
   const client = useClient(),
     toast = useToast();
-  const { settings, update } = useSettings();
+  const { settings, update, permissionCeiling } = useSettings();
   const keys = useKeys();
   const { engine } = client;
   const task = useApp((s) => (taskId ? s.tasks.get(taskId) : undefined));
   const agents = useApp((s) => s.agents);
   const draft = draftFor(client, taskId);
+  const copyLink = useCopyPrompt();
   const state = useSyncExternalStore(draft.subscribe, draft.get);
   const [menu, setMenu] = useState<{ type: Menu; anchor: Anchor }>();
   const [localDir, setLocalDir] = useState(projectDir);
@@ -144,6 +157,8 @@ function TaskComposer({
   const ime = useRef(false);
   const [suggest, setSuggest] = useState(false);
   const [reading, setReading] = useState(0);
+  const [history, showHistory] = useState(false);
+  const [pickStash, setPickStash] = useState(false);
   const [drag, setDrag] = useState(false);
   const [confirm, setConfirm] = useState<{ dir: string; background: boolean }>();
   const input = useRef<HTMLTextAreaElement>(null);
@@ -152,8 +167,14 @@ function TaskComposer({
   const agentButton = useRef<HTMLButtonElement>(null),
     permissionButton = useRef<HTMLButtonElement>(null);
   const { run, pending } = useAction();
-  const available = Array.from(agents.values()).filter((a) => usable(a.status));
-  const preferred = task?.agentId ?? requestedAgent ?? state.agentId ?? settings.newTask.agentId;
+  const effective = effectiveSettings(settings, dir, taskId);
+  const allowed = dir
+    ? settings.projectAllowedAgents?.[projectKey(settings.projectAllowedAgents, dir)]
+    : undefined;
+  const available = Array.from(agents.values()).filter(
+    (a) => usable(a.status) && (!allowed || allowed.includes(a.status.agentId)),
+  );
+  const preferred = task?.agentId ?? requestedAgent ?? state.agentId ?? effective.agentId;
   const agent = task
     ? agents.get(task.agentId)
     : preferred
@@ -168,19 +189,17 @@ function TaskComposer({
       ...state.settings,
     });
   const model = options.find((o) => o.category === "model" && o.type === "select");
-  if (
-    !task &&
-    model &&
-    settings.newTask.agentId === agentId &&
-    settings.newTask.modelId &&
-    !config[model.id]
-  )
-    Object.assign(config, validSettings(options, { [model.id]: settings.newTask.modelId }));
+  if (!task && model && effective.agentId === agentId && effective.modelId && !config[model.id])
+    Object.assign(config, validSettings(options, { [model.id]: effective.modelId }));
+  const suggestedModel = model?.type === "select" ? selected(model, config)?.value : task?.modelId;
   const label = agentId ? modelLabel(options, config, agentId) : undefined;
   const caps = agent?.status.capabilities;
-  const mode = task?.permission ?? state.permission ?? settings.newTask.permission;
+  const mode = limitPermission(
+    task?.permission ?? state.permission ?? effective.permission,
+    permissionCeiling,
+  );
   const multi = taskId ? undefined : state.multi;
-  const participants = multi ?? (agentId ? [agentId] : []);
+  const participants = multi?.map((k) => participant(k).agentId) ?? (agentId ? [agentId] : []);
   const supports = (feature: "autoReview" | "plan") =>
     participants.length > 0 &&
     participants.every((id) => agents.get(id)?.status.capabilities[feature]);
@@ -201,8 +220,12 @@ function TaskComposer({
     : task?.planReady
       ? words.planChange
       : placeholder(task?.state, approval?.detailsMissing);
+  const slash = /^\s*\/[^\s/]+(?:\s|$)/u.test(state.text);
   const when = (reverse: boolean) =>
-    task?.recording ? "next_turn" : intention(settings.followUp, reverse, !!caps?.steer);
+    slash || task?.recording || task?.backingUp
+      ? "next_turn"
+      : intention(settings.followUp, reverse, !!caps?.steer);
+  const hold = useHold(running && !state.editing && !composing && when(false) !== when(true));
   const submitLabel = state.editing
     ? words.save
     : deny
@@ -210,6 +233,18 @@ function TaskComposer({
       : running
         ? deliveryLabel(when(false))
         : words.send;
+  const suggestEnabled =
+    !!keys.map.acceptSuggestion &&
+    !!settings.textModels.suggestion &&
+    settings.textModels.suggestion.mode !== "off";
+  const nextPrompt = useNextPrompt(
+    task,
+    draft,
+    input,
+    suggestEnabled,
+    composing,
+    !!queue?.length || !!request || locked,
+  );
   const voice = useVoice({
     projectDir: dir,
     disabled: locked || pending,
@@ -229,6 +264,15 @@ function TaskComposer({
   });
   const inactive =
     !!task && !["running", "queued", "awaiting_approval", "awaiting_answer"].includes(task.state);
+  const contextLabel =
+    usage && usage.size > 0
+      ? settings.showContextLeft
+        ? words.contextLeft(
+            Math.max(0, usage.size - usage.used).toLocaleString(),
+            Math.max(0, Math.round((100 * (usage.size - usage.used)) / usage.size)),
+          )
+        : `${words.context} ${Math.round((100 * usage.used) / usage.size)}%`
+      : undefined;
   const writingPlan = !inactive && turn?.mode === "plan";
   const canPlan = (isNew || inactive) && !state.editing && supports("plan");
   const planning = !state.editing && (state.plan ?? (canPlan && !!task?.planReady));
@@ -238,9 +282,13 @@ function TaskComposer({
     close();
     draft.requestFocus();
   };
-  const canMulti = isNew && (!!multi || available.length >= 2);
+  const canMulti =
+    isNew &&
+    (!!multi || available.reduce((n, a) => n + Math.max(1, a.status.models.length), 0) >= 2);
   const setMulti = (enabled: boolean) => {
     const ids = available.map((a) => a.status.agentId);
+    if (available.length === 1 && agent)
+      ids.push(...agent.status.models.slice(1).map((m) => variant(agent.status.agentId, m.id)));
     draft.patch({
       multi: enabled
         ? [...new Set([...(agentId ? [agentId] : []), ...ids])].slice(0, 2)
@@ -257,9 +305,17 @@ function TaskComposer({
     setSuggest(false);
     setMenu({ type, anchor: anchorOf(button) });
   }
-  function context(action: "compact" | "clear_context") {
+  function context(action: "compact" | "clear_context" | "disconnect") {
     close();
-    if (taskId) void run(() => issue(engine, { type: action, taskId }));
+    if (taskId)
+      void run(() =>
+        issue(
+          engine,
+          action === "disconnect"
+            ? { type: "clear_context", taskId, disconnect: true }
+            : { type: action, taskId },
+        ),
+      );
   }
   const suggestions = useSuggestions({
     input,
@@ -273,6 +329,15 @@ function TaskComposer({
         : undefined,
     branch: task ? () => void run(() => branch(engine, task)) : undefined,
     goal: !state.editing,
+    models: agent?.status.models,
+    logout:
+      agentId && caps?.logout && !locked
+        ? () =>
+            void run(async () => {
+              await issue(engine, { type: "logout", agentId });
+              loginsFor(engine).clear(agentId);
+            })
+        : undefined,
     context,
     enabled: suggest && !menu && !composing,
     compact: !!caps?.compact && inactive,
@@ -329,8 +394,10 @@ function TaskComposer({
   function stash() {
     close();
     if (!state.text && !state.parts.length && !state.stack.length) return toast(words.noDraft);
+    if (!state.text && !state.parts.length && state.stack.length > 1 && !state.editing)
+      return setPickStash(true);
+    if (draft.stash() === false) return toast(words.stackFull);
     if (state.text || state.parts.length) toast(words.stashed);
-    draft.stash();
   }
   useEffect(() => {
     function shortcut(e: globalThis.KeyboardEvent) {
@@ -407,7 +474,7 @@ function TaskComposer({
       toast(issue);
       return;
     }
-    if (parts.length) draft.add(...parts);
+    if (parts.length) draft.attach(...parts);
   }
   async function pick(kind: "file" | "folder") {
     if (kind === "folder") {
@@ -422,6 +489,7 @@ function TaskComposer({
     if (!("file" in part) || !part.original) return;
     if (part.original.size > imageLimit) return toast(words.bigImage);
     const original = await imagePart(part.original, false);
+    if (marker(part)) original.id = `${part.id.split(".")[0]}.${original.id}`;
     const parts = draft.get().parts.map((p) => (p === part ? original : p));
     const error = problem(parts);
     if (error) return toast(error);
@@ -457,7 +525,15 @@ function TaskComposer({
   }
   function chooseAgent(id: string) {
     if (multi) {
-      draft.patch({ multi: multi.includes(id) ? multi.filter((x) => x !== id) : [...multi, id] });
+      const member = participant(id);
+      const existing = multi.filter((k) => participant(k).agentId === member.agentId);
+      const other = multi.filter((k) => participant(k).agentId !== member.agentId);
+      if (!member.modelId) draft.patch({ multi: existing.length ? other : [...multi, id] });
+      else {
+        const first = agents.get(member.agentId)?.status.models[0]?.id;
+        const list = multi.map((k) => (k === member.agentId ? variant(k, first) : k));
+        draft.patch({ multi: list.includes(id) ? list.filter((k) => k !== id) : [...list, id] });
+      }
       return;
     }
     if (taskId) {
@@ -513,7 +589,39 @@ function TaskComposer({
     const source = currentRoute();
     setSuggest(false);
     await run(async () => {
+      for (const part of original.parts) {
+        if (!("reference" in part) || !part.id.startsWith("project.")) continue;
+        const project = await engine
+          .request({ type: "project", projectDir: part.reference })
+          .catch(() => undefined);
+        if (
+          project?.type !== "project" ||
+          !project.trusted ||
+          project.missing ||
+          project.projectDir !== part.reference
+        )
+          throw new Error("reference_untrusted");
+      }
       const attachments = await materialize(client.shell, original.parts);
+      const requestSuggestion = () =>
+        suggestEnabled &&
+        !background &&
+        !planning &&
+        !goal &&
+        !initialText &&
+        !slash &&
+        !multi &&
+        !original.parts.length &&
+        !original.link &&
+        !task?.sideOf &&
+        !task?.delegate &&
+        !task?.scheduleId &&
+        task?.goal?.state !== "active" &&
+        currentRoute() === source &&
+        draft.get().text === original.text &&
+        draft.get().parts === original.parts
+          ? true
+          : undefined;
       if (taskId && task) {
         if (goal) {
           await issue(engine, { type: "set_goal", taskId, goal: { text: goal } });
@@ -582,7 +690,15 @@ function TaskComposer({
             text,
             attachments,
           });
-        } else await issue(engine, { type: "send", taskId, text, attachments, mode: turnMode });
+        } else
+          await issue(engine, {
+            type: "send",
+            taskId,
+            text,
+            attachments,
+            mode: turnMode,
+            suggest: requestSuggestion(),
+          });
         draft.sent(original);
         if (source === currentRoute()) draft.requestFocus();
         return;
@@ -630,19 +746,33 @@ function TaskComposer({
             : undefined,
       };
       if (multi) {
-        const { started, failed } = await launchBatch(engine, multi, common);
-        const names = failed.map(agentName).join("、");
+        const requested = multi.map((k) => {
+          const { agentId, modelId } = participant(k);
+          return variant(agentId, modelId ?? agents.get(agentId)?.status.models[0]?.id);
+        });
+        const { started, failed } = await launchBatch(engine, requested, common);
+        const names = failed
+          .map((k) => {
+            const { agentId, modelId } = participant(k);
+            const model = agents.get(agentId)?.status.models.find((m) => m.id === modelId);
+            return [agentName(agentId), model?.name ?? modelId].filter(Boolean).join(" · ");
+          })
+          .join("、");
         if (!started.length) return toast(words.noStart(names));
         if (!failed.length) draft.sent(original);
         else if (draft.get().multi === multi) {
           // A retry should only launch the AI that didn't start, in its own copy.
+          const retry = participant(failed[0] ?? "");
+          const option = agents
+            .get(retry.agentId)
+            ?.status.configOptions.find((o) => o.category === "model");
           draft.patch(
             failed.length > 1
               ? { multi: failed }
               : {
                   multi: undefined,
-                  agentId: failed[0],
-                  settings: {},
+                  agentId: retry.agentId,
+                  settings: option && retry.modelId ? { [option.id]: retry.modelId } : {},
                   place: "copy",
                   placeDir: folder,
                   existingCopy: undefined,
@@ -676,6 +806,7 @@ function TaskComposer({
         taskId: id,
         agentId,
         ...common,
+        suggest: requestSuggestion(),
         settings: config,
         modelId,
       });
@@ -689,13 +820,80 @@ function TaskComposer({
       else go({ page: "task", taskId: id });
     }, words.failed);
   }
+  function format(kind: Format) {
+    const el = input.current;
+    if (!el || ime.current) return;
+    setSuggest(false);
+    applyEdit(el, formatText(el.value, el.selectionStart, el.selectionEnd, kind));
+    draft.select(el);
+  }
   function key(e: KeyboardEvent<HTMLTextAreaElement>) {
     inlinePaste.current = (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v";
     if (ime.current || isComposing(e.nativeEvent)) {
       e.stopPropagation();
       return;
     }
+    const accept = keys.match(e.nativeEvent, "acceptSuggestion");
+    if (nextPrompt.text && (accept || e.key === "Escape")) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (accept) nextPrompt.accept();
+      else nextPrompt.dismiss();
+      return;
+    }
+    if (
+      keys.match(e.nativeEvent, "promptHistory") &&
+      !e.currentTarget.value &&
+      !state.editing &&
+      !state.parts.length &&
+      !locked &&
+      !voice.active
+    ) {
+      e.preventDefault();
+      e.stopPropagation();
+      showHistory(true);
+      return;
+    }
+    if (settings.richComposer) {
+      const kind = formatShortcuts.find(([, id]) => keys.match(e.nativeEvent, id))?.[0];
+      if (kind) {
+        e.preventDefault();
+        e.stopPropagation();
+        format(kind);
+        return;
+      }
+    }
     if (suggestions.onKey(e)) return;
+    if (settings.richComposer && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      const el = e.currentTarget;
+      const edit = continueLine(el.value, el.selectionStart, el.selectionEnd, e.key, e.shiftKey);
+      if (edit) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyEdit(el, edit);
+        draft.select(el);
+        return;
+      }
+    }
+    if (e.key === "Backspace" || e.key === "Delete") {
+      const el = e.currentTarget;
+      const start = el.selectionStart,
+        end = el.selectionEnd;
+      const from = start === end && e.key === "Backspace" ? start - 1 : start;
+      const to = start === end && e.key === "Delete" ? end + 1 : end;
+      let low = start,
+        high = end;
+      for (const part of state.parts) {
+        const token = marker(part);
+        if (!token) continue;
+        const at = el.value.indexOf(token);
+        if (at >= 0 && at < to && at + token.length > from) {
+          low = Math.min(low, at);
+          high = Math.max(high, at + token.length);
+        }
+      }
+      if (low !== start || high !== end) el.setSelectionRange(low, high);
+    }
     if (e.key === "Escape" && state.editing) {
       e.preventDefault();
       e.stopPropagation();
@@ -733,6 +931,24 @@ function TaskComposer({
         }}
         onDrop={dropped}
       >
+        {state.link && (
+          <div className="f oc-editing t12" role="status">
+            <Icon name="link" size="s" />
+            <span>{state.link.appended ? words.linkAppended : words.linkFilled}</span>
+            {state.link.model && (
+              <bdi className="el" title={state.link.model}>
+                {words.linkModel(state.link.model)}
+              </bdi>
+            )}
+            <span className="sp" />
+            <IconButton
+              size="sm"
+              icon="x"
+              label={words.hideLink}
+              onClick={() => draft.patch({ link: undefined })}
+            />
+          </div>
+        )}
         {drag && <div className="oc-drop">{words.drop}</div>}
         {(planning || writingPlan) && (
           <div className="f oc-plan-mode" role="status">
@@ -776,10 +992,12 @@ function TaskComposer({
           <div className="atts">
             {state.parts.map((p) => (
               <span key={p.id} className="att" title={"reference" in p ? p.reference : p.label}>
-                <Icon
-                  size="s"
-                  name={"reference" in p ? "msg" : p.file.type === "image" ? "img" : "file"}
-                />
+                {"file" in p ? (
+                  <Thumbnail file={p.file} dir={task?.workDir ?? dir ?? undefined} />
+                ) : (
+                  <Icon size="s" name={p.id.startsWith("project.") ? "folder" : "msg"} />
+                )}
+                {marker(p) && <span className="k3 n">{marker(p)}</span>}
                 {"file" in p && p.file.type === "file" && p.paste === undefined ? (
                   <PathLabel path={p.file.path} cwd={task?.workDir ?? dir ?? undefined} />
                 ) : (
@@ -789,9 +1007,7 @@ function TaskComposer({
                   <Button
                     size="sm"
                     onClick={() => {
-                      const d = draft.get();
-                      draft.patch({ parts: d.parts.filter((x) => x !== p) });
-                      draft.insert(p.paste ?? "");
+                      draft.remove(p, true);
                     }}
                   >
                     {words.backToText}
@@ -809,17 +1025,20 @@ function TaskComposer({
                   icon="x"
                   size="sm"
                   label={`${words.remove} ${p.label}`}
-                  onClick={() => draft.patch({ parts: state.parts.filter((x) => x !== p) })}
+                  onClick={() => draft.remove(p)}
                 />
               </span>
             ))}
             {!!reading && <Spinner />}
           </div>
         )}
+        {settings.richComposer && <Formatting text={state.text} change={format} />}
         <textarea
+          dir="auto"
           ref={input}
           aria-label={ph}
-          placeholder={ph}
+          placeholder={nextPrompt.text ?? ph}
+          onFocus={() => nextPrompt.focused(true)}
           value={state.text}
           aria-activedescendant={suggestions.activeId}
           onCompositionStart={() => {
@@ -831,7 +1050,14 @@ function TaskComposer({
             setComposing(false);
           }}
           onKeyDown={key}
-          onBlur={() => setSuggest(false)}
+          onKeyUp={() => {
+            inlinePaste.current = false;
+          }}
+          onBlur={() => {
+            nextPrompt.focused(false);
+            inlinePaste.current = false;
+            setSuggest(false);
+          }}
           onSelect={(e) => draft.select(e.currentTarget)}
           onScroll={(e) => draft.select(e.currentTarget)}
           onChange={(e) => {
@@ -840,6 +1066,7 @@ function TaskComposer({
             setSuggest(true);
           }}
           onPaste={(e) => {
+            draft.select(e.currentTarget);
             const plain = e.clipboardData.getData("text/plain");
             const force = inlinePaste.current;
             inlinePaste.current = false;
@@ -868,6 +1095,11 @@ function TaskComposer({
             }
           }}
         />
+        {nextPrompt.text && (
+          <div className="oc-accept k3 t12" role="status">
+            {flow.accept(keys.keys("acceptSuggestion").join(" "))}
+          </div>
+        )}
         {voice.active ? (
           voice.bar
         ) : (
@@ -907,9 +1139,13 @@ function TaskComposer({
               {multi ? (
                 <>
                   {multi.slice(0, 3).map((id) => (
-                    <Icon key={id} name={agentIcon(id)} size="s" />
+                    <Icon key={id} name={agentIcon(participant(id).agentId)} size="s" />
                   ))}
-                  <span className="el">{words.multiCount(multi.length)}</span>
+                  <span className="el">
+                    {new Set(participants).size < multi.length
+                      ? words.modelCount(multi.length)
+                      : words.multiCount(multi.length)}
+                  </span>
                 </>
               ) : (
                 <>
@@ -940,23 +1176,30 @@ function TaskComposer({
               <Icon name="cd" size="xs" />
             </button>
             <span className="sp" />
-            {state.stack.length > 0 && (
-              <button type="button" className="pl t12" onClick={() => draft.restore()}>
+            {state.stack.length > 0 && !state.editing && (
+              <button type="button" className="pl t12" onClick={() => setPickStash(true)}>
                 <Icon name="box" size="s" />
                 {words.restore} {state.stack.length}
               </button>
             )}
-            {usage && usage.size > 0 && (
+            {contextLabel || (task?.sessionId && inactive) ? (
               <button
                 type="button"
                 className="pl k3 n t12"
                 aria-expanded={menu?.type === "context"}
                 onClick={(e) => popup("context", e.currentTarget)}
               >
-                {words.context} {Math.round((100 * usage.used) / usage.size)}%
+                {contextLabel ?? (settings.showContextLeft ? words.unknownContext : words.context)}
               </button>
-            )}
+            ) : settings.showContextLeft ? (
+              <span className="k3 t12">{words.unknownContext}</span>
+            ) : null}
             {deny && !state.editing && ready && <span className="k2 t12">{words.denyAndSend}</span>}
+            {hold.held && (
+              <span className="oc-held t12" role="status">
+                {deliveryLabel(when(true))}
+              </span>
+            )}
             {voice.button}
             {showStop && taskId ? (
               <button
@@ -972,9 +1215,10 @@ function TaskComposer({
             ) : (
               <button
                 type="button"
-                className="send"
+                className={cx("send", hold.held && "oc-reverse")}
+                {...hold.events}
                 disabled={locked || !ready || pending || !!reading || composing || !agentId}
-                aria-label={submitLabel}
+                aria-label={hold.held ? deliveryLabel(when(true)) : submitLabel}
                 title={
                   running && !state.editing && when(false) !== when(true)
                     ? words.reverse(
@@ -984,7 +1228,7 @@ function TaskComposer({
                       )
                     : submitLabel
                 }
-                onClick={(e) => void send(false, undefined, e.altKey)}
+                onClick={(e) => void send(false, undefined, hold.take() || e.altKey)}
               >
                 {pending ? <Spinner /> : <Icon name={state.editing ? "check" : "up"} />}
               </button>
@@ -992,6 +1236,7 @@ function TaskComposer({
           </div>
         )}
       </fieldset>
+      {pickStash && <Stash draft={draft} close={() => setPickStash(false)} />}
       {suggestions.body}
       {menu && (
         <Popover
@@ -1003,6 +1248,7 @@ function TaskComposer({
           <fieldset disabled={pending} className="oc-choices" onKeyDown={menuKeys}>
             {menu.type === "agent" && (
               <AgentChoices
+                allowed={allowed}
                 agentId={agentId}
                 multi={multi}
                 onMulti={canMulti ? setMulti : undefined}
@@ -1016,6 +1262,7 @@ function TaskComposer({
             )}
             {menu.type === "permission" && (
               <PermissionChoices
+                ceiling={permissionCeiling}
                 plan={planning}
                 onPlan={canPlan ? setPlan : undefined}
                 auto={supports("autoReview")}
@@ -1023,10 +1270,11 @@ function TaskComposer({
                 onChange={permit}
               />
             )}
-            {menu.type === "context" && usage && (
+            {menu.type === "context" && (
               <ContextChoices
-                used={usage.used}
-                size={usage.size}
+                used={usage?.used ?? 0}
+                size={usage?.size ?? 0}
+                attached={!!task?.sessionId}
                 compact={!!caps?.compact}
                 inactive={inactive}
                 onChange={context}
@@ -1109,6 +1357,54 @@ function TaskComposer({
                 <div className="sep" />
                 <ProjectActions close={close} />
                 <div className="sep" />
+                {!state.editing && !locked && (
+                  <button
+                    type="button"
+                    className="mi"
+                    onClick={() => {
+                      close();
+                      showHistory(true);
+                    }}
+                  >
+                    <Icon name="clock" />
+                    {flow.history}
+                    <span className="v">
+                      {keys.map.promptHistory && <Key>{keys.keys("promptHistory").join(" ")}</Key>}
+                    </span>
+                  </button>
+                )}
+                {linkText(state).trim() && (
+                  <button
+                    type="button"
+                    className="mi"
+                    onClick={() => {
+                      close();
+                      void copyLink({ text: linkText(state), taskId, model: suggestedModel });
+                    }}
+                  >
+                    <Icon name="link" />
+                    {words.copyLink}
+                  </button>
+                )}
+                {cleanPrompt(state.text) !== state.text && (
+                  <button
+                    type="button"
+                    className="mi"
+                    onClick={() => {
+                      close();
+                      draft.patch({
+                        text: cleanPrompt(state.text),
+                        start: cleanPrompt(state.text.slice(0, state.start)).length,
+                        end: cleanPrompt(state.text.slice(0, state.end)).length,
+                      });
+                      draft.requestFocus();
+                      toast(words.cleaned);
+                    }}
+                  >
+                    <Icon name="check" />
+                    {words.clean}
+                  </button>
+                )}
                 <button type="button" className="mi" onClick={stash}>
                   <Icon name="box" />
                   {words.stash}
@@ -1120,6 +1416,16 @@ function TaskComposer({
             )}
           </fieldset>
         </Popover>
+      )}
+      {history && (
+        <History
+          taskId={taskId}
+          draft={draft}
+          close={() => {
+            showHistory(false);
+            draft.requestFocus();
+          }}
+        />
       )}
       {confirm && (
         <TrustFolder

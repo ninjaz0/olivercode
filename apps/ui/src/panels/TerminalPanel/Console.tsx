@@ -9,8 +9,8 @@ import { composing, MenuItems } from "../../app/shared.tsx";
 import { Button, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, Sheet, useToast } from "../../kit/overlay.tsx";
 import { useAppearance } from "../../theme/Theme.tsx";
+import { openFileAt } from "../FilesPanel/location.ts";
 import { type Destination, destination, linkClick, linksFor } from "./links.ts";
-import { openTerminalFile } from "./location.ts";
 import { loginCode, pasteText } from "./loginInput.ts";
 import { findInTerminal, quoteTerminalSelection, selectedText } from "./selection.ts";
 import { follow } from "./stream.ts";
@@ -116,10 +116,13 @@ export function Console({
       else if (taskId && !login && shellId !== "wsl") {
         if ("outside" in target) go({ page: "task", taskId, panel: "files" });
         else {
-          const item = await files.read({ projectDir, path: target.path });
+          const { size: _size, ...ticket } = await files.openPreview({
+            projectDir,
+            path: target.path,
+          });
+          await files.closePreview(ticket);
           if (screen.current !== term) return;
-          if (item.kind === "missing") throw new Error();
-          openTerminalFile(taskId, target.path, target.line, target.column);
+          openFileAt(taskId, target);
         }
       }
       setTarget(undefined);

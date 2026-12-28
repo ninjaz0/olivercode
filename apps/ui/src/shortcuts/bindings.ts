@@ -130,6 +130,8 @@ export function problem(id: ShortcutId, chord: string, mac: boolean) {
     ) &&
     !(id === "stop" && chord === "Escape") &&
     !(id === "send" && chord === "Enter") &&
+    !(id === "promptHistory" && chord === "ArrowUp") &&
+    !(id === "acceptSuggestion" && chord === "Tab") &&
     !(id === "remove" && chord === "Delete") &&
     !(byId.get(id)?.group === byId.get("cost")?.group && id !== "usage" && /^[A-Z0-9]$/.test(key))
   )

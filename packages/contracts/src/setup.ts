@@ -7,6 +7,7 @@ export const ModelChoice = z.strictObject({
   id: id.max(256),
   label: text.optional(),
   hidden: z.boolean().optional(),
+  favorite: z.boolean().optional(),
 });
 export type ModelChoice = z.infer<typeof ModelChoice>;
 export const SetupModel = ModelChoice.extend({
@@ -34,7 +35,13 @@ export const CatalogItem = z.object({
   action: z.enum(["local", "install", "manual", "unsupported"]),
 });
 export type CatalogItem = z.infer<typeof CatalogItem>;
+const preferences = {
+  color: z.enum(["blue", "green", "orange", "purple", "gray"]).optional(),
+  timeoutSeconds: z.int().min(5).max(600).optional(),
+  loginMethod: id.optional(),
+};
 export const SetupAgent = z.object({
+  ...preferences,
   agentId: id,
   name: z.string(),
   source: z.enum(["builtin", "custom"]),
@@ -57,6 +64,7 @@ export const SetupAgent = z.object({
   argumentIssue: id.optional(),
   models: z.array(SetupModel).optional(),
   defaultModelId: id.optional(),
+  fallbackModelId: id.optional(),
   storage: z.enum(["encrypted", "memory", "migration_pending", "missing"]).optional(),
   missingEnv: z.array(id).optional(),
   update: z
@@ -99,11 +107,14 @@ export type InstallProgress = z.infer<typeof InstallProgress>;
 const status = z.object({
   agents: z.array(SetupAgent),
   updates: UpdatePreferences.optional(),
+  permissionCeiling: z.enum(["ask", "edit", "auto", "all"]).optional(),
   // Reopen a page while an installer is running and keep the cancel button.
   installs: z.array(InstallProgress).optional(),
 });
 export const SetupApi = {
   methods: {
+    // Read-only host policy. Does not discover or execute any program.
+    policy: { input: none, output: status.pick({ permissionCeiling: true }) },
     status: { input: none, output: status },
     refresh: { input: none, output: status },
     catalog: {
@@ -151,11 +162,14 @@ export const SetupApi = {
     configure: {
       input: z.strictObject({
         agentId: id,
+        ...preferences,
+        reset: z.boolean().optional(),
         enabled: z.boolean().optional(),
         name: text.optional(),
         // Array order is display order. null restores the program's own default.
         models: z.array(ModelChoice).max(1000).optional(),
         defaultModelId: id.nullable().optional(),
+        fallbackModelId: id.nullable().optional(),
         // null goes back to the detected program.
         path: id.nullable().optional(),
         args: z.array(z.string()).optional(),

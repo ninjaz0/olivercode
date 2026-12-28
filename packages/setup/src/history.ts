@@ -5,7 +5,7 @@ import { basename, join, normalize, win32 } from "node:path";
 import { type ImportItem, ServiceError } from "@olivercode/contracts";
 import type { SystemInfo } from "./programs.ts";
 
-type Source = "codex" | "claude";
+type Source = "codex" | "claude" | "pi";
 type Message = { role: "user" | "assistant"; text: string; at: number };
 
 export interface ImportedConversation {
@@ -23,7 +23,61 @@ export type ImportConversation = (
 const digest = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 const maxFile = 16 * 1024 * 1024;
 const maxLine = 512 * 1024;
-const maxText = 4 * 1024 * 1024;
+const maxText = 64_000;
+const excluded = new Set([
+  ".git",
+  ".hg",
+  ".svn",
+  ".codex",
+  ".claude",
+  ".pi",
+  ".trash",
+  ".trashes",
+  "$recycle.bin",
+  "node_modules",
+  ".cache",
+  "__pycache__",
+  ".venv",
+  "vendor",
+  "appdata",
+  "system volume information",
+]);
+function excludedFolder(path: string, home: string, windows: boolean) {
+  const key = (s: string) =>
+    (windows ? s.replaceAll("\\", "/").toLowerCase() : s).replace(/\/+$/, "");
+  const root = key(path);
+  if (!root || root === key(home) || /^[a-z]:$/i.test(root)) return true;
+  if (windows && /^[a-z]:\/(windows|program files( \(x86\))?|programdata)(\/|$)/.test(root))
+    return true;
+  if (!windows && /^\/(System|Library|bin|sbin|dev|proc|sys|etc|usr\/(lib|bin))(\/|$)/.test(root))
+    return true;
+  return root.split("/").some((part) => excluded.has(part.toLowerCase()));
+}
+
+// Bounded even if a single file contains years of short messages.
+function clip(rows: Message[]) {
+  if (
+    rows.length <= 100 &&
+    rows.every((r) => r.text.length <= 8192) &&
+    rows.reduce((n, r) => n + r.text.length, 0) <= maxText
+  )
+    return rows;
+  const first = rows.find((m) => m.role === "user");
+  const head = first ? { ...first, text: first.text.slice(0, 8192).toWellFormed() } : undefined;
+  let left = maxText - (head?.text.length ?? 0);
+  const kept: Message[] = [];
+  for (let i = rows.length - 1; i >= 0 && left > 0 && kept.length < (head ? 99 : 100); i--) {
+    const m = rows[i];
+    if (!m || m === first) continue;
+    const text = m.text.slice(-Math.min(left, 8192)).toWellFormed();
+    if (!text.trim()) continue;
+    kept.push({ ...m, text });
+    left -= text.length;
+  }
+  kept.reverse();
+  if (head?.text.trim()) kept.unshift(head);
+  return kept;
+}
 const maxFiles = 10000;
 const maxEntries = 50000;
 type RecordValue = Record<string, unknown>;
@@ -76,12 +130,17 @@ function* lines(bytes: Buffer) {
 function parse(agentId: Source, file: string, bytes: Buffer, mtime: number, windows: boolean) {
   let projectDir = "";
   let session = "";
-  let length = 0;
+
   const messages: Message[] = [];
   const fallback: Message[] = [];
   for (const row of lines(bytes)) {
     const payload = object(row.payload);
-    const meta = agentId === "claude" ? row : row.type === "session_meta" ? payload : undefined;
+    const meta =
+      agentId === "claude" || (agentId === "pi" && row.type === "session")
+        ? row
+        : row.type === "session_meta"
+          ? payload
+          : undefined;
     if (meta) {
       const id = agentId === "claude" ? meta.sessionId : meta.id;
       if (typeof id === "string" && id.length < 512) session ||= id;
@@ -99,7 +158,11 @@ function parse(agentId: Source, file: string, bytes: Buffer, mtime: number, wind
     let role: unknown;
     let content: unknown;
     let target = messages;
-    if (agentId === "claude") {
+    if (agentId === "pi") {
+      if (row.type !== "message") continue;
+      role = object(row.message)?.role;
+      content = object(row.message)?.content;
+    } else if (agentId === "claude") {
       if (row.isSidechain || row.isMeta || (row.type !== "user" && row.type !== "assistant"))
         continue;
       role = row.type;
@@ -118,13 +181,12 @@ function parse(agentId: Source, file: string, bytes: Buffer, mtime: number, wind
     if (role !== "user" && role !== "assistant") continue;
     const text = plainText(content);
     if (!text.trim()) continue;
-    length += text.length;
-    if (length > maxText || target.length >= 20000) return;
+
     const stamp = typeof row.timestamp === "string" ? Date.parse(row.timestamp) : Number.NaN;
     const at = Number.isFinite(stamp) && stamp >= 0 ? stamp : mtime;
     target.push({ role, text, at });
   }
-  const records = messages.length ? messages : fallback;
+  const records = clip(messages.length ? messages : fallback);
   if (!records.length || !projectDir) return;
   const sourceId = digest(JSON.stringify([agentId, session || basename(file)]));
   const conversation: ImportedConversation = { sourceId, agentId, projectDir, messages: records };
@@ -206,11 +268,13 @@ export function createHistory(
       try {
         const home = await realpath(system.homeDir);
         const found = new Map<string, Group>();
-        for (const agentId of ["codex", "claude"] as const) {
+        for (const agentId of ["codex", "claude", "pi"] as const) {
           const dir =
             agentId === "codex"
               ? join(home, ".codex", "sessions")
-              : join(home, ".claude", "projects");
+              : agentId === "pi"
+                ? join(home, ".pi", "agent", "sessions")
+                : join(home, ".claude", "projects");
           const budget = { entries: maxEntries };
           let count = 0;
           for await (const file of sessionFiles(dir, agentId === "codex" ? 3 : 1, budget, stop)) {
@@ -222,6 +286,11 @@ export function createHistory(
               lastAt,
               hash,
             } = result;
+            if (
+              excludedFolder(projectDir, home, windows) ||
+              excludedFolder(projectDir, system.homeDir, windows)
+            )
+              continue;
             const key = agentId + (windows ? projectDir.toLowerCase() : projectDir);
             const group: Group = found.get(key) ?? {
               item: {

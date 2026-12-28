@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,14 +12,32 @@ import {
   ServiceError,
 } from "@olivercode/contracts";
 import { keyForRoot } from "@olivercode/snapshots";
+import { type Access, connection } from "./access.ts";
 import { applyBranch, branchPlan } from "./branch.ts";
 import { changes, file } from "./changes.ts";
 import { commit, commitPlan, preview } from "./commit.ts";
+import { machineSettings } from "./machine.ts";
+
+export { desktopMachine } from "./machine.ts";
+
+import { inspect } from "./inspect.ts";
 import { candidates, prepare } from "./prepare.ts";
 import { fail, Git, type GitEvent, type Input, same } from "./process.ts";
 import { project } from "./projects.ts";
-import { push, pushPlan, pushTarget, refresh, refreshPlan, type Transfer } from "./remote.ts";
+import {
+  address,
+  destination,
+  lastUpload,
+  push,
+  pushPlan,
+  pushTarget,
+  refresh,
+  refreshPlan,
+  type Transfer,
+  verifyUpload,
+} from "./remote.ts";
 import { branches, commits, discover, type Host, type Repo, repository, status } from "./repo.ts";
+import { LocalState } from "./state.ts";
 
 export type { Host as GitHost };
 
@@ -59,15 +78,18 @@ class Plans<T> {
 
 export async function createGit(host: Host) {
   const home = await realpath(await mkdtemp(join(tmpdir(), "olivercode-git-")));
-  const git = new Git(host.gitPath, home);
+  const state = new LocalState(host.dataDir);
+  const git = new Git(host.gitPath, home, state);
   const listeners = new Set<(event: GitEvent) => void>();
   const operations = new Map<string, AbortController>();
   const pending = new Set<Promise<unknown>>();
   const views = new Plans<{ stamp: string; view: Awaited<ReturnType<typeof changes>> }>();
   const commitsToMake = new Plans<Awaited<ReturnType<typeof commitPlan>>>();
   const targets = new Plans<Awaited<ReturnType<typeof pushTarget>>>();
-  const uploads = new Plans<GitPushPlan>();
-  const updates = new Plans<Version>();
+  const uploads = new Plans<{ plan: GitPushPlan; access?: Access }>();
+  const pins = await realpath(await mkdtemp(join(tmpdir(), "olivercode-hosts-")));
+  const connections = new Plans<Awaited<ReturnType<typeof connection>>>();
+  const updates = new Plans<Version & { url: string }>();
   const moves = new Plans<GitBranchPlan>();
   const preparation = new Plans<GitPreparation>();
   const refreshed = new Map<string, number>();
@@ -101,6 +123,8 @@ export async function createGit(host: Host) {
     }
   }
   const repo = (dir: string) => repository(host, git, dir);
+  const read = async <T>(dir: string, fn: (r: Repo) => Promise<T>) =>
+    inspect(await repository(host, git, dir, true), fn);
   async function write<T>(
     workDir: string,
     operation: (r: Repo, verify: () => Promise<void>) => Promise<T>,
@@ -133,34 +157,67 @@ export async function createGit(host: Host) {
     const { exitCode } = await prepare(plan, task.workDir, signal);
     if (exitCode !== 0) fail("prepare_failed");
   }
+  async function claim(url: string, access: Input<"clone">["access"]) {
+    if (!access) return;
+    const checked = await address(host, url);
+    const offer = connections.read({ ...access, workDir: checked.url });
+    if (offer.url !== checked.url) fail("stale_plan");
+    return offer.grant(access.choice);
+  }
+  async function report(r: Repo, result: ReturnType<typeof status>) {
+    const info = await result;
+    return { ...info, lastUpload: await lastUpload(host, r, info) };
+  }
   const handlers: Handlers<typeof GitApi> = {
+    async connection({ url, actionId }) {
+      return action(actionId, async (transfer) => {
+        const offer = await connection(host, git, url, transfer, pins);
+        connections.save(offer.url, offer.info, offer);
+        return offer.info;
+      });
+    },
+    async permissions() {
+      return { permissions: state.permissions() };
+    },
+    async revoke({ id }) {
+      state.revoke(id);
+      return { ok: true };
+    },
     async status({ workDir }) {
       const location = await discover(host, workDir);
       if (!location) return { kind: "folder" };
       if (!location.allowed) return { kind: "needs_root", root: location.root };
-      return status(await repo(workDir), refreshed.get(keyForRoot(location.root)));
+      return read(workDir, (r) => report(r, status(r, refreshed.get(keyForRoot(location.root)))));
     },
     async branches(input) {
-      return branches(await repo(input.workDir), input);
+      return read(input.workDir, (r) => branches(r, input));
     },
     async commits(input) {
-      return commits(await repo(input.workDir), input);
+      return read(input.workDir, (r) => commits(r, input));
     },
     async changes({ workDir, source }) {
-      const r = await repo(workDir);
-      const view = await changes(r, source);
-      views.save(workDir, { planId: view.info.viewId, version: r.stamp }, { stamp: r.stamp, view });
-      return view.info;
+      return read(workDir, async (r) => {
+        const view = await changes(r, source);
+        views.save(
+          workDir,
+          { planId: view.info.viewId, version: r.stamp },
+          { stamp: r.stamp, view },
+        );
+        return view.info;
+      });
     },
     async file({ workDir, viewId, path }) {
-      const r = await repo(workDir);
-      const { view } = views.read({ workDir, planId: viewId, version: r.stamp }, false);
-      const entry = view.entries.get(path);
-      if (!entry) fail("invalid_selection");
-      return file(r, entry);
+      return read(workDir, async (r) => {
+        const { view } = views.read({ workDir, planId: viewId, version: r.stamp }, false);
+        const entry = view.entries.get(path);
+        if (!entry) fail("invalid_selection");
+        return file(r, entry);
+      });
     },
     async commitPlan(input) {
-      const plan = await commitPlan(host, await repo(input.workDir), input);
+      const r = await repo(input.workDir);
+      const plan = await commitPlan(host, r, input);
+      state.plan(r.key, "commit", plan.info, plan.info.files.length);
       commitsToMake.save(input.workDir, plan.info, plan);
       return plan.info;
     },
@@ -169,24 +226,57 @@ export async function createGit(host: Host) {
       return preview(await repo(input.workDir), plan, input.pick);
     },
     async commit(input) {
-      return write(input.workDir, async (r, verify) => {
-        const plan = commitsToMake.read(input);
-        const receipt = await commit(host, r, plan, input, verify);
-        const email = input.author?.email ?? r.author?.email;
-        if (email) authors.set(r.root, { email, head: receipt.committedOid });
-        return receipt;
-      });
+      return action(input.actionId ?? randomUUID(), (transfer) =>
+        write(input.workDir, async (r, verify) => {
+          const plan = commitsToMake.read(input);
+          const receipt = await commit(host, r, plan, input, verify, transfer).catch(
+            (error: unknown) => {
+              state.failed(plan.info.planId);
+              throw error;
+            },
+          );
+          try {
+            state.finish(plan.info.planId, receipt.indexState === "synced" ? "saved" : "check");
+          } catch {
+            return {
+              ...receipt,
+              indexState: "check" as const,
+              checkPaths: input.picks.map((p) => p.path),
+            };
+          }
+          const email = input.author?.email ?? r.author?.email;
+          if (email) authors.set(r.root, { email, head: receipt.committedOid });
+          if (input.author && (!r.author || r.savedAuthor) && host.saveAuthor) {
+            try {
+              await host.saveAuthor(input.author);
+            } catch {
+              return { ...receipt, authorSaveFailed: true };
+            }
+          }
+          return receipt;
+        }),
+      );
     },
     async pushTarget({ workDir, expectedHead }) {
       const target = await pushTarget(host, await repo(workDir), expectedHead);
       targets.save(workDir, target, target);
       return target;
     },
+    async checkUpload(input) {
+      const target = targets.read(input);
+      return action(input.actionId, (transfer) =>
+        write(input.workDir, async (r) => {
+          transfer.access = await claim(target.url, input.access);
+          return verifyUpload(host, r, target, transfer);
+        }),
+      );
+    },
     async pushPlan(input) {
       const { workDir, actionId } = input;
       const target = targets.read(input);
       return action(actionId, async (transfer) => {
         const r = await repo(workDir);
+        transfer.access = await claim(target.url, input.access);
         const author = authors.get(r.root);
         const plan = await pushPlan(
           host,
@@ -195,13 +285,33 @@ export async function createGit(host: Host) {
           target.version,
           author?.head === target.head ? author?.email : undefined,
         );
-        uploads.save(workDir, plan, plan);
+        state.plan(r.key, "push", plan, plan.commits.length, destination(plan));
+        uploads.save(workDir, plan, { plan, access: transfer.access });
         return plan;
       });
     },
     async push(input) {
       return action(input.actionId, (transfer) =>
-        write(input.workDir, (r, verify) => push(host, r, uploads.read(input), transfer, verify)),
+        write(input.workDir, async (r, verify) => {
+          const { plan, access } = uploads.read(input);
+          const receipt = await push(
+            host,
+            r,
+            plan,
+            { ...transfer, access },
+            verify,
+            input.hookChoice,
+          ).catch((error: unknown) => {
+            state.failed(plan.planId);
+            throw error;
+          });
+          try {
+            state.finish(plan.planId, receipt.outcome);
+          } catch {
+            return { head: receipt.head, outcome: "unknown" as const };
+          }
+          return receipt;
+        }),
       );
     },
     async refreshPlan({ workDir }) {
@@ -213,10 +323,11 @@ export async function createGit(host: Host) {
       return action(input.actionId, (transfer) =>
         write(input.workDir, async (r, verify) => {
           const plan = updates.read(input);
+          transfer.access = await claim(plan.url, input.access);
           await refresh(host, r, plan.version, transfer, verify);
           const now = Date.now();
           refreshed.set(keyForRoot(r.root), now);
-          return status(r, now);
+          return report(r, status(r, now));
         }),
       );
     },
@@ -226,7 +337,9 @@ export async function createGit(host: Host) {
       return plan;
     },
     async applyBranch(input) {
-      return write(input.workDir, (r, verify) => applyBranch(host, r, moves.read(input), verify));
+      return write(input.workDir, (r, verify) =>
+        report(r, applyBranch(host, r, moves.read(input), verify)),
+      );
     },
     async create(input) {
       return make(input);
@@ -263,7 +376,11 @@ export async function createGit(host: Host) {
     },
   };
   function make(input: Input<"clone"> | Input<"create">) {
-    return action(input.actionId, (t) => project(host, git, input, t));
+    return action(input.actionId, async (t) => {
+      if ("url" in input) t.access = await claim(input.url, input.access);
+      const settings = await machineSettings(git, host.machine);
+      return project(host, git.configured(settings), input, t, settings.get("init.defaultbranch"));
+    });
   }
   function wrap<K extends keyof typeof handlers>(key: K) {
     const original = handlers[key];
@@ -294,6 +411,8 @@ export async function createGit(host: Host) {
       for (const controller of operations.values()) controller.abort();
       await Promise.allSettled([...pending]);
       listeners.clear();
+      state.close();
+      await rm(pins, { recursive: true, force: true, maxRetries: 3 });
       await rm(home, { recursive: true, force: true, maxRetries: 3 });
     },
   } satisfies Service<typeof GitApi> & { setupCopy: typeof setupCopy };

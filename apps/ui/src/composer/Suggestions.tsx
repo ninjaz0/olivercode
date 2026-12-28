@@ -39,7 +39,9 @@ interface Args {
   branch?: () => void;
   goal: boolean;
   input: RefObject<HTMLTextAreaElement | null>;
-  context: (action: "compact" | "clear_context") => void;
+  context: (action: "compact" | "clear_context" | "disconnect") => void;
+  logout?: () => void;
+  models?: { id: string; name: string }[];
   dismiss: () => void;
 }
 export function useSuggestions({
@@ -55,6 +57,8 @@ export function useSuggestions({
   enabled,
   input,
   context,
+  models,
+  logout,
   dismiss,
 }: Args) {
   const id = useId();
@@ -64,6 +68,7 @@ export function useSuggestions({
     enabled && state.start === state.end ? triggerAt(state.text, state.start) : undefined;
   const symbol = trigger?.symbol,
     query = trigger?.query ?? "";
+  const projects = useApp((s) => (symbol === "@" ? s.projects : undefined));
   const tasks = useApp((s) => (symbol === "@" ? s.tasks : undefined));
   const [response, setResponse] = useState<{ items: Item[]; retry?: () => void }>();
   const [active, setActive] = useState(0);
@@ -100,7 +105,7 @@ export function useSuggestions({
             name: baseName(path),
             info: path,
             icon: "file",
-            choose: () => draft.add(attachment({ type: "file", path })),
+            choose: () => draft.attach(attachment({ type: "file", path })),
           });
       }
       if (live) setResponse({ items });
@@ -119,6 +124,44 @@ export function useSuggestions({
   const first = response?.items ?? [];
   const extra: Item[] = [];
   if (symbol === "@") {
+    for (const project of projects?.values() ?? []) {
+      const path = project.projectDir;
+      if (
+        !project.trusted ||
+        project.missing ||
+        path === task?.projectDir ||
+        path === dir ||
+        !match(path)
+      )
+        continue;
+      extra.push({
+        id: `project-${path}`,
+        name: baseName(path),
+        icon: "folder",
+        info: `${words.referenceFolder} · ${path}`,
+        choose: () =>
+          draft.add({
+            id: `project.${crypto.randomUUID()}`,
+            label: baseName(path),
+            reference: path,
+          }),
+      });
+      if (extra.length === 5) break;
+    }
+    const folders = extra.length;
+    if (query)
+      for (const model of models ?? []) {
+        if (!match(`${model.name} ${model.id}`)) continue;
+        extra.push({
+          id: `model-${model.id}`,
+          name: model.name,
+          icon: "msg",
+          info: "提及模型，不切换 AI",
+          choose: () => draft.insert(`@${model.name} `),
+        });
+        if (extra.length === folders + 4) break;
+      }
+    const taskLimit = extra.length + 5;
     for (const t of tasks?.values() ?? [])
       if (t.taskId !== task?.taskId && match(t.title)) {
         extra.push({
@@ -129,7 +172,7 @@ export function useSuggestions({
           choose: () =>
             draft.add({ id: crypto.randomUUID(), label: t.title, reference: words.title(t.title) }),
         });
-        if (extra.length === 5) break;
+        if (extra.length === taskLimit) break;
       }
   } else if (symbol === "/") {
     if (goal && match(`${words.goal} goal`))
@@ -158,9 +201,25 @@ export function useSuggestions({
         info: words.branchHint,
         choose: branch,
       });
+    if (logout && query && match("/logout 退出登录"))
+      extra.push({
+        id: "logout",
+        name: "退出登录",
+        icon: "term",
+        info: "退出当前 AI 的账号",
+        choose: logout,
+      });
+    if (task?.sessionId && clear && query && match("/restart 断开当前 AI 会话 重启会话"))
+      extra.push({
+        id: "restart",
+        name: "断开当前 AI 会话",
+        icon: "reload",
+        info: "下次发送时重新连接并交接",
+        choose: () => context("disconnect"),
+      });
     for (const c of task?.commands ?? []) {
       const name = `/${c.name.replace(/^\//, "")}`;
-      if (/^\/(?:goal|目标|clear)$/i.test(name)) continue;
+      if (/^\/(?:goal|目标|clear|logout|restart)$/i.test(name)) continue;
       if (match(name + c.description))
         extra.push({
           id: `command-${name}`,

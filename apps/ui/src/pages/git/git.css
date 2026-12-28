@@ -107,3 +107,20 @@
 .oc-git .pk .cb {
   pointer-events: none;
 }
+.oc-git-scripts {
+  padding: 10px;
+}
+.oc-git-scripts details {
+  margin: 6px 0;
+}
+.oc-git-scripts summary {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.oc-git-scripts pre {
+  max-height: 160px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+  font-family: var(--mono);
+}

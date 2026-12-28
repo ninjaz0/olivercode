@@ -34,11 +34,13 @@ export function CopyAnswer({
   entryId,
   text,
   messageId,
+  visual,
 }: {
   taskId: string;
   entryId: string;
   text: string;
   messageId?: string;
+  visual?: boolean;
 }) {
   const { engine } = useClient();
   const toast = useToast();
@@ -49,7 +51,7 @@ export function CopyAnswer({
         const result = await engine.request({ type: "reply", taskId, entryId });
         if (result.type === "reply" && result.text) value = result.text;
       }
-      if (raw) await navigator.clipboard.writeText(value);
+      if (raw || visual) await navigator.clipboard.writeText(value);
       else {
         const source = Array.from(document.querySelectorAll<HTMLElement>("[data-reply]"))
           .find((el) => el.dataset.reply === entryId)

@@ -8,6 +8,7 @@ const id = z.int().positive();
 const Grants = z.strictObject({
   folder: z.string().optional(),
   login: SetupApi.methods.loginImpact.output.optional(),
+  argumentsConfirmed: z.literal(true).optional(),
   files: z.array(z.string()).optional(),
 });
 export type Grants = z.infer<typeof Grants>;

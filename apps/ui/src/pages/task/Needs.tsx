@@ -105,13 +105,17 @@ function LoginBanner({
   const { engine, setup, terminal } = useClient();
   const { logins, states } = useLogins(engine);
   const { run, pending: checking } = useAction();
+  const [preferredMethod, setPreferredMethod] = useState<string>();
   const [terminalLogin, setTerminalLogin] = useState<boolean | "error">();
   useEffect(() => {
     let active = true;
     void setup.status({}).then(
       ({ agents }) => {
-        if (active)
-          setTerminalLogin(agents.find((a) => a.agentId === agentId)?.terminalLogin ?? false);
+        if (active) {
+          const a = agents.find((a) => a.agentId === agentId);
+          setPreferredMethod(a?.loginMethod);
+          setTerminalLogin(a?.terminalLogin ?? false);
+        }
       },
       () => {
         if (active) setTerminalLogin("error");
@@ -120,6 +124,7 @@ function LoginBanner({
     const off = setup.subscribe((event) => {
       if (event.type === "agent" && event.agent.agentId === agentId) {
         active = false;
+        setPreferredMethod(event.agent.loginMethod);
         setTerminalLogin(event.agent.terminalLogin);
       }
     });
@@ -163,7 +168,7 @@ function LoginBanner({
     );
   const failure = attempt?.state === "failed" ? attempt.failure : undefined;
   const missing = failure?.next === "settings" || agent?.installed === false;
-  const method = loginMethod(terminalLogin === true, agent);
+  const method = loginMethod(terminalLogin === true, agent, preferredMethod);
   const timedOut = !attempt && (task.reason === "login_timeout" || task.reason === "timeout");
   if (!missing && !method && terminalLogin !== undefined) {
     const recheck = async () => {
@@ -459,6 +464,28 @@ function Status({ task }: { task: Task }) {
             {resume}
           </Banner>
         );
+      if (task.reason === "account_changed" || task.reason === "session_lost") {
+        const choose = (action: "reuse" | "handoff") =>
+          send({ type: "continue", taskId, sessionDecision: { turnId: task.turnId, action } });
+        const changed = task.reason === "account_changed";
+        return (
+          <Banner
+            icon="info"
+            title={changed ? t.accountChanged : t.sessionLost}
+            info={t.sessionWarning}
+            pending={pending}
+          >
+            <Button disabled={pending} onClick={() => choose("handoff")}>
+              {t.sessionHandoff}
+            </Button>
+            {changed && (
+              <Button kind="primary" disabled={pending} onClick={() => choose("reuse")}>
+                {t.sessionReuse}
+              </Button>
+            )}
+          </Banner>
+        );
+      }
       const failure = taskFailure(task.reason);
       if (failure?.action === "login")
         return <LoginBanner key={task.agentId} task={task} pending={pending} resume={resume} />;

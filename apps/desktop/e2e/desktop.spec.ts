@@ -1307,6 +1307,8 @@ test("样式救援独立于页面，QQ 截图键不触发，原生提示可以�
 
 test("高级样式只作用于内容，不能覆盖同意、身份、权限、设置和系统按钮", async () => {
   await launch();
+  // CI displays are 1024 wide, where a task folds away the sidebar and its settings button.
+  await page.setViewportSize({ width: 1440, height: 900 });
   await create();
   const danger = approval();
   const check = async () =>

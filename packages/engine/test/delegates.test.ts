@@ -948,7 +948,8 @@ test("整仓库 Git 独占期间帮手只能排队，帮手在写时 Git 也必�
     { turns: [[delegate], [], []] },
     { turns: [[], [{ op: "write", name: "helper.txt", text: "完成" }, { op: "hang" }]] },
   );
-  const root = realpathSync(f.projectDir);
+  // Only the native form expands the short names Windows gives its temp folder.
+  const root = realpathSync.native(f.projectDir);
   const dir = join(root, "nested");
   mkdirSync(dir);
   await f.trust(dir);

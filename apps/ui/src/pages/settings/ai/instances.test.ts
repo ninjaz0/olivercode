@@ -76,3 +76,28 @@ test("目录按平台提供确定的预览，不接受别的程序的确认编�
     copy.failedSave,
   );
 });
+
+test("模拟的收藏、颜色与超时可以分别重置，不复制到其他账号", async () => {
+  const api = setupMock();
+  const { agents } = await api.status({});
+  const agent = agents[0];
+  assert.ok(agent?.models?.length);
+  const models = agent.models.map(({ id }, i) => ({ id, favorite: i === 1 }));
+  const agentId = agent.agentId;
+  const saved = await api.configure({
+    agentId,
+    models,
+    color: "green",
+    timeoutSeconds: 20,
+    loginMethod: "chat-gpt",
+    fallbackModelId: models[1]?.id,
+  });
+  assert.equal(saved.models?.[1]?.favorite, true);
+  assert.equal(saved.color, "green");
+  assert.equal(saved.timeoutSeconds, 20);
+  const reset = await api.configure({ agentId, reset: true });
+  assert.equal(reset.color, undefined);
+  assert.equal(reset.loginGroupId, agent.loginGroupId);
+  assert.equal(reset.loginMethod, undefined);
+  assert.equal(reset.fallbackModelId, undefined);
+});

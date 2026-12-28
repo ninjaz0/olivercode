@@ -22,6 +22,9 @@ test("每种引擎请求都登记路径来源，新类型和新增的路径字�
       "copy_options",
       "project",
       "move_task",
+      // Both name the original project, which has to be chosen and trusted.
+      "prepare_copy",
+      "project_advice",
     ],
     "attachments,projectDir": ["create"],
     attachments: ["send", "steer", "answer", "enqueue", "edit_queued"],
@@ -45,6 +48,11 @@ test("每种引擎请求都登记路径来源，新类型和新增的路径字�
       "set_goal",
       "pause_goal",
       "remove_copy",
+      // The engine keeps the folder of a copy. None of these can name one.
+      "restore_copy",
+      "restore_copy_preview",
+      "clean_copy_cache",
+      "cancel_prepare_copy",
       "set_config",
       "rename",
       "pin",
@@ -127,6 +135,14 @@ test("桌面端接受严格校验的工作流请求，按项目和任务核对�
       async (dir) => trusted && dir === root,
       async () => (source ? root : undefined),
     );
+  for (const input of [
+    { type: "prepare_copy", commandId: "prepare", projectDir: root },
+    { type: "project_advice", projectDir: root },
+  ]) {
+    await check(input);
+    await assert.rejects(check(input, false), /folder_not_selected/);
+    await assert.rejects(check(input, true, false), /untrusted_project/);
+  }
   const request = {
     type: "generate_text",
     purpose: "commit",

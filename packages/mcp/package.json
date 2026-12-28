@@ -5,6 +5,7 @@
   "exports": "./src/index.ts",
   "dependencies": {
     "@olivercode/contracts": "workspace:*",
+    "@olivercode/render": "workspace:*",
     "zod": "4.6.7"
   }
 }

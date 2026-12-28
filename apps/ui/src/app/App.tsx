@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import "./workflows.css";
 import { DraftStatus } from "../composer/DraftStatus.tsx";
 import { flushDrafts } from "../composer/save.ts";
 import { Button, Empty } from "../kit/basic.tsx";
@@ -27,6 +28,7 @@ import { useClient } from "./client.tsx";
 import { command, failure } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
 import { Header } from "./Header.tsx";
+import { usePrompts } from "./prompts.ts";
 import { currentRoute, go, hasLeaveGuard, type Route, requestQuit, useRoute } from "./route.ts";
 import { Search } from "./Search.tsx";
 import { Sidebar } from "./Sidebar.tsx";
@@ -214,6 +216,7 @@ function Workspace({
   const { sidebar } = settings;
   const save = useSave();
   useScheduleNotices();
+  usePrompts(ready && !syncError);
   const playSound = useSounds();
   const route = useRoute();
   const { page } = route;

@@ -11,6 +11,7 @@ export * from "./drafts.ts";
 export * from "./files.ts";
 export * from "./git.ts";
 export * from "./project-settings.ts";
+export * from "./render.ts";
 export * from "./schedules.ts";
 export * from "./secrets.ts";
 export * from "./service.ts";
@@ -22,6 +23,7 @@ export * from "./terminal.ts";
 export * from "./tools.ts";
 
 import { ChildLink, NativeHelper, ToolScope } from "./delegates.ts";
+import { Visual } from "./render.ts";
 import { SecretRequest } from "./secrets.ts";
 import { PermissionMode, TextPurpose } from "./settings.ts";
 import { actionOptions, canSaveAction } from "./terminal.ts";
@@ -217,7 +219,12 @@ export const Cursor = z.object({
   anchor: z.record(z.string(), z.json()).optional(),
 });
 export type Cursor = z.infer<typeof Cursor>;
-export const Divider = z.enum(["agent_changed", "context_cleared", "context_compacted"]);
+export const Divider = z.enum([
+  "agent_changed",
+  "context_cleared",
+  "context_compacted",
+  "session_disconnected",
+]);
 export type Divider = z.infer<typeof Divider>;
 const entry = { entryId: id, taskId: id, turnId: id, at: time };
 export const Entry = z.discriminatedUnion("kind", [
@@ -227,6 +234,7 @@ export const Entry = z.discriminatedUnion("kind", [
     role: z.enum(["user", "assistant", "thought", "steering"]),
     text: z.string(),
     messageId: id.optional(),
+    visual: Visual.optional(),
     attachments,
   }),
   z.object({
@@ -603,7 +611,14 @@ export const Command = z.discriminatedUnion("type", [
     scheduleId: id.optional(),
     report: Report.optional(),
   }),
-  z.strictObject({ ...taskCommand, type: z.literal("continue"), text: text.optional() }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("continue"),
+    text: text.optional(),
+    sessionDecision: z
+      .strictObject({ turnId: id, action: z.enum(["reuse", "handoff"]) })
+      .optional(),
+  }),
   z.strictObject({
     ...taskCommand,
     type: z.literal("send"),
@@ -735,7 +750,11 @@ export const Command = z.discriminatedUnion("type", [
     modelId: id.optional(),
     settings: Settings.optional(),
   }),
-  z.strictObject({ ...taskCommand, type: z.literal("clear_context") }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("clear_context"),
+    disconnect: z.boolean().optional(),
+  }),
   z.strictObject({ ...taskCommand, type: z.literal("compact") }),
   // Drops the user message `entryId` and everything after it. With `files`, conflicts work as in undo.
   z.strictObject({

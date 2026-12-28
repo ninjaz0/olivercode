@@ -1,4 +1,5 @@
 import { useId, useRef, useState } from "react";
+import { useSettings } from "../../../app/settings.tsx";
 import { Button, Icon } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
 import { Catalog } from "./Catalog.tsx";
@@ -21,9 +22,12 @@ export function AddDialog({
   const close = () => {
     if (!pending) onClose();
   };
-  const [custom, setCustom] = useState<boolean>();
+  const { settings } = useSettings();
+  const [custom, setCustom] = useState<boolean | undefined>(
+    settings.aiInstallSource === "local" ? true : undefined,
+  );
   const form = useRef<HTMLDivElement>(null);
-  const [browsing, setBrowsing] = useState(false);
+  const [browsing, setBrowsing] = useState(settings.aiInstallSource === "registry");
   const choose = select
     ? (id: string) => {
         onClose();

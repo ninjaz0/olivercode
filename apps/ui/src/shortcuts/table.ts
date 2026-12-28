@@ -1,4 +1,6 @@
 import { text } from "../app/text.ts";
+import { flow } from "../app/workflows.ts";
+import { words } from "../composer/text.ts";
 import { keyText as k } from "./text.ts";
 
 // Intersections of these bits are contexts where two bindings could compete.
@@ -23,6 +25,16 @@ const common = text.common,
 export const termActions = ([1, 2, 3, 4, 5, 6, 7, 8, 9] as const).map(
   (n) => `termAction${n}` as const,
 );
+export const formatShortcuts = [
+  ["bold", "formatBold", "Mod+Shift+B"],
+  ["italic", "formatItalic", "Mod+Alt+I"],
+  ["code", "formatCode", "Mod+`"],
+  ["heading", "formatHeading", "Mod+Alt+1"],
+  ["bullets", "formatBullets", "Mod+Shift+8"],
+  ["numbers", "formatNumbers", "Mod+Shift+7"],
+  ["quote", "formatQuote", "Mod+Shift+."],
+  ["fence", "formatFence", "Mod+Shift+K"],
+] as const;
 export const shortcuts = [
   row("new", text.newTask, common, "Mod+N"),
   row("scratch", text.scratch, common, "Mod+Alt+N"),
@@ -46,6 +58,11 @@ export const shortcuts = [
   row("send", k.send, doing, "Enter", compose | board),
   row("alternate", k.alternate, doing, "Mod+Shift+Enter", task),
   row("stash", text.stash, doing, "Mod+S", compose | approval),
+  row("promptHistory", flow.history, doing, "ArrowUp", compose | approval),
+  row("acceptSuggestion", flow.acceptLabel, doing, "Tab", compose | approval),
+  ...formatShortcuts.map(([style, id, chord]) =>
+    row(id, words.styles[style][1], words.format, chord, compose | approval),
+  ),
   row("voice", k.voice, doing, "Mod+Shift+D", compose | approval),
   row("model", k.model, doing, "Mod+Shift+M", compose | approval),
   row("prevAgent", k.prevAgent, doing, "", compose | approval),
@@ -70,6 +87,8 @@ export const shortcuts = [
   row("prevTurn", k.prevTurn, doing, "Alt+ArrowUp", work),
   row("nextTurn", k.nextTurn, doing, "Alt+ArrowDown", work),
   row("lastTurn", k.lastTurn, doing, "Alt+End", work),
+  row("orderUp", flow.orderUp, doing, "Alt+Shift+ArrowUp", sidebar),
+  row("orderDown", flow.orderDown, doing, "Alt+Shift+ArrowDown", sidebar),
   row("rename", k.rename, doing, "F2", sidebar),
   row("remove", k.remove, doing, "Delete", sidebar),
   row("undo", text.undo, doing, "Mod+Z"),

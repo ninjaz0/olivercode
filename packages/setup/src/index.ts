@@ -27,6 +27,7 @@ import { validateVariables } from "./policy.ts";
 import { loadPrograms, savePrograms } from "./preferences.ts";
 import {
   type Adapters,
+  argumentsReceipt,
   builtin,
   driverOf,
   findProgram,
@@ -69,12 +70,16 @@ export interface InstanceLaunch extends Launch {
   searchPath: string;
   integrity?: string;
   revision?: string;
+  boundary?: string;
   preferences: ModelChoice[];
   defaultModelId?: string;
+  fallbackModelId?: string;
   custom: boolean;
   envNames: string[];
 }
 export interface SetupOptions extends Probe {
+  permissionCeiling?: Task["permission"];
+  confirmedArguments?: WeakSet<object>;
   download: Downloader;
   binary?: Downloader;
   latest?: VersionReader;
@@ -225,6 +230,7 @@ export function createSetup(options: SetupOptions) {
   function snapshot(list: Program[]) {
     return structuredClone({
       agents: list.map(agentOf),
+      permissionCeiling: options.permissionCeiling,
       installs: [...active.values()].map((a) => a.event),
       updates,
     });
@@ -240,7 +246,12 @@ export function createSetup(options: SetupOptions) {
       return snapshot(list);
     });
   }
-  async function change(list: Program[], next: Program, patch: Record<string, string | null> = {}) {
+  async function change(
+    list: Program[],
+    next: Program,
+    patch: Record<string, string | null> = {},
+    confirmed = false,
+  ) {
     checkBusy();
     if (!migrated) throw new ServiceError("migration_pending");
     const index = list.findIndex((p) => p.agentId === next.agentId);
@@ -254,8 +265,10 @@ export function createSetup(options: SetupOptions) {
       if ((await impact(list, old.agentId)).tasks.some((t) => t.busy))
         throw new ServiceError("tasks_busy");
       next.revision = randomUUID();
+      next.boundary = randomUUID();
       next.lastModels = undefined;
       next.defaultModelId = undefined;
+      next.fallbackModelId = undefined;
     }
     const keys = new Map(Object.entries(next.envRefs ?? {}));
     for (const [name, value] of Object.entries(patch)) {
@@ -268,6 +281,7 @@ export function createSetup(options: SetupOptions) {
         Object.entries(patch).filter((pair): pair is [string, string] => pair[1] !== null),
       ),
     );
+    if (confirmed) next.argumentsReceipt = argumentsReceipt(next);
     validateProgram({ ...next, envRefs: Object.fromEntries(keys) }, system, false, options.managed);
     validateModels(next.models ?? []);
     if (
@@ -283,6 +297,19 @@ export function createSetup(options: SetupOptions) {
       if (next.models?.some((m) => m.id === next.defaultModelId && m.hidden))
         next.defaultModelId = undefined;
     }
+    if (
+      next.fallbackModelId &&
+      !models(next).some(
+        (m) =>
+          m.id === next.fallbackModelId &&
+          !m.hidden &&
+          ["reported", "selected"].includes(m.verification),
+      )
+    ) {
+      if (old?.fallbackModelId !== next.fallbackModelId) throw new ServiceError("unverified_model");
+      if (!next.models?.some((m) => m.id === next.fallbackModelId && !m.hidden))
+        next.fallbackModelId = undefined;
+    }
     if (Object.keys(patch).length)
       await storeVariables(vault, next, patch).catch(() => {
         throw new ServiceError("vault_failed");
@@ -296,6 +323,10 @@ export function createSetup(options: SetupOptions) {
             name: next.name,
             models: models(next),
             defaultModelId: next.defaultModelId,
+            fallbackModelId: next.fallbackModelId,
+            color: next.color,
+            loginMethod: next.loginMethod,
+            timeoutSeconds: next.timeoutSeconds,
           };
     await save(updated);
     if (runtimeChanged) {
@@ -530,6 +561,7 @@ export function createSetup(options: SetupOptions) {
 
   const service: Setup = {
     handlers: {
+      policy: async () => ({ permissionCeiling: options.permissionCeiling }),
       status: () => status(false),
       refresh: () => status(true),
       catalog: async ({ source, query }) => catalog(system, source, query),
@@ -574,6 +606,36 @@ export function createSetup(options: SetupOptions) {
       configure: (patch) =>
         serial(async (list) => {
           const p = structuredClone(find(list, patch.agentId));
+          if (patch.reset) {
+            const item = builtin(driverOf(p));
+            if (!item || p.registryId) throw new ServiceError("unknown_agent");
+            const remove = Object.fromEntries(Object.keys(p.envRefs ?? {}).map((k) => [k, null]));
+            // Preserve the login group and installation ownership. Never turn an
+            // isolated profile back into the user's shared default.
+            return change(
+              list,
+              {
+                ...p,
+                enabled: true,
+                path: undefined,
+                args: [...item.args],
+                argumentsReceipt: undefined,
+                models: undefined,
+                defaultModelId: undefined,
+                fallbackModelId: undefined,
+                loginMethod: undefined,
+                timeoutSeconds: undefined,
+                color: undefined,
+                receipt: p.path ? undefined : p.receipt,
+              },
+              remove,
+            );
+          }
+          if (patch.color !== undefined) p.color = patch.color;
+          if (patch.timeoutSeconds !== undefined) p.timeoutSeconds = patch.timeoutSeconds;
+          if (patch.loginMethod !== undefined) p.loginMethod = patch.loginMethod;
+          if (patch.fallbackModelId !== undefined)
+            p.fallbackModelId = patch.fallbackModelId ?? undefined;
           if (patch.name !== undefined && (p.driverId || !builtin(p.agentId)))
             p.name = patch.name.trim();
           if (patch.enabled !== undefined) p.enabled = patch.enabled;
@@ -591,7 +653,7 @@ export function createSetup(options: SetupOptions) {
           if (patch.models) p.models = structuredClone(patch.models);
           if (patch.defaultModelId !== undefined)
             p.defaultModelId = patch.defaultModelId ?? undefined;
-          return change(list, p, patch.env);
+          return change(list, p, patch.env, options.confirmedArguments?.delete(patch));
         }),
       testModel: ({ agentId, modelId }) =>
         serial(async (list) => {
@@ -629,6 +691,7 @@ export function createSetup(options: SetupOptions) {
               revision: randomUUID(),
             },
             input.env,
+            options.confirmedArguments?.delete(input),
           ),
         ),
       removeCustom: ({ agentId }) =>
@@ -689,7 +752,7 @@ export function createSetup(options: SetupOptions) {
   }
   return Object.assign(service, {
     installing: () => active.size > 0,
-    async rotateLogin(agentId: string, expected: Impact) {
+    async rotateLogin(agentId: string, expected: Impact, logout = false) {
       return serial(async (list) => {
         checkBusy();
         const current = await impact(list, agentId);
@@ -697,7 +760,14 @@ export function createSetup(options: SetupOptions) {
         if (current.tasks.some((t) => t.busy)) throw new ServiceError("tasks_busy");
         const next = list.map((p) =>
           current.agentIds.includes(p.agentId)
-            ? { ...p, revision: randomUUID(), lastModels: undefined, defaultModelId: undefined }
+            ? {
+                ...p,
+                revision: randomUUID(),
+                boundary: logout ? randomUUID() : p.boundary,
+                lastModels: undefined,
+                fallbackModelId: undefined,
+                defaultModelId: undefined,
+              }
             : p,
         );
         await save(next);
@@ -706,7 +776,13 @@ export function createSetup(options: SetupOptions) {
             reports.delete(p.agentId);
             verified.delete(p.agentId);
             const info = agents.get(p.agentId);
-            if (info) publish({ ...info, models: models(p), defaultModelId: undefined });
+            if (info)
+              publish({
+                ...info,
+                models: models(p),
+                defaultModelId: undefined,
+                fallbackModelId: undefined,
+              });
           }
       });
     },
@@ -769,15 +845,19 @@ export function createSetup(options: SetupOptions) {
             launches.push({
               ...launch,
               driverId: driverOf(p),
+              piRoot: driverOf(p) === "pi" ? dataDir : undefined,
               searchPath: search.path,
               integrity: p.registryId ? registryPlan(system, p.agentId).integrity : undefined,
               revision: p.revision,
+              boundary: p.boundary,
               preferences: p.models ?? [],
               extraModels: p.models
                 ?.filter((m) => verified.get(p.agentId)?.has(m.id))
                 .map((m) => m.id),
               restricted: !launch.modes,
               defaultModelId: p.defaultModelId,
+              fallbackModelId: p.fallbackModelId,
+              responseMs: p.timeoutSeconds !== undefined ? p.timeoutSeconds * 1000 : undefined,
               custom: info.source === "custom",
               envNames: info.envNames,
             });

@@ -56,6 +56,8 @@ export type ToolBinding = () => Promise<
   | undefined
 >;
 export interface Agent {
+  accountDigest?(): string | undefined;
+  checkSession?(sessionId: string, approval?: string): string | undefined;
   bindTools?(binding: ToolBinding): void;
   status(): Promise<AgentStatus>;
   login(methodId: string): Promise<void>;
@@ -94,6 +96,8 @@ export class AgentError extends Error {
     reason:
       | FailureReason
       | "login_required"
+      | "account_changed"
+      | "session_lost"
       | "quota_exhausted"
       | "fork_unavailable"
       | "unsupported_image"

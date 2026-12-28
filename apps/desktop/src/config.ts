@@ -4,7 +4,9 @@ import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { z } from "zod";
 
+const ceiling = z.enum(["ask", "edit", "auto", "all"]);
 export const Runtime = z.strictObject({
+  permissionCeiling: ceiling.optional(),
   dataDir: z.string().refine(isAbsolute),
   gitPath: z.string().refine(isAbsolute),
   builtinDir: z.string().refine(isAbsolute),
@@ -172,6 +174,10 @@ export function runtime(
   const realAI = packaged ? confirmed : process.env.OLIVERCODE_REAL_AI === "1";
   if (dirname(script) !== codeDir || !statSync(script).isFile()) throw new Error("missing_adapter");
   return Runtime.parse({
+    permissionCeiling: ceiling
+      .catch("ask")
+      .optional()
+      .parse(process.env.OLIVERCODE_PERMISSION_CEILING),
     dataDir,
     gitPath: packaged
       ? executable(join(codeDir, "git", "bin", process.platform === "win32" ? "git.exe" : "git"))
@@ -188,7 +194,7 @@ export function runtime(
   });
 }
 
-export function childEnvironment(dir: string) {
+export function childEnvironment(dir: string, source: NodeJS.ProcessEnv = process.env) {
   const env: Record<string, string> = { HOME: dir, USERPROFILE: dir, XDG_CONFIG_HOME: dir };
   for (const key of [
     "PATH",
@@ -205,7 +211,7 @@ export function childEnvironment(dir: string) {
     "DISPLAY",
     "XAUTHORITY",
   ]) {
-    const value = process.env[key];
+    const value = source[key];
     if (value) env[key] = value;
   }
   return env;
@@ -213,8 +219,20 @@ export function childEnvironment(dir: string) {
 
 // Keep engine and adapter policy independent. Never forward the entire host
 // environment or real user directories to the development adapter.
-export function engineEnvironment(dataDir: string) {
-  return childEnvironment(dataDir);
+export function engineEnvironment(dataDir: string, source: NodeJS.ProcessEnv = process.env) {
+  const env = childEnvironment(dataDir, source);
+  // Preparation runs in the utility process. Its Windows shell needs these
+  // standard paths even when no external AI adapter is enabled.
+  for (const [key, value] of Object.entries(source)) {
+    if (
+      value &&
+      /^(?:systemdrive|psmodulepath|programdata|program(?:files|w6432)(?:\(x86\))?|commonprogram(?:files|w6432)(?:\(x86\))?)$/i.test(
+        key,
+      )
+    )
+      env[key] = value;
+  }
+  return env;
 }
 export function adapterEnvironment(dir: string): Record<string, string> {
   return { ...childEnvironment(dir), ELECTRON_RUN_AS_NODE: "1" };

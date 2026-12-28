@@ -46,6 +46,12 @@ export const sections = {
 };
 export type Section = keyof typeof sections;
 export const words = {
+  richComposer: "带格式输入",
+  richHint: "可以给选中文字加格式、续写列表、预览排版。发送时保留原文。",
+  fixedContext: "固定显示对话还能容纳多少",
+  promptLinks: "用 OliverCode 打开提问链接",
+  protocolHint: "在这台电脑登记 olivercode://prompt。打开链接只填入草稿，由你决定是否发送。",
+  linkFailed: "没能更改提问链接设置，请重试。",
   dailyLimits: "小活的每日上限",
   dailyHint: "只统计额外请 AI 做小活的次数。每天零点重新计数。填 0 可停用这一项的额外调用。",
   usedToday: (calls: number) => `今天已用 ${calls} 次`,

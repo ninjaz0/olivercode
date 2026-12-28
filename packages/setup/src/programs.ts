@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, normalize, relative, sep, win32 } from "node:path";
@@ -11,6 +12,7 @@ import {
 import { claude, codex, type Launch } from "../../agents/src/config.ts";
 import { launchPlan } from "../../agents/src/process.ts";
 import { vendors } from "../../agents/src/vendors/index.ts";
+import { piArguments } from "../../agents/src/vendors/pi.ts";
 import { registryPath, registryPlan, verifyFile } from "./catalog.ts";
 import { mergeEnvironment, validateArgs, validateVariables } from "./policy.ts";
 import { type Runner, runWithSignal } from "./runtime.ts";
@@ -66,14 +68,20 @@ export interface Program {
   enabled: boolean;
   path?: string;
   args: string[];
+  argumentsReceipt?: string;
   // Legacy values only until the vault commit, or a short-lived launch copy.
   env: Record<string, string>;
   envRefs?: Record<string, string>;
   driverId?: string;
   profile?: string;
   revision?: string;
+  boundary?: string;
   models?: ModelChoice[];
   defaultModelId?: string;
+  fallbackModelId?: string;
+  color?: SetupAgent["color"];
+  loginMethod?: string;
+  timeoutSeconds?: number;
   registryId?: string;
   receipt?: string;
   updates?: UpdatePreferences;
@@ -96,6 +104,7 @@ export const driverOf = (p: Program) => p.driverId ?? p.agentId;
 export const groupOf = (p: Program) =>
   p.profile ?? (builtin(driverOf(p)) ? driverOf(p) : "unknown");
 export function profileKey(driver: string) {
+  if (driver === "pi") return "PI_CODING_AGENT_DIR";
   if (driver === "codex") return "CODEX_HOME";
   if (driver === "claude") return "CLAUDE_CONFIG_DIR";
 }
@@ -113,6 +122,11 @@ export async function profileEnv(p: Program, dir: string): Promise<Record<string
       throw new ServiceError("unsafe_path");
   }
   return { [key]: target };
+}
+export function argumentsReceipt(program: Program) {
+  return createHash("sha256")
+    .update(JSON.stringify([driverOf(program), program.path, program.args]))
+    .digest("hex");
 }
 export function validateProgram(
   program: Program,
@@ -133,8 +147,9 @@ export function validateProgram(
   )
     throw new ServiceError("invalid_argument");
   if (legacy) return;
-  validateArgs(args, program.agentId === "draft");
+  const unrecognized = validateArgs(args);
   const driver = builtin(driverOf(program));
+  if (driver?.id === "pi" && !piArguments(args)) throw new ServiceError("unsafe_argument");
   // These switches override persistent auto-approval or self-update settings.
   if (
     driver?.args.some((a) => ["--ask", "--approval-mode", "--no-auto-update"].includes(a)) &&
@@ -142,13 +157,16 @@ export function validateProgram(
   )
     throw new ServiceError("unsafe_argument");
   if (driver && managed && !program.registryId) {
-    const extra = args.slice(driver.args.length);
-    if (
-      !driver.args.every((value, i) => args[i] === value) ||
-      extra.some((a) => !["--no-color", "--stdio"].includes(a))
-    )
+    if (!driver.args.every((value, i) => args[i] === value))
       throw new ServiceError("unsafe_argument");
   }
+  if (
+    managed &&
+    program.agentId !== "draft" &&
+    unrecognized.length &&
+    argumentsReceipt(program) !== program.argumentsReceipt
+  )
+    throw new ServiceError("unknown_argument");
   validateVariables({ ...program.envRefs, ...env });
   if (path) checkBatch(path, args, system);
 }
@@ -301,11 +319,17 @@ export async function inspectProgram(
     configDir: program.profile
       ? join(await realpath(options.dataDir), "profiles", program.profile)
       : profileKey(driver)
-        ? join(options.system.homeDir, driver === "codex" ? ".codex" : ".claude")
+        ? driver === "pi"
+          ? join(options.system.homeDir, ".pi", "agent")
+          : join(options.system.homeDir, driver === "codex" ? ".codex" : ".claude")
         : undefined,
     removable: !!program.driverId || !builtin(agentId),
     argumentTarget: item?.adapter ? "adapter" : "cli",
     defaultModelId: program.defaultModelId,
+    fallbackModelId: program.fallbackModelId,
+    color: program.color,
+    loginMethod: program.loginMethod,
+    timeoutSeconds: program.timeoutSeconds,
     path: path ?? program.path,
     terminalLogin: false,
     pathChosen: !!program.path,

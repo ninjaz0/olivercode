@@ -50,6 +50,7 @@ export function displayOptions(
   options: ConfigOption[],
   choices: ModelChoice[],
   defaultId?: string,
+  fallbackId?: string,
 ) {
   if (!choices.length && !defaultId) return options;
   const prefs = new Map(choices.map((m, i) => [m.id, { ...m, i }]));
@@ -71,13 +72,21 @@ export function displayOptions(
         );
       })
       .filter((c) => !prefs.get(c.value)?.hidden)
-      .sort((a, b) => (prefs.get(a.value)?.i ?? Infinity) - (prefs.get(b.value)?.i ?? Infinity))
+      .sort(
+        (a, b) =>
+          Number(!!prefs.get(b.value)?.favorite) - Number(!!prefs.get(a.value)?.favorite) ||
+          (prefs.get(a.value)?.i ?? Infinity) - (prefs.get(b.value)?.i ?? Infinity),
+      )
       .map((c) => ({ ...c, name: prefs.get(c.value)?.label ?? c.name }));
     return {
       ...option,
       options: entries,
       currentValue:
-        defaultId && entries.some((c) => c.value === defaultId) ? defaultId : option.currentValue,
+        defaultId && entries.some((c) => c.value === defaultId)
+          ? defaultId
+          : defaultId && fallbackId && entries.some((c) => c.value === fallbackId)
+            ? fallbackId
+            : option.currentValue,
     };
   });
 }

@@ -1,7 +1,9 @@
 import { readdir } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { GitBranch, GitCommit, GitStatus, Task } from "@olivercode/contracts";
 import type { Snapshot } from "@olivercode/snapshots";
+import { hookDirectory } from "./hooks.ts";
+import { type Machine, machineSettings } from "./machine.ts";
 import {
   branchName,
   checkedOid,
@@ -19,6 +21,10 @@ import {
 } from "./process.ts";
 
 export interface Host {
+  dataDir?: string;
+  machine?: Machine;
+  author?: () => Repo["author"];
+  saveAuthor?: (author: NonNullable<Repo["author"]>) => Promise<void>;
   gitPath: string;
   isTrusted: (root: string) => Promise<boolean>;
   copyOwner: (root: string) => Promise<string | undefined>;
@@ -34,11 +40,14 @@ export interface Host {
 }
 export type Repo = {
   root: string;
+  key: string;
+  readOnly?: Extract<GitStatus, { kind: "git" }>["readOnly"];
   meta: string;
   common: string;
   stamp: string;
   settings: Map<string, string[]>;
   git: Git;
+  savedAuthor?: boolean;
   author?: { name: string; email: string };
 };
 export const get = (r: Repo, key: string) => r.settings.get(key)?.at(-1);
@@ -76,20 +85,32 @@ export async function checkRef(r: Repo, ref: string) {
     controlFile(r.meta, "ORIG_HEAD"),
   ]);
 }
-export async function repository(host: Host, git: Git, workDir: string): Promise<Repo> {
+export async function repository(
+  host: Host,
+  git: Git,
+  workDir: string,
+  inspect = false,
+): Promise<Repo> {
   const location = await discover(host, workDir);
   if (!location) fail("not_git");
   if (!location.allowed) fail("needs_root");
   const { root } = location;
+  let readOnly: Repo["readOnly"];
   let meta = join(root, ".git"),
     common = meta;
   if ((await stat(meta))?.isFile()) {
     const owner = await host.copyOwner(root);
-    if (!owner || !(await host.isTrusted(owner))) fail("unsupported_checkout");
+    if (owner && !(await host.isTrusted(owner))) fail("unsupported_checkout");
     const pointer = (await regular(meta, 65536))?.toString().trimEnd();
     if (!pointer?.startsWith("gitdir: ")) fail("unsupported_checkout");
+    if (/^[\\/]{2}|[\p{Cc}\p{Bidi_Control}]/u.test(pointer.slice(8))) fail("unsupported_checkout");
     meta = resolve(root, pointer.slice(8));
-    common = join(owner, ".git");
+    common = owner ? join(owner, ".git") : dirname(dirname(meta));
+    if (!owner) {
+      if (basename(common) !== ".git" || basename(dirname(meta)) !== "worktrees")
+        fail("unsupported_checkout");
+      readOnly = "external_worktree";
+    }
     if (
       !same(dirname(meta), join(common, "worktrees")) ||
       !same(
@@ -133,14 +154,20 @@ export async function repository(host: Host, git: Git, workDir: string): Promise
     "info/grafts",
     "refs/replace",
     "commondir",
-    "info/sparse-checkout",
   ]) {
     if (await stat(join(common, part))) fail("unsupported_checkout");
   }
-  if (await stat(join(meta, "config.worktree"))) fail("unsupported_checkout");
+  if (
+    (await stat(join(meta, "info", "sparse-checkout"))) ||
+    (await stat(join(meta, "config.worktree")))
+  )
+    readOnly ??= "sparse";
+  if ((await stat(join(root, ".gitmodules"))) || (await stat(join(common, "modules"))))
+    readOnly ??= "submodules";
   // Parse a bounded copy outside the checkout, without following include directives.
   const config = await regular(join(common, "config"));
   const settings = new Map<string, string[]>();
+  const filters = new Map<string, string>();
   const raw =
     config &&
     (await git.text(git.home, ["config", "--no-includes", "--file", "-", "--list", "-z"], {
@@ -151,6 +178,26 @@ export async function repository(host: Host, git: Git, workDir: string): Promise
     const split = line.indexOf("\n");
     const key = split < 0 ? line : line.slice(0, split);
     const value = split < 0 ? "true" : line.slice(split + 1);
+    if (/^include(?:if)?\./i.test(key)) {
+      readOnly ??= "included_config";
+      continue;
+    }
+    if (/^url\..*\.(?:insteadOf|pushInsteadOf)$/i.test(key)) {
+      readOnly ??= "rewrites";
+      continue;
+    }
+    if (
+      /^(?:core\.sparsecheckout(?:cone)?|extensions\.(?:worktreeconfig|relativeworktrees)|index\.sparse)$/i.test(
+        key,
+      )
+    ) {
+      if (!/^(false|off|no|0)$/i.test(value)) readOnly ??= "sparse";
+      continue;
+    }
+    if (/^filter\.lfs\.(?:required|clean|process|smudge)$/.test(key)) {
+      filters.set(key, key.endsWith(".required") ? "false" : "");
+      continue;
+    }
     if (
       /^(?:include(?:if)?\.|filter\.|url\.|gpg\.|diff\.external$|extensions\.(?!objectformat$)|core\.(?:worktree|attributesfile|excludesfile|sshcommand|alternateRefsCommand|gitproxy|fsmonitorhookversion)|diff\..*\.(?:command|textconv)|merge\..*\.driver|branch\..*\.mergeoptions|submodule\..*\.update)/i.test(
         key,
@@ -161,12 +208,41 @@ export async function repository(host: Host, git: Git, workDir: string): Promise
       fail("unsafe_config");
     settings.set(key, [...(settings.get(key) ?? []), value]);
   }
+  if (readOnly && !inspect) fail(readOnly);
+  const defaults = await machineSettings(git, host.machine);
+  for (const [key, value] of defaults) {
+    if (settings.has(key)) defaults.delete(key);
+    else settings.set(key, [value]);
+  }
+  git = git.configured(defaults).configured(filters);
   const name = settings.get("user.name")?.at(-1),
     email = settings.get("user.email")?.at(-1);
   const attributes = fingerprint(await stat(join(common, "info", "attributes")));
-  const stamp = digest([ids, config && digest(config), attributes, root, meta]);
-  const author = name && email && validAuthor(name, email) ? { name, email } : undefined;
-  return { root, meta, common, git, settings, stamp, author };
+  const saved = host.author?.();
+  const hasAuthor = !!(name && email && validAuthor(name, email));
+  const fallback = !hasAuthor && saved && validAuthor(saved.name, saved.email) ? saved : undefined;
+  const stamp = digest([
+    fallback,
+    [...defaults],
+    ids,
+    config && digest(config),
+    attributes,
+    root,
+    meta,
+  ]);
+  const author = hasAuthor && name && email ? { name, email } : fallback;
+  return {
+    root,
+    key: digest([ids, root, meta]),
+    meta,
+    common,
+    git,
+    settings,
+    stamp,
+    author,
+    savedAuthor: !!fallback,
+    readOnly,
+  };
 }
 export function validAuthor(name: string, email: string) {
   return (
@@ -215,10 +291,9 @@ export async function writable(r: Repo, operation: keyof typeof hooks, ownLock =
     if (await stat(join(r.meta, path))) fail("git_busy");
   }
   for (const key of r.settings.keys()) {
-    if (/^(?:hook\.|core\.hooksPath$)/i.test(key)) fail("hooks_required");
+    if (/^hook\./i.test(key)) fail("hooks_required");
     if (
-      ((operation === "commit" && key === "commit.gpgsign") ||
-        (operation === "push" && key === "push.gpgsign") ||
+      ((operation === "push" && key === "push.gpgsign") ||
         (operation === "refs" && key === "merge.verifysignatures")) &&
       !/^(false|no|0|off)$/i.test(get(r, key) ?? "")
     )
@@ -230,10 +305,19 @@ export async function writable(r: Repo, operation: keyof typeof hooks, ownLock =
     )
   )
     fail("unsafe_path");
-  const dir = join(r.common, "hooks");
+  const dir = hookDirectory(r);
   if (await stat(dir)) {
     await identity(dir);
-    for (const hook of hooks[operation]) if (await stat(join(dir, hook))) fail("hooks_required");
+    for (const name of hooks[operation]) {
+      const script = await stat(join(dir, name));
+      if (
+        script &&
+        (operation === "refs" ||
+          ["reference-transaction", "post-index-change"].includes(name) ||
+          (process.platform !== "win32" && !(script.mode & 0o111n)))
+      )
+        fail("hooks_required");
+    }
   }
 }
 export async function refs(r: Repo) {
@@ -324,6 +408,7 @@ export async function status(
   }
   return {
     kind: "git",
+    readOnly: r.readOnly,
     root: r.root,
     ...head,
     upstream,
@@ -333,6 +418,7 @@ export async function status(
     dirty,
     conflicted,
     checkedAt: Date.now(),
+    lastCommit: r.git.state?.last(r.key, "commit"),
     refreshedAt,
   };
 }

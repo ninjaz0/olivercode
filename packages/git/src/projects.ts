@@ -33,6 +33,7 @@ export async function project(
   git: Git,
   request: Input<"create"> | Input<"clone">,
   transfer: Transfer,
+  branch = "main",
 ) {
   const { parent, name } = request;
   checkName(name);
@@ -71,7 +72,7 @@ export async function project(
                 remote.url,
                 folder,
               ],
-              network(remote.protocol, transfer),
+              network(remote, transfer),
             )
             .catch(networkError);
           transfer.progress("checking");
@@ -85,7 +86,7 @@ export async function project(
             await git.run(folder, [
               "init",
               "--quiet",
-              "--initial-branch=main",
+              `--initial-branch=${branch}`,
               `--template=${git.home}`,
             ]);
         }

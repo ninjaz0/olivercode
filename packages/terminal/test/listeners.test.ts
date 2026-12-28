@@ -50,3 +50,15 @@ test("监听没变时不重新列出全部进程，端口或进程一变、点�
   await table(false);
   assert.equal(lists, 4);
 });
+
+test("列进程失败的结果不留着，下次重新查", async () => {
+  const rows = unixListeners("p8\ntIPv4\nn*:4200");
+  const results = [new Map<number, number>(), new Map([[8, 7]])];
+  const table = processTable({
+    ports: async () => rows,
+    processes: async () => results.shift() ?? assert.fail("多查了一次"),
+  });
+  assert.equal((await table(false)).parents.size, 0);
+  assert.equal((await table(false)).parents.get(8), 7);
+  assert.equal((await table(false)).parents.get(8), 7);
+});

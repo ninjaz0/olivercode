@@ -1,22 +1,26 @@
 import type { SnapshotProgress, Task, Turn } from "@olivercode/contracts";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useClient } from "../../app/client.tsx";
+import { useCopyPrompt } from "../../app/prompts.ts";
 import type { Panel } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp, useStore } from "../../app/store.ts";
 import { branch } from "../../app/taskActions.ts";
 import { text as appText } from "../../app/text.ts";
 import { useAction } from "../../composer/actions.ts";
+import { Thumbnail } from "../../composer/Thumbnail.tsx";
+import { words } from "../../composer/text.ts";
 import { DiffView } from "../../diff/DiffView.tsx";
 import { Button, Done, Icon, IconButton, LineCount, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import { VisualCard } from "../../render/VisualCard.tsx";
 import { bytes } from "../settings/catalog.ts";
 import { backupWarning } from "./Backup.tsx";
 import { CopyControl, canPut } from "./CopyActions.tsx";
 import { CopyAnswer } from "./CopyAnswer.tsx";
 import { copySelection } from "./clipboard.ts";
 import { openPanel } from "./integrations.tsx";
-import { LongText } from "./LongText.tsx";
+import { FindText, LongText } from "./LongText.tsx";
 import { responseLabel, stepLabel } from "./label.ts";
 import { MarkdownText, useCopy } from "./MarkdownText.tsx";
 import { Output } from "./Output.tsx";
@@ -53,6 +57,8 @@ function Prompt({
   canRewind: boolean;
 }) {
   const copy = useCopy();
+  const copyLink = useCopyPrompt();
+  const model = useApp((s) => s.tasks.get(entry.taskId)?.modelId);
   const attachments = entry.attachments?.map((file, i) => ({ file, key: `${entry.entryId}-${i}` }));
   return (
     <div className="me">
@@ -68,12 +74,12 @@ function Prompt({
                   key={key}
                   onClick={() => actions.open("files", file.path)}
                 >
-                  <Icon name="file" size="s" />
+                  <Thumbnail file={file} dir={actions.workDir} />
                   <PathLabel path={file.path} cwd={actions.workDir} />
                 </button>
               ) : (
                 <span className="f" key={key}>
-                  <Icon name="img" size="s" />
+                  <Thumbnail file={file} />
                   {t.picture}
                 </span>
               ),
@@ -83,6 +89,14 @@ function Prompt({
       </div>
       <span className="hvb">
         <IconButton icon="copy" label={t.copy} size="sm" onClick={() => void copy(entry.text)} />
+        {entry.text.trim() && (
+          <IconButton
+            icon="link"
+            label={words.copyLink}
+            size="sm"
+            onClick={() => void copyLink({ text: entry.text, model, taskId: entry.taskId })}
+          />
+        )}
         {canRewind && (
           <IconButton
             icon="undo"
@@ -269,12 +283,14 @@ function ReplyActions({
   entryId,
   text,
   messageId,
+  visual,
   save,
 }: {
   taskId: string;
   entryId: string;
   text: string;
   messageId?: string;
+  visual?: boolean;
   save?: () => void;
 }) {
   const client = useClient();
@@ -288,7 +304,7 @@ function ReplyActions({
   return (
     <>
       <div className="acts">
-        <CopyAnswer {...{ entryId, taskId, text, messageId }} />
+        <CopyAnswer {...{ entryId, taskId, text, messageId, visual }} />
         {read.button}
         {ready && side && (
           <IconButton
@@ -331,6 +347,7 @@ export function EntryRow({
   actions: EntryActions;
   searching: boolean;
 }) {
+  const match = useContext(FindText);
   switch (row.kind) {
     case "message": {
       if (row.entry.role === "user" || row.entry.role === "steering")
@@ -344,12 +361,17 @@ export function EntryRow({
         );
       return (
         <div className="oc-answer" data-reply={row.lastId} onCopy={copySelection}>
-          <MarkdownText text={row.text} />
+          {row.entry.visual ? (
+            <VisualCard visual={row.entry.visual} text={row.text} reveal={!!match} />
+          ) : (
+            <MarkdownText text={row.text} />
+          )}
           {showActions && (
             <ReplyActions
               taskId={row.entry.taskId}
               entryId={row.lastId}
               messageId={row.entry.messageId}
+              visual={!!row.entry.visual}
               text={row.text}
             />
           )}
@@ -525,6 +547,7 @@ export function End({
           taskId={task.taskId}
           entryId={answer.lastId}
           messageId={answer.entry.messageId}
+          visual={!!answer.entry.visual}
           text={answer.text}
           save={actions.save}
         />

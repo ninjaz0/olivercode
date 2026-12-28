@@ -275,3 +275,78 @@ test("simulation only inspects private home locations for the five providers", a
   );
   assert.ok(agents.every((agent) => !agent.version && agent.state !== "ready"));
 });
+
+test("系统弹窗逐个列出陌生选项，取消和含密钥的命令都不产生许可", async () => {
+  let allowed = false;
+  const dialogs: string[] = [];
+  const check = (args: string[], accept = false) =>
+    authorizeProgram(
+      {
+        service: "setup",
+        method: "addCustom",
+        input: { name: "测试", command: "sample", args, env: {} },
+      },
+      {
+        async status() {
+          return [];
+        },
+        async picked() {
+          return true;
+        },
+        async plan() {
+          throw new Error();
+        },
+        approvedArguments() {
+          allowed = true;
+        },
+        async confirm(_title, detail) {
+          dialogs.push(detail);
+          return accept;
+        },
+      },
+    );
+  await assert.rejects(check(["--locale", "zh-CN", "--verbose"]), { code: "cancelled" });
+  assert.match(
+    dialogs[0] ?? "",
+    /软件不认识这个参数，它可能让 AI 不再询问你。[\s\S]*1\. "--locale"[\s\S]*2\. "zh-CN"[\s\S]*3\. "--verbose"/,
+  );
+  await assert.rejects(check(["--secret=private-value"], true), { code: "secret_argument" });
+  assert.equal(dialogs.length, 1);
+  assert.equal(allowed, false);
+  await check(["--locale", "zh-CN"], true);
+  assert.equal(allowed, true);
+});
+
+test("重置内置 AI 先列出变量名和受影响任务，取消后不允许提交", async () => {
+  let shown = "";
+  await assert.rejects(
+    authorizeProgram(
+      { service: "setup", method: "configure", input: { agentId: "codex", reset: true } },
+      {
+        status: async () => [
+          SetupAgent.parse({
+            agentId: "codex",
+            name: "工作账号",
+            enabled: true,
+            state: "ready",
+            source: "builtin",
+            envNames: ["EXAMPLE_KEY"],
+          }),
+        ],
+        impact: async () => ["原任务"],
+        picked: async () => false,
+        plan: async () => {
+          throw new Error("unexpected");
+        },
+        confirm: async (title, detail) => {
+          shown = title + detail;
+          return false;
+        },
+      },
+    ),
+    { code: "cancelled" },
+  );
+  assert.match(shown, /恢复/);
+  assert.match(shown, /EXAMPLE_KEY/);
+  assert.match(shown, /原任务/);
+});

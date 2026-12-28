@@ -1,0 +1,260 @@
+.files-main {
+  position: relative;
+}
+.files-main .fv-quote {
+  position: absolute;
+  bottom: 14px;
+  right: 14px;
+  z-index: 2;
+  box-shadow: var(--pop);
+  background: var(--raise);
+}
+.fv-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  flex: none;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--bg2);
+  border-bottom: 1px solid var(--line2);
+  font-size: calc(12px * var(--file-text, 1));
+}
+.fv-bar :is(select, input) {
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 4px 6px;
+}
+.fv-picture {
+  background: var(--bg3);
+  padding: 12px;
+}
+.fv-picture img {
+  display: block;
+  margin: auto;
+}
+.fv-bar input[type="search"] {
+  flex: 1;
+}
+.fv-bar input[type="number"] {
+  width: 65px;
+}
+.fv-picture,
+.fv-paper {
+  scrollbar-gutter: stable;
+}
+.fv-paper {
+  background: var(--canvas);
+  padding: 12px;
+}
+.fv-paper canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-shadow: var(--pop);
+}
+.fv-text {
+  position: absolute;
+  inset: 0;
+  line-height: 1;
+  overflow: clip;
+  transform-origin: 0 0;
+  user-select: text;
+  --min-font-size: 1;
+  --scale-round-x: 1px;
+  --scale-round-y: 1px;
+}
+.fv-text :is(span, br) {
+  position: absolute;
+  color: transparent;
+  cursor: text;
+  white-space: pre;
+  user-select: text;
+  font-size: calc(var(--total-scale-factor) * var(--min-font-size) * var(--font-height, 0px));
+  transform-origin: 0 0;
+  transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1))
+    scale(calc(1 / var(--min-font-size)));
+}
+.fv-text .found {
+  background: color-mix(in srgb, var(--amber) 30%, transparent);
+}
+.fv-text ::selection {
+  background: color-mix(in srgb, var(--blue) 32%, transparent);
+}
+.fv-area {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: crosshair;
+  touch-action: none;
+  overflow: hidden;
+}
+.fv-area span {
+  position: absolute;
+  box-shadow: 0 0 0 50000px var(--scrim);
+  border: 2px solid var(--blue);
+  pointer-events: none;
+}
+.fv-address {
+  width: 145px;
+}
+.fv-grid {
+  display: block;
+  border-spacing: 0;
+  width: 100%;
+  position: relative;
+  font-size: calc(12px * var(--file-text, 1));
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.fv-row,
+.fv-columns {
+  display: block;
+  height: 30px;
+  position: absolute;
+  width: 100%;
+}
+.fv-row > *,
+.fv-columns > * {
+  font-weight: 400;
+  position: absolute;
+  display: block;
+  padding: 0 8px;
+  top: 0;
+  height: 30px;
+  line-height: 30px;
+  overflow: hidden;
+  white-space: pre;
+  text-overflow: ellipsis;
+  border-right: 1px solid var(--line2);
+  border-bottom: 1px solid var(--line2);
+}
+.fv-row > th,
+.fv-columns {
+  background: var(--bg2);
+  color: var(--ink2);
+  position: sticky;
+  text-align: center;
+  z-index: 1;
+}
+.fv-row > th {
+  left: 0;
+  width: 64px;
+}
+.fv-columns {
+  top: 0;
+  z-index: 2;
+}
+.fv-row > [data-selected="true"] {
+  background: var(--bluebg);
+  color: var(--blueink);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+.fv-article {
+  padding: 18px 20px;
+  font-size: calc(14px * var(--file-text, 1));
+  line-height: 1.75;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.fv-article :is(h3, p, pre) {
+  margin: 0 0 12px;
+  white-space: pre-wrap;
+}
+.fv-article img {
+  display: block;
+  max-width: 100%;
+  max-height: 620px;
+  border-radius: 8px;
+  margin: 0 auto 14px;
+}
+.fv-article .fv-scroll {
+  overflow: auto;
+  margin-bottom: 14px;
+}
+.fv-article table {
+  border-collapse: collapse;
+  min-width: 100%;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.93em;
+}
+.fv-article td {
+  border: 1px solid var(--line);
+  padding: 5px 9px;
+  min-width: 66px;
+  white-space: pre-wrap;
+}
+.fv-article tr:first-child,
+.fv-article pre {
+  background: var(--bg2);
+}
+.fv-article pre {
+  padding: 10px;
+  border-radius: 9px;
+}
+.fv-member {
+  position: absolute;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  height: 36px;
+  width: 100%;
+  border-bottom: 1px solid var(--line2);
+}
+.fv-member:hover {
+  background: var(--bg2);
+}
+.fv-member span {
+  white-space: nowrap;
+  font-size: 12px;
+}
+pre.fv-article {
+  white-space: pre-wrap;
+}
+.fv-media {
+  align-content: center;
+  gap: 16px;
+  padding: 10px;
+}
+.fv-media :is(audio, video) {
+  width: 100%;
+  max-height: 60vh;
+}
+.fv-media bdi {
+  overflow-wrap: anywhere;
+}
+.fv-markdown :is(ul, ol) {
+  padding-left: 22px;
+}
+.fv-markdown ul {
+  list-style: disc;
+}
+.fv-markdown blockquote {
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+}
+.fv-drawing {
+  position: relative;
+  margin: auto;
+}
+.fv-drawing canvas {
+  display: block;
+  width: 100%;
+}
+.fv-drawing.marking .fv-area span {
+  box-shadow: none;
+  border: 1px dashed var(--blue);
+  outline: 1px solid var(--bg);
+}
+.files-main:has(.fv-markup) .tl .btn {
+  display: none;
+}
+.fv-markup input {
+  flex: 1 1 82px;
+}

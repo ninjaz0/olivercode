@@ -98,6 +98,7 @@ export const t = {
   divider: {
     agent_changed: "换了 AI",
     context_cleared: "已清空上下文",
+    session_disconnected: "已断开 AI 会话",
     context_compacted: "已压缩上下文",
   },
 };

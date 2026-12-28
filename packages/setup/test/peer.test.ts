@@ -167,8 +167,8 @@ test("两个同名程序并行返回相同的会话号和额度名，仍按各�
   );
   const [first, second] = await Promise.all([a.newSession(), b.newSession()]);
   assert.notEqual(first, second);
-  await assert.rejects(a.resume(second), /login_required/);
-  await assert.rejects(b.resume(first), /login_required/);
+  await assert.rejects(a.resume(second), /session_lost/);
+  await assert.rejects(b.resume(first), /session_lost/);
   await a.setModel("two");
   assert.equal((await a.status()).configOptions[0]?.currentValue, "two");
   assert.equal((await b.status()).configOptions[0]?.currentValue, "one");

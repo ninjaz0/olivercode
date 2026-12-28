@@ -45,6 +45,7 @@ import {
 } from "./port.ts";
 import { endTree, startChild } from "./process.ts";
 import { transport } from "./transport.ts";
+import { accountDigest } from "./vendors/session.ts";
 
 const nativeUpdate = z.object({
   olivercode: z.object({ child: NativeHelper.omit({ sessionId: true }) }),
@@ -215,7 +216,7 @@ class AcpAgent implements Agent {
         if (this.info.capabilities.quota) this.emit({ type: "quota", quota: quotaOf(params) });
       })
       .onNotification("auth/status_update", ({ params }) => {
-        if (this.info.capabilities.authStatus) this.loginState(params.state);
+        if (this.info.capabilities.authStatus) this.loginState(params.state, params._meta);
       })
       .onRequest("session/request_permission", ({ params, signal }) => {
         if (!this.accepts(params.sessionId)) return { outcome: { outcome: "cancelled" as const } };
@@ -486,7 +487,15 @@ class AcpAgent implements Agent {
   private get rpc() {
     return this.connection.agent;
   }
-  private loginState(value: unknown) {
+  private account?: string;
+  accountDigest() {
+    return this.account;
+  }
+  private loginState(value: unknown, meta?: unknown) {
+    this.account =
+      value === "authenticated"
+        ? accountDigest(this.config.driverId ?? this.config.id, meta)
+        : undefined;
     this.info.login = LoginState.safeParse(value).data ?? "unknown";
     this.emit({ type: "login", login: this.info.login });
   }
@@ -501,7 +510,10 @@ class AcpAgent implements Agent {
   private async call(method: string, params: unknown) {
     const opening = startupMethods.has(method);
     const ms =
-      this.config.requestMs ?? (opening ? 90_000 : method === "authenticate" ? 600_000 : 15_000);
+      this.config.requestMs ??
+      (method === "authenticate"
+        ? 600_000
+        : (this.config.responseMs ?? (opening ? 90_000 : 15_000)));
     const deadline = new AbortController();
     const signal = AbortSignal.any([this.shutdown.signal, deadline.signal]);
     let timer: NodeJS.Timeout | undefined;
@@ -539,6 +551,10 @@ class AcpAgent implements Agent {
             .safeParse(error.data).data?.resetsAt;
           throw new AgentError("quota_exhausted", resetsAt);
         }
+        // The vendor answered and refused this conversation. A crash or a timeout
+        // is not a refusal: the same conversation can still be tried again.
+        if (method === "session/resume" || method === "session/load")
+          throw new AgentError("session_lost");
       }
       if (!this.child.pid) throw new AgentError("not_installed");
       throw new AgentError("agent_failed");
@@ -683,7 +699,7 @@ class AcpAgent implements Agent {
   }
   private async readAuth() {
     const state = await this.call("auth/status", {}).catch(() => undefined);
-    this.loginState(state?.state);
+    this.loginState(state?.state, state?._meta);
   }
   async status() {
     this.initialized ??= this.initialize();

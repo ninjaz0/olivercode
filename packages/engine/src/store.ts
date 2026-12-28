@@ -33,6 +33,10 @@ export interface Plan {
   commandId?: string;
   text: string;
   sessionId?: string;
+  // Also protect history copied into a new session (side question, fork or fallback).
+  sourceSession?: string;
+  challenge?: string;
+  approved?: string;
   cursor?: Cursor;
   fallbackText?: string;
   attachments?: Attachment[];

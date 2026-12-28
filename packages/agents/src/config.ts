@@ -23,6 +23,8 @@ export interface SessionModes {
 }
 
 export interface Launch {
+  driverId?: string;
+  piRoot?: string;
   id: string;
   mcp?: boolean;
   // Only for AIs the user added.
@@ -43,6 +45,7 @@ export interface Launch {
   minimumCliVersion?: string;
   stopMs?: number;
   requestMs?: number;
+  responseMs?: number;
 }
 export const codex = (cli: string, command = "codex-acp"): Launch => ({
   id: "codex",

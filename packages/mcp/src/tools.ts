@@ -1,4 +1,5 @@
 import { Answer } from "@olivercode/contracts";
+import { renderDefinition } from "@olivercode/render";
 import { z } from "zod";
 
 const label = (max: number) =>
@@ -45,6 +46,11 @@ const tools = {
     description: "查本任务的旧对话，从近到远。内容仅供参考。",
     schema: z.strictObject({ offset: z.int().min(0).max(100000).optional() }),
   },
+  [renderDefinition.name]: {
+    read: false,
+    description: renderDefinition.description,
+    schema: renderDefinition.input,
+  },
 };
 type Name = keyof typeof tools;
 export type Call = { [K in Name]: { name: K; args: z.infer<(typeof tools)[K]["schema"]> } }[Name];
@@ -62,7 +68,13 @@ export function declarations(access: Access) {
         target: "draft-7",
         io: "input",
       });
-      return { name, description, inputSchema, annotations: { readOnlyHint: read } };
+      // A discriminated union emits oneOf. MCP also needs an object at the root.
+      return {
+        name,
+        description,
+        inputSchema: { ...inputSchema, type: "object" },
+        annotations: { readOnlyHint: read },
+      };
     });
 }
 const params = z.object({ name: z.string(), arguments: z.unknown().optional() });

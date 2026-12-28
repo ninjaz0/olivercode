@@ -1,9 +1,15 @@
-import { createContext, useContext, useMemo, useState } from "react";
+import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
 import { t } from "./text.ts";
 
 export const FindText = createContext<{ term: string; occurrence: number } | undefined>(undefined);
 const size = 16384;
-export function LongText({ text }: { text: string }) {
+export function LongText({
+  text,
+  renderSlice,
+}: {
+  text: string;
+  renderSlice?: (start: number, end: number) => ReactNode;
+}) {
   const [page, setPage] = useState(0);
   const pages = Math.ceil(text.length / size);
   const target = useContext(FindText);
@@ -46,6 +52,8 @@ export function LongText({ text }: { text: string }) {
             <mark>{text.slice(position, position + target.term.length)}</mark>
             {text.slice(position + target.term.length, start(at + 1))}
           </>
+        ) : renderSlice ? (
+          renderSlice(start(at), start(at + 1))
         ) : (
           text.slice(start(at), start(at + 1))
         )}

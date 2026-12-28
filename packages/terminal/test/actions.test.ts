@@ -9,6 +9,14 @@ import { type EngineEvent, type ProjectAction, Task, TerminalApi } from "@oliver
 import { candidates, preview } from "../src/actions.ts";
 import { createTerminals, loginShell } from "../src/index.ts";
 
+// Without these PowerShell needs half a minute to start.
+const standard = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) =>
+    /^(?:windir|systemdrive|comspec|pathext|temp|tmp|psmodulepath|programdata|programfiles|localappdata|appdata)$/i.test(
+      key,
+    ),
+  ),
+);
 export async function fixture(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "操作 空格-")));
   const workDir = join(root, "副本");
@@ -56,6 +64,7 @@ export async function fixture(t: TestContext) {
     shell: {
       ...shell,
       env: {
+        ...(process.platform === "win32" ? standard : {}),
         HOME: root,
         USERPROFILE: root,
         SystemRoot: process.env.SystemRoot,
@@ -182,21 +191,21 @@ test("目录、设置变化和重复点击会阻止运行，只在副本启动�
   await start((await plan("keep")).planId, "keep");
   for (
     let i = 0;
-    i < 200 && (!existsSync(join(workDir, "keep")) || !existsSync(join(workDir, "marker")));
+    i < 1200 && (!existsSync(join(workDir, "keep")) || !existsSync(join(workDir, "marker")));
     i++
   )
     await delay(25);
   assert.equal(await readFile(join(workDir, "marker"), "utf8"), "ok");
   assert.equal(existsSync(join(projectDir, "marker")), false);
   update({ box: "settled" });
-  for (let i = 0; i < 200 && (await api.list({})).terminals.length > 1; i++) await delay(25);
+  for (let i = 0; i < 1200 && (await api.list({})).terminals.length > 1; i++) await delay(25);
   assert.deepEqual(
     (await api.list({})).terminals.map((s) => s.terminalId),
     ["keep"],
   );
   remove();
   await assert.rejects(api.history(at), /task_changed/);
-  for (let i = 0; i < 200 && (await api.list({})).terminals.length; i++) await delay(25);
+  for (let i = 0; i < 1200 && (await api.list({})).terminals.length; i++) await delay(25);
   assert.deepEqual((await api.list({})).terminals, []);
 });
 
@@ -220,7 +229,7 @@ test("无输出的专属操作也能列出监听端口，发现期间没有任�
   const { instance } = await api.runAction({ ...run, planId });
   assert.ok(instance);
   const current = async () => (await api.list({})).terminals[0]?.services?.[0];
-  for (let i = 0; i < 200 && !(await current()); i++) await delay(25);
+  for (let i = 0; i < 1200 && !(await current()); i++) await delay(25);
   const info = await current();
   assert.ok(info?.stopId);
   assert.equal(info.port, Number(await readFile(join(workDir, "port"), "utf8")));

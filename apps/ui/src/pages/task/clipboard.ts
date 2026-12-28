@@ -38,6 +38,12 @@ function append(parent: HTMLElement, source: Node) {
     source.matches("svg,script,style,iframe,input,.acts,.hvb")
   )
     return;
+  if (source.matches(".oc-formula[data-source]")) {
+    const code = document.createElement("code");
+    code.textContent = source.getAttribute("data-source");
+    parent.append(code);
+    return;
+  }
   const link = source.matches(".oc-link");
   if (source.matches("button") && !link) return;
   const name = link ? "a" : source.localName;
@@ -85,6 +91,7 @@ export function rich(source: Node): RichText {
   return { html: root.innerHTML, plain };
 }
 export function copySelection(e: ClipboardEvent<HTMLElement>) {
+  if (e.defaultPrevented) return;
   const selection = window.getSelection();
   if (!selection?.rangeCount || selection.isCollapsed) return;
   const range = selection.getRangeAt(0);

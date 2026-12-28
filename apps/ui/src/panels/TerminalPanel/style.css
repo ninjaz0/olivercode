@@ -344,3 +344,11 @@
 .term-candidate:hover {
   background: var(--bg3);
 }
+/* The header is dark in every theme, unlike the surfaces .btn is made for. */
+.term-peek .ph .btn {
+  color: inherit;
+  background: transparent;
+}
+.term-peek .ph .btn:hover {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}

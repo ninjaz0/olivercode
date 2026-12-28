@@ -4,14 +4,16 @@ import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { useClient } from "../../app/client.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { useFormatted } from "../../render/Formula.tsx";
 import { CopyTable } from "./CopyAnswer.tsx";
 import { LongText } from "./LongText.tsx";
 import { t } from "./text.ts";
 import { safeUrl } from "./timeline.ts";
 export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
+  const formatted = useFormatted(text);
   const { shell } = useClient();
   const toast = useToast();
-  if (text.length > 32768) return <LongText text={text} />;
+  if (text.length > 32768) return <LongText text={text} renderSlice={formatted.page} />;
   return (
     <div className="say oc-say">
       <Markdown
@@ -37,12 +39,12 @@ export const MarkdownText = memo(function MarkdownText({ text }: { text: string 
             );
           },
           img: ({ alt }) => <>{alt}</>,
-          code: ({ children }) => <code className="m">{children}</code>,
+          code: formatted.code,
           h1: ({ children }) => <h3>{children}</h3>,
           h2: ({ children }) => <h3>{children}</h3>,
         }}
       >
-        {text}
+        {formatted.markdown}
       </Markdown>
     </div>
   );

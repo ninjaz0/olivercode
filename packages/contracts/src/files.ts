@@ -35,6 +35,13 @@ export const FileContent = z.discriminatedUnion("kind", [
 ]);
 export type FileContent = z.infer<typeof FileContent>;
 const at = { projectDir: id, path: id };
+// projectDir is the task's actual workDir, including for a separate copy.
+// A handle belongs to the opening window and one version of one regular file.
+// A changed file invalidates the handle. Never use a range or version as a write base.
+export const previewChunk = 1024 * 1024;
+const ticket = { ...at, handle: z.uuid(), version: id };
+export const FilePreview = z.strictObject({ ...ticket, size: time });
+export type FilePreview = z.infer<typeof FilePreview>;
 export const FilesApi = {
   methods: {
     list: {
@@ -50,6 +57,30 @@ export const FilesApi = {
       output: z.object({ paths: z.array(id) }),
     },
     read: { input: z.strictObject(at), output: FileContent },
+    openPreview: { input: z.strictObject(at), output: FilePreview },
+    readRange: {
+      input: z.strictObject({
+        ...ticket,
+        offset: time,
+        length: z.int().positive().max(previewChunk),
+      }),
+      output: z.strictObject({
+        data: z.base64().max(4 * Math.ceil(previewChunk / 3)),
+        eof: z.boolean(),
+      }),
+    },
+    closePreview: { input: z.strictObject(ticket), output: done },
+    // The service chooses an unused sibling. Only a complete text draft has a write hash.
+    saveCopy: {
+      input: z.strictObject({
+        ...at,
+        baseHash: z.string().regex(/^[0-9a-f]{64}$/),
+        text: z.string().max(16777216),
+        encoding: TextEncoding,
+        eol: z.enum(["lf", "crlf"]),
+      }),
+      output: z.strictObject({ path: id }),
+    },
     write: {
       input: z.strictObject({
         ...at,

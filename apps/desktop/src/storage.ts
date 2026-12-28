@@ -6,7 +6,7 @@ import { AppSettings, type Service, ServiceError, type SettingsApi } from "@oliv
 import type { z } from "zod";
 import { endpoints } from "./wire.ts";
 
-export async function atomic(path: string, content: string) {
+export async function atomic(path: string, content: string | Uint8Array) {
   const temp = join(dirname(path), `.oc-${randomUUID()}.tmp`);
   const file = await open(temp, "wx", 0o600);
   try {

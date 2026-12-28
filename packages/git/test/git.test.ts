@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readdir,
@@ -17,9 +18,12 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { GitApi } from "@olivercode/contracts";
 import { Snapshots } from "@olivercode/snapshots";
+import { connection } from "../src/access.ts";
 import { commit, commitPlan } from "../src/commit.ts";
 import { createGit, type GitHost } from "../src/index.ts";
+import { preparationCommand } from "../src/prepare.ts";
 import { Git, run } from "../src/process.ts";
+import { network } from "../src/remote.ts";
 import { repository } from "../src/repo.ts";
 
 const win = process.platform === "win32";
@@ -164,7 +168,20 @@ test("首次提交、部分删除、作者、旧计划和不可信配置", async
   assert.equal(git("show", "HEAD:另外"), "留着");
   assert.equal(git("ls-files", "已有"), "");
   await write(".git/hooks/pre-commit", "exit 0");
-  await assert.rejects(api.commitPlan(at), { code: "hooks_required" });
+  if (win) {
+    const guarded = await api.commitPlan(at);
+    assert.equal(guarded.hooks?.[0]?.name, "pre-commit");
+    await assert.rejects(
+      api.commit({
+        ...at,
+        ...version(guarded),
+        author,
+        picks: [{ path: "另外", version: "picked" }],
+        message: "未同意",
+      }),
+      { code: "hooks_required" },
+    );
+  } else await assert.rejects(api.commitPlan(at), { code: "hooks_required" });
   git("config", "filter.bad.clean", "echo no");
   await assert.rejects(api.status(at), { code: "unsafe_config" });
 });
@@ -583,4 +600,745 @@ test("缺少 Git 和进程超时使用稳定错误，不回传子进程文字", 
     }),
     { code: "timeout", message: "timeout" },
   );
+});
+
+test("白名单按系统、全局、仓库优先级取值，随附 Git 可单独工作", async (t) => {
+  const { parent, host, api, at, git, seed, write, cmd } = await fixture(t);
+  await seed();
+  const systemConfig = join(parent, "system");
+  host.machine = { home: parent, systemConfig };
+  await writeFile(
+    systemConfig,
+    "[core]\n autocrlf = true\n[user]\n name = System\n email = system@example.invalid\n[init]\n defaultBranch = first\n",
+  );
+  await writeFile(
+    join(parent, ".gitconfig"),
+    '[user]\n name = Global\n[core]\n excludesFile = ~/ignore\n[alias]\n danger = !echo bad\n[filter "danger"]\n clean = false\n[credential]\n helper = !false\n',
+  );
+  await writeFile(join(parent, "ignore"), "omit\n");
+  await write("omit", "skip");
+  const created = await api.create({ parent, name: "initial", git: true, ...operation() });
+  assert.equal(cmd(created.projectDir, "branch", "--show-current"), "first");
+  await write("说明.txt", "改动\r\n");
+  const plan = await api.commitPlan(at);
+  assert.deepEqual(plan.author, { name: "Global", email: "system@example.invalid" });
+  assert.deepEqual(
+    plan.files.map((x) => x.path),
+    ["说明.txt"],
+  );
+  const pick = { path: "说明.txt", version: "whole" as const };
+  assert.equal((await api.commitFile({ ...at, ...version(plan), pick })).after, "改动\n");
+  git("config", "core.autocrlf", "false");
+  git("config", "user.name", "Local");
+  const local = await api.commitPlan(at);
+  assert.equal(local.author?.name, "Local");
+  assert.equal((await api.commitFile({ ...at, ...version(local), pick })).after, "改动\r\n");
+});
+test("三种 autocrlf、显式属性和无设置兜底都按实际提交内容预览", async (t) => {
+  const { parent, host, api, at, git, seed, write, workDir } = await fixture(t);
+  await seed();
+  host.machine = { home: parent, systemConfig: join(parent, "system") };
+  await writeFile(join(parent, "system"), "");
+  const path = "说明.txt";
+  const next = "一\r\n改动\r\n三\r\n";
+  await write(path, "一\n二\n三\n");
+  git("commit", "-qam", "旧内容");
+  await write(path, next);
+  for (const [crlf, attr, expected] of [
+    ["true", "", "lf"],
+    ["input", "", "lf"],
+    ["false", "", "crlf"],
+    ["false", "text", "lf"],
+    ["true", "-text", "crlf"],
+    ["false", "text eol=crlf", "lf"],
+    ["", "text eol=lf", "lf"],
+    ["", "", "lf"],
+  ] as const) {
+    await writeFile(join(parent, ".gitconfig"), crlf ? `[core]\n autocrlf = ${crlf}\n` : "");
+    await write(".gitattributes", attr ? `*.txt ${attr}\n` : "");
+    const p = await api.commitPlan(at);
+    const pick = { path, version: "whole" as const };
+    const args = { ...at, ...version(p) };
+    const f = p.files.find((f) => f.path === path);
+    assert.equal(f?.keepEndings, !crlf && !attr ? "LF" : undefined, crlf + attr);
+    const preview = await api.commitFile({ ...args, pick });
+    assert.equal(preview.after, expected === "lf" ? next.replaceAll("\r", "") : next, crlf + attr);
+    if (!crlf && !attr) {
+      assert.equal(
+        (await api.commitFile({ ...args, pick: { ...pick, useDiskEndings: true } })).after,
+        next,
+      );
+      await api.commit({ ...args, picks: [pick], author, message: "只改一行" });
+      assert.match(git("diff", "--numstat", "HEAD^", "HEAD"), /^1\t1\t/);
+      assert.equal(await readFile(join(workDir, path), "utf8"), next);
+    }
+  }
+  await write(path, "一\r\n二\n三\n");
+  assert.equal(
+    (await api.commitPlan(at)).files.find((f) => f.path === path)?.keepEndings,
+    undefined,
+  );
+  await write(path, "一\r\n二\r\n三\r\n");
+  git("commit", "-qam", "换成 CRLF");
+  await write(path, "一\n修改\n三\n");
+  const p = await api.commitPlan(at);
+  assert.equal(p.files.find((f) => f.path === path)?.keepEndings, "CRLF");
+  assert.equal(
+    (await api.commitFile({ ...at, ...version(p), pick: { path, version: "whole" } })).after,
+    "一\r\n修改\r\n三\r\n",
+  );
+});
+
+test("系统 autocrlf 和无设置时整份暂存都只提交改过的一行，磁盘保留 CRLF", async (t) => {
+  const { parent, host, api, at, env, git, seed, write, workDir } = await fixture(t);
+  await seed();
+  const systemConfig = join(parent, "system");
+  host.machine = { home: parent, systemConfig };
+  const path = "说明.txt";
+  await write(path, "第一行\n第二行\n第三行\n");
+  git("commit", "-qam", "起点");
+  for (const staged of [false, true]) {
+    await writeFile(systemConfig, staged ? "" : "[core]\n autocrlf = true\n");
+    const line = staged ? "暂存的内容" : "修改的内容";
+    const disk = `第一行\r\n${line}\r\n第三行\r\n`;
+    await write(path, disk);
+    if (staged) git("add", "--", path);
+    const plan = await api.commitPlan(at);
+    const file = plan.files.find((f) => f.path === path);
+    assert.equal(file?.picked, staged);
+    assert.equal(file?.working, !staged);
+    assert.equal(file?.keepEndings, staged ? "LF" : undefined);
+    const args = { ...at, ...version(plan) };
+    const pick = { path, version: "whole" as const };
+    const expected = disk.replaceAll("\r", "");
+    assert.equal((await api.commitFile({ ...args, pick })).after, expected);
+    if (staged) {
+      const changed = await api.commitFile({ ...args, pick: { ...pick, useDiskEndings: true } });
+      assert.equal(changed.after, disk);
+    }
+    await api.commit({ ...args, picks: [pick], author, message: line });
+    assert.match(git("diff", "--numstat", "HEAD^", "HEAD", "--", path), /^1\t1\t/);
+    for (const ref of [`HEAD:${path}`, `:${path}`]) {
+      const bytes = execFileSync(gitPath, ["cat-file", "blob", ref], { cwd: workDir, env });
+      assert.deepEqual(bytes, Buffer.from(expected));
+    }
+    assert.equal(await readFile(join(workDir, path), "utf8"), disk);
+  }
+});
+
+test("暂存版混用换行时，整份仍与上次提交比较，已挑好的部分保持原样", async (t) => {
+  const { api, at, git, seed, write } = await fixture(t);
+  await seed();
+  const path = "说明.txt";
+  const staged = "取消\r\n保存\n";
+  await write(path, staged);
+  git("add", "--", path);
+  await write(path, "取消\r\n继续\r\n");
+  const plan = await api.commitPlan(at);
+  const entry = plan.files.find((f) => f.path === path);
+  assert.ok(entry?.picked && entry.working);
+  assert.equal(entry.keepEndings, "LF");
+  const preview = (choice: "whole" | "picked") =>
+    api.commitFile({ ...at, ...version(plan), pick: { path, version: choice } });
+  assert.equal((await preview("picked")).after, staged);
+  assert.equal((await preview("whole")).after, "取消\n继续\n");
+});
+
+test("没有 Git 作者时由应用记住，重开带出，项目设置优先", async (t) => {
+  const { api, host, git, seed, at, write } = await fixture(t);
+  await seed();
+  await write("已有", "第二版");
+  let saved: typeof author | undefined;
+  host.saveAuthor = async (a) => {
+    saved = a;
+  };
+  host.author = () => saved;
+  const plan = await api.commitPlan(at);
+  assert.equal(plan.author, undefined);
+  await api.commit({
+    ...at,
+    ...version(plan),
+    picks: [{ path: "已有", version: "whole" }],
+    message: "新版本",
+    author,
+  });
+  assert.deepEqual(saved, author);
+  const next = await createGit(host);
+  t.after(() => next.close());
+  const after = await next.handlers.commitPlan(at);
+  assert.deepEqual(after.author, author);
+  assert.equal(after.savedAuthor, true);
+  assert.doesNotMatch(git("config", "--local", "--list"), /user\.(name|email)/);
+  git("config", "user.name", "Project");
+  git("config", "user.email", "local@example.invalid");
+  assert.equal((await next.handlers.commitPlan(at)).author?.name, "Project");
+});
+
+test("项目脚本展示内容，记住、收回和跳过都按脚本版本生效", async (t) => {
+  const { api, git, seed, at, workDir, write } = await fixture(t);
+  await seed();
+  const dir = join(workDir, ".husky", "_");
+  await mkdir(dir, { recursive: true });
+  git("config", "core.hooksPath", ".husky/_");
+  await write(".husky/pre-commit", "echo reviewed\n");
+  await write(".husky/_/h", "echo setup\n");
+  await write(".husky/_/pre-commit", "#!/bin/sh\necho ok >> .git/ran\n");
+  await chmod(join(dir, "pre-commit"), 0o755);
+  const submit = async (hookChoice?: "run" | "remember" | "skip") => {
+    const p = await api.commitPlan(at);
+    return api.commit({
+      ...at,
+      ...version(p),
+      author,
+      message: "测试",
+      picks: [{ path: "已有", version: "whole" }],
+      hookChoice,
+    });
+  };
+  await write("已有", "2");
+  const p = await api.commitPlan(at);
+  assert.equal(p.hooks?.[0]?.dependencies.length, 2);
+  assert.match(p.hooks?.[0]?.content ?? "", /echo ok/);
+  await assert.rejects(submit(), { code: "hooks_required" });
+  assert.equal(existsSync(join(workDir, ".git", "ran")), false);
+  await submit("remember");
+  assert.equal((await api.commitPlan(at)).hooks?.[0]?.approved, true);
+  await write("已有", "3");
+  await submit();
+  const grants = await api.permissions({});
+  assert.equal(grants.permissions.length, 1);
+  await api.revoke({ id: grants.permissions[0]?.id ?? "" });
+  await write("已有", "4");
+  await assert.rejects(submit(), { code: "hooks_required" });
+  await submit("remember");
+  await write(".husky/pre-commit", "echo changed\n");
+  await write("已有", "5");
+  await assert.rejects(submit(), { code: "hooks_required" });
+  assert.equal((await submit("skip")).hookResult, "skipped");
+  assert.equal((await readFile(join(workDir, ".git", "ran"), "utf8")).trim().split("\n").length, 3);
+});
+test("脚本拒绝、改动文件、取消与缺少签名工具不会产生额外提交", async (t) => {
+  const { api, git, seed, at, workDir, write, service } = await fixture(t);
+  const head = await seed();
+  await write("已有", "2");
+  const path = ".git/hooks/pre-commit";
+  const script = async (text: string) => {
+    await write(path, `#!/bin/sh\n${text}\n`);
+    await chmod(join(workDir, path), 0o755);
+  };
+  const op = operation();
+  const submit = async (sign = false) =>
+    api.commit({
+      ...op,
+      ...at,
+      ...version(await api.commitPlan(at)),
+      author,
+      message: "提交",
+      picks: [{ path: "已有", version: "whole" }],
+      hookChoice: "run",
+      sign,
+    });
+  await script("exit 1");
+  await assert.rejects(submit(), { code: "hook_rejected" });
+  await script("echo changed > changed");
+  await assert.rejects(submit(), { code: "hook_changed" });
+  assert.equal(existsSync(join(workDir, "changed")), true);
+  await script("echo bad > no");
+  const off = service.subscribe((e) => {
+    if (e.type === "progress" && e.phase === "hooks") void api.cancel(op);
+  });
+  await assert.rejects(submit(), { code: "cancelled" });
+  off();
+  assert.equal(existsSync(join(workDir, "no")), false);
+  await rm(join(workDir, path));
+  git("config", "commit.gpgSign", "true");
+  assert.equal((await api.commitPlan(at)).signing, true);
+  await assert.rejects(submit(), { code: "signing_required" });
+  await assert.rejects(submit(true), { code: "signing_required" });
+  assert.equal(git("rev-parse", "HEAD"), head);
+});
+test("运行上传前脚本时只传计划里的分支，项目拒绝后没有上传", async (t) => {
+  const { api, git, seed, at, workDir, write, parent, cmd } = await fixture(t);
+  await seed();
+  const target = join(parent, "upload.git");
+  cmd(parent, "init", "-q", "--bare", target);
+  git("remote", "add", "origin", target);
+  await write(".git/hooks/pre-push", "#!/bin/sh\ncat > .git/line\nexit 1\n");
+  await chmod(join(workDir, ".git", "hooks", "pre-push"), 0o755);
+  const plan = await api.pushPlan({ ...at, ...operation(), ...version(await api.pushTarget(at)) });
+  assert.equal(plan.hooks?.[0]?.name, "pre-push");
+  await assert.rejects(api.push({ ...at, ...operation(), ...version(plan), hookChoice: "run" }), {
+    code: "hook_rejected",
+  });
+  assert.match(await readFile(join(workDir, ".git", "line"), "utf8"), /^refs\/heads\/main /);
+  assert.equal(cmd(target, "for-each-ref"), "");
+  await write("dirty", "before\n");
+  await write(".git/hooks/pre-push", "#!/bin/sh\necho after > dirty\n");
+  const changed = await api.pushPlan({
+    ...at,
+    ...operation(),
+    ...version(await api.pushTarget(at)),
+  });
+  await assert.rejects(
+    api.push({ ...at, ...operation(), ...version(changed), hookChoice: "run" }),
+    {
+      code: "hook_changed",
+    },
+  );
+  assert.equal((await readFile(join(workDir, "dirty"), "utf8")).trim(), "after");
+  assert.equal(cmd(target, "for-each-ref"), "");
+});
+
+test("只让 Git 按主机使用假助手，不执行配置命令，禁止携带登录跳转", async (t) => {
+  const { host, parent, api } = await fixture(t);
+  const helper = join(parent, "helper"),
+    log = join(parent, "calls");
+  const sys = join(parent, "system");
+  await writeFile(sys, "");
+  host.machine = {
+    home: parent,
+    systemConfig: sys,
+    installedGit: gitPath,
+    helpers: { manager: helper, gh: helper, osxkeychain: helper },
+  };
+  await writeFile(
+    helper,
+    `#!/bin/sh\necho "$1" >> '${log.replaceAll("\\", "/")}'\necho quit=true\n`,
+    { mode: 0o755 },
+  );
+  const url = "https://example.invalid/team/x";
+  const config = join(parent, ".gitconfig");
+  await writeFile(
+    config,
+    '[credential "https://example.invalid"]\n helper=manager\n[credential "https://other.invalid"]\n helper=!echo not-allowed\n',
+  );
+  const offer = await api.connection({ ...operation(), url });
+  assert.equal(offer.helper, "Git Credential Manager");
+  assert.equal(
+    (await api.connection({ ...operation(), url: "https://other.invalid/team/x" })).helper,
+    undefined,
+  );
+  assert.equal(existsSync(log), false);
+  const git = new Git(gitPath, await mkdtemp(join(parent, "empty-")));
+  const transfer = { signal: new AbortController().signal, progress: () => {} };
+  const grant = (await connection(host, git, url, transfer, parent)).grant("once");
+  const opts = network({ url, protocol: "https" }, { ...transfer, access: grant });
+  const input = "protocol=https\nhost=example.invalid\n\n";
+  await git.run(git.home, ["credential", "fill"], { ...opts, input, accept: [128] });
+  assert.equal((await readFile(log, "utf8")).trim(), "get");
+  await git.run(git.home, ["credential", "fill"], {
+    ...opts,
+    input: input.replace("example", "other"),
+    accept: [128],
+  });
+  assert.equal((await readFile(log, "utf8")).trim(), "get");
+  assert.equal(
+    await git.text(git.home, ["config", "--get", "http.followRedirects"], opts),
+    "false",
+  );
+  for (const [name, label] of [
+    ["!gh auth git-credential", "GitHub CLI"],
+    ["osxkeychain", "macOS 钥匙串"],
+  ]) {
+    await writeFile(config, `[credential]\n helper=${name}\n`);
+    assert.equal((await api.connection({ ...operation(), url })).helper, label);
+  }
+});
+test("假 SSH 只连接本机临时仓库，明确确认指纹后才登录，换指纹和收回会重问", async (t) => {
+  const { host, parent, api, seed, workDir } = await fixture(t);
+  await seed();
+  const ssh = join(parent, "ssh"),
+    scan = join(parent, "keyscan.cjs"),
+    log = join(parent, "called");
+  const sys = join(parent, "system");
+  await writeFile(sys, "");
+  host.machine = {
+    home: parent,
+    systemConfig: sys,
+    installedGit: gitPath,
+    ssh,
+    keyscan: [process.execPath, scan],
+  };
+  const fakeKey = (key: string) =>
+    writeFile(scan, `console.log('code.invalid ssh-ed25519 ${key}')`);
+  await fakeKey("ZmFrZQ==");
+  await writeFile(
+    ssh,
+    `#!/bin/sh\nprintf '%s ' "$@" > '${log.replaceAll("\\", "/")}'\nexec '${gitPath.replaceAll("\\", "/")}' upload-pack '${workDir.replaceAll("\\", "/")}'\n`,
+    { mode: 0o755 },
+  );
+  const url = "git@code.invalid:team/test.git";
+  const args = { url, parent, name: "checkout", ...operation() };
+  const ask = () => api.connection({ url, ...operation() });
+  const first = await ask();
+  assert.equal(first.approved, false);
+  assert.match(first.fingerprints[0] ?? "", /SHA256:/);
+  assert.equal(existsSync(log), false);
+  await assert.rejects(api.clone(args), { code: "ssh_fingerprint" });
+  assert.equal(existsSync(log), false);
+  const dest = await api.clone({ ...args, access: { ...version(first), choice: "remember" } });
+  assert.equal(await readFile(join(dest.projectDir, "说明.txt"), "utf8"), "初稿\n");
+  const line = await readFile(log, "utf8");
+  assert.match(line, /BatchMode=yes/);
+  assert.match(line, /StrictHostKeyChecking=yes/);
+  assert.equal((await ask()).approved, true);
+  assert.equal(
+    (await api.connection({ url: "ssh://git@else.invalid/team/test.git", ...operation() }))
+      .approved,
+    false,
+  );
+  await fakeKey("bmV3");
+  assert.equal((await ask()).approved, false);
+  await fakeKey("ZmFrZQ==");
+  const saved = await ask();
+  const permission = (await api.permissions({})).permissions[0];
+  assert.ok(permission);
+  await api.revoke({ id: permission.id });
+  await assert.rejects(
+    api.clone({ ...args, name: "next", access: { ...version(saved), choice: "saved" } }),
+    { code: "stale_plan" },
+  );
+  assert.equal((await ask()).approved, false);
+});
+
+test("未加载的过滤器和缺少 LFS 时不能把原始内容提交进仓库", async (t) => {
+  const { seed, api, at, git, write } = await fixture(t);
+  const head = await seed();
+  await write(".gitattributes", "*.bin filter=lfs -text\n*.foo filter=custom\n");
+  await write("a.bin", "raw");
+  await write("b.foo", "ordinary");
+  for (const [path, filter, code] of [
+    ["a.bin", "lfs", "lfs_required"],
+    ["b.foo", "custom", "filter_required"],
+  ] as const) {
+    const plan = await api.commitPlan(at);
+    assert.equal(plan.files.find((f) => f.path === path)?.filter, filter);
+    await assert.rejects(
+      api.commit({
+        ...at,
+        ...version(plan),
+        picks: [{ path, version: "whole" }],
+        author,
+        message: "不允许",
+      }),
+      { code },
+    );
+  }
+  git("add", "a.bin");
+  const p = await api.commitPlan(at);
+  await assert.rejects(
+    api.commit({
+      ...at,
+      ...version(p),
+      picks: [{ path: "a.bin", version: "picked" }],
+      author,
+      message: "挑好的原文",
+    }),
+    { code: "lfs_failed" },
+  );
+  assert.equal(git("rev-parse", "HEAD"), head);
+});
+test("用隔离的假 git-lfs 对超过 16 MiB 的文件核对指针，错误输出不能提交", async (t) => {
+  const { seed, api, at, git, write, host, parent, workDir } = await fixture(t);
+  const head = await seed();
+  const script = join(parent, "lfs.cjs"),
+    system = join(parent, "system");
+  await writeFile(system, "");
+  host.machine = { home: parent, systemConfig: system, lfs: [process.execPath, script] };
+  await write(".gitattributes", "*.bin filter=lfs -text\n");
+  await writeFile(join(workDir, "big.bin"), Buffer.alloc(17 * 1024 * 1024, 37));
+  git("config", "filter.lfs.clean", "echo unexpected > bad");
+  const make = async () => ({
+    ...at,
+    ...version(await api.commitPlan(at)),
+    picks: [{ path: "big.bin", version: "whole" as const }],
+    author,
+    message: "大文件",
+  });
+  const preview = await api.commitFile({
+    ...(await make()),
+    pick: { path: "big.bin", version: "whole" },
+  });
+  assert.match(preview.after ?? "", /oid sha256:[a-f0-9]{64}\nsize 17825792\n/);
+  assert.equal(existsSync(join(workDir, "bad")), false);
+  await assert.rejects(api.commit(await make()), { code: "lfs_required" });
+  await writeFile(script, "console.log('raw bytes')");
+  await assert.rejects(api.commit({ ...(await make()), useLfs: true }), { code: "lfs_failed" });
+  assert.equal(git("rev-parse", "HEAD"), head);
+  await writeFile(
+    script,
+    "const b=require('node:fs').readFileSync(0);const h=require('node:crypto').createHash('sha256').update(b).digest('hex');console.log('version https://git-lfs.github.com/spec/v1\\noid sha256:'+h+'\\nsize '+b.length);",
+  );
+  await api.commit({ ...(await make()), useLfs: true });
+  assert.equal(git("show", "HEAD:big.bin"), preview.after?.trim());
+  const hash = preview.after?.split("sha256:")[1]?.split("\n")[0] ?? "";
+  assert.equal(
+    (
+      await readFile(
+        join(workDir, ".git", "lfs", "objects", hash.slice(0, 2), hash.slice(2, 4), hash),
+      )
+    ).length,
+    17 * 1024 * 1024,
+  );
+  assert.equal(existsSync(join(workDir, "bad")), false);
+});
+
+test("外部工作目录、子模块、稀疏检出、引用配置和地址改写都能安全查看", async (t) => {
+  const { host, api, seed, workDir, at, write, git, parent, trusted, cmd } = await fixture(t);
+  const initial = await seed();
+  const original = join(workDir, ".git", "index");
+  const review = async (dir: string, reason: string) => {
+    const where = { workDir: dir };
+    const index = await readFile(original);
+    const s = await api.status(where);
+    assert.ok(s.kind === "git" && s.readOnly === reason, JSON.stringify(s));
+    assert.equal(s.head, initial);
+    assert.ok((await api.branches(where)).branches.some((b) => b.name === "main"));
+    const log = await api.commits(where);
+    assert.equal(log.commits[0]?.oid, initial);
+    const main = await api.changes({ ...where, source: { kind: "main", includeWorking: true } });
+    assert.equal(main.left, initial);
+    const view = await api.changes({ ...where, source: { kind: "commit", oid: initial } });
+    assert.equal((await api.file({ ...where, viewId: view.viewId, path: "已有" })).after, "1\n");
+    await assert.rejects(api.commitPlan(where), { code: reason });
+    await assert.rejects(
+      api.branchPlan({ ...where, move: { kind: "create", name: "next", switchTo: true } }),
+      { code: reason },
+    );
+    assert.deepEqual(await readFile(original), index);
+  };
+  const external = join(parent, "user-owned");
+  git("worktree", "add", "-qb", "secondary", external, "HEAD");
+  trusted.add(external);
+  await review(external, "external_worktree");
+  assert.equal(cmd(external, "branch", "--show-current"), "secondary");
+  await write(
+    ".gitmodules",
+    '[submodule "another"]\n path = child\n url = https://example.invalid/fake/code\n',
+  );
+  await review(workDir, "submodules");
+  await rm(join(workDir, ".gitmodules"));
+  git("config", "url.https://example.invalid/.insteadOf", "no:");
+  await review(workDir, "rewrites");
+  git("config", "--unset", "url.https://example.invalid/.insteadOf");
+  await write(
+    "external.cfg",
+    '[filter "bad"]\n clean = echo bad > did-run\n[core]\n fsmonitor = echo bad > did-run\n',
+  );
+  await write(".gitattributes", "* filter=bad\n");
+  git("config", "include.path", "../external.cfg");
+  await review(workDir, "included_config");
+  assert.equal(existsSync(join(workDir, "did-run")), false);
+  git("config", "--unset", "include.path");
+  await rm(join(workDir, ".gitattributes"));
+  await rm(join(workDir, "external.cfg"));
+  git("sparse-checkout", "set", "--cone", "src");
+  await review(workDir, "sparse");
+  const pointer = join(parent, "unrelated");
+  await mkdir(pointer);
+  trusted.add(pointer);
+  await writeFile(
+    join(pointer, ".git"),
+    `gitdir: ${join(workDir, ".git", "worktrees", "user-owned")}`,
+  );
+  await assert.rejects(api.status({ workDir: pointer }), { code: "unsupported_checkout" });
+  assert.equal(await host.copyOwner(at.workDir), undefined);
+});
+
+test("只比较父库记录的子模块版本，不进入子目录", async (t) => {
+  const { seed, api, at, git, write } = await fixture(t);
+  const initial = await seed();
+  await write(
+    ".gitmodules",
+    '[submodule "child"]\n path = child\n url = https://example.invalid/demo/ref\n',
+  );
+  git("add", ".gitmodules");
+  git("update-index", "--add", "--cacheinfo", "160000", initial, "child");
+  git("commit", "-qm", "父库记录");
+  const view = await api.changes({
+    ...at,
+    source: { kind: "commit", oid: git("rev-parse", "HEAD") },
+  });
+  const detail = await api.file({ ...at, viewId: view.viewId, path: "child" });
+  assert.equal(detail.after, `Subproject commit ${initial}\n`);
+});
+
+test("上传已到达但核对时掉线，重开后先查远端，不自动重传或泄露内容", async (t) => {
+  const { seed, host, parent, at, git, write, cmd } = await fixture(t);
+  await seed();
+  const dir = join(parent, "receipts");
+  await mkdir(dir);
+  host.dataDir = dir;
+  const url = join(parent, "offline.git"),
+    offline = `${url}.off`;
+  cmd(parent, "init", "-q", "--bare", "-b", "main", url);
+  git("remote", "add", "origin", url);
+  const first = await createGit(host);
+  const api = first.handlers;
+  await write("已有", "private-change");
+  const commitPlan = await api.commitPlan(at);
+  const receipt = await api.commit({
+    ...at,
+    ...version(commitPlan),
+    author,
+    message: "sensitive-message",
+    picks: [{ path: "已有", version: "whole" }],
+  });
+  const review = await api.pushPlan({
+    ...at,
+    ...operation(),
+    ...version(await api.pushTarget(at)),
+  });
+  const op = operation();
+  first.subscribe((event) => {
+    if (
+      event.type === "progress" &&
+      event.actionId === op.actionId &&
+      event.phase === "checking" &&
+      existsSync(url)
+    )
+      renameSync(url, offline);
+  });
+  assert.equal((await api.push({ ...at, ...op, ...version(review) })).outcome, "unknown");
+  await first.close();
+  await rename(offline, url);
+  const head = cmd(url, "rev-parse", "HEAD");
+  assert.equal(head, receipt.committedOid);
+  const second = await createGit(host);
+  const reopened = second.handlers;
+  const before = await reopened.status(at);
+  assert.ok(before.kind === "git");
+  assert.equal(before.lastCommit?.outcome, "saved");
+  assert.equal(before.lastCommit?.head, head);
+  assert.equal(before.lastUpload?.outcome, "unknown");
+  const alternate = join(parent, "another.git");
+  cmd(parent, "init", "-q", "--bare", "-b", "main", alternate);
+  git("remote", "set-url", "origin", alternate);
+  const switched = await reopened.status(at);
+  assert.ok(switched.kind === "git");
+  assert.equal(switched.lastUpload, undefined);
+  assert.equal((await reopened.pushTarget(at)).unconfirmed, undefined);
+  git("remote", "set-url", "origin", url);
+  const pending = await reopened.pushTarget(at);
+  assert.equal(pending.unconfirmed?.head, head);
+  await assert.rejects(reopened.pushPlan({ ...at, ...operation(), ...version(pending) }), {
+    code: "check_upload",
+  });
+  const check = await reopened.pushTarget(at);
+  assert.equal(
+    (await reopened.checkUpload({ ...at, ...operation(), ...version(check) })).outcome,
+    "verified",
+  );
+  assert.equal(cmd(url, "rev-parse", "HEAD"), head);
+  await second.close();
+  const third = await createGit(host);
+  t.after(() => third.close());
+  const after = await third.handlers.status(at);
+  assert.ok(after.kind === "git");
+  assert.equal(after.lastUpload?.outcome, "verified");
+  assert.equal((await third.handlers.pushTarget(at)).unconfirmed, undefined);
+  const bytes = await readFile(join(dir, "git.sqlite"));
+  for (const field of [
+    "sensitive-message",
+    "private-change",
+    "test@example.invalid",
+    "offline.git",
+  ])
+    assert.equal(bytes.includes(field), false);
+});
+
+test("要求签名时先核对签名头，再记录提交成功，不使用真实密钥", async (t) => {
+  const { api, git, host, seed, at, parent, write } = await fixture(t);
+  const head = await seed();
+  const systemConfig = join(parent, "system");
+  const gpg = join(parent, "fixture-gpg");
+  await writeFile(systemConfig, "");
+  host.machine = { home: parent, systemConfig, installedGit: gitPath, gpg };
+  git("config", "commit.gpgSign", "true");
+  await write("已有", "2");
+  const submit = async () =>
+    api.commit({
+      ...at,
+      ...version(await api.commitPlan(at)),
+      author,
+      sign: true,
+      message: "有签名的版本",
+      picks: [{ path: "已有", version: "whole" }],
+    });
+  const fake = async (output: string) =>
+    writeFile(
+      gpg,
+      `#!/bin/sh
+cat > /dev/null
+printf '\\n[GNUPG:] SIG_CREATED D 1 10 00 0 0000000000000000\\n' >&2
+printf '%s\\n' '${output}'\n`,
+      { mode: 0o755 },
+    );
+  await fake("unsigned");
+  await assert.rejects(submit(), { code: "signing_required" });
+  assert.equal(git("rev-parse", "HEAD"), head);
+  await fake("-----BEGIN PGP SIGNATURE-----\n\nZmFrZQ==\n-----END PGP SIGNATURE-----");
+  const saved = await submit();
+  assert.match(
+    git("cat-file", "commit", saved.committedOid),
+    /^gpgsig -----BEGIN PGP SIGNATURE-----$/m,
+  );
+  const state = await api.status(at);
+  assert.ok(state.kind === "git");
+  assert.equal(state.lastCommit?.outcome, "saved");
+});
+
+test("Windows 按来源选择解释器，让 cmd 原样接收 npm 的引号、中文与 &&", () => {
+  const command = '"工具 目录\\检查.cmd" "第一 步 & 第二步" && node "检查 文件.js"';
+  const system = "C:\\Windows";
+  for (const name of ["setup", "prepare"]) {
+    const cmd = preparationCommand(`package.json · ${name}`, command, "win32", system);
+    assert.equal(cmd.exe, "C:\\Windows\\System32\\cmd.exe");
+    assert.equal(cmd.shell, "cmd.exe");
+    assert.equal(cmd.windowsVerbatimArguments, true);
+    assert.deepEqual(cmd.args, ["/d", "/s", "/c", `"${command}"`]);
+  }
+  const ps = preparationCommand("t3.json", 'Write-Output "中文 引号"', "win32", system);
+  assert.equal(ps.shell, "PowerShell");
+  assert.equal(ps.exe, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
+  assert.ok(ps.args.at(-1)?.includes('Write-Output "中文 引号"'));
+  assert.equal(ps.windowsVerbatimArguments, undefined);
+  const posix = preparationCommand("package.json · setup", command, "darwin");
+  assert.equal(posix.shell, "/bin/sh");
+  assert.deepEqual(posix.args, ["-c", command]);
+});
+
+test("准备命令优先找项目的工具，支持带空格的中文脚本和参数，变化后需再次确认", async (t) => {
+  const { api, at, workDir, write } = await fixture(t);
+  const bin = join(workDir, "node_modules", ".bin");
+  await mkdir(bin, { recursive: true });
+  await writeFile(
+    join(bin, win ? "oc-local-check.cmd" : "oc-local-check"),
+    win ? "@echo off\r\nnode local.cjs %*\r\n" : '#!/bin/sh\nexec node local.cjs "$@"\n',
+    { mode: 0o755 },
+  );
+  await write("local.cjs", 'require("node:fs").writeFileSync("first", process.argv[2])');
+  const file = "准备 文件.cjs";
+  await write(file, 'require("node:fs").writeFileSync("second", process.argv[2])');
+  const command = 'oc-local-check "第一 步 & 开始" && node "./准备 文件.cjs" "第二 步"';
+  await write("package.json", JSON.stringify({ scripts: { setup: command, prepare: command } }));
+  await write("t3.json", JSON.stringify({ runOnWorktreeCreate: 'oc-local-check "第三 步"' }));
+  const { candidates } = await api.preparations({ ...at, copy: false });
+  assert.deepEqual(
+    candidates.map((p) => p.shell),
+    win ? ["PowerShell", "cmd.exe", "cmd.exe"] : ["/bin/sh", "/bin/sh", "/bin/sh"],
+  );
+  const [t3, setup, prepare] = candidates;
+  assert.ok(t3 && setup && prepare);
+  assert.equal(setup.command, command);
+  const launch = (plan: typeof setup) => api.prepare({ ...at, ...operation(), ...version(plan) });
+  assert.equal(existsSync(join(workDir, "first")), false);
+  assert.equal((await launch(setup)).exitCode, 0);
+  assert.equal(await readFile(join(workDir, "first"), "utf8"), "第一 步 & 开始");
+  assert.equal(await readFile(join(workDir, "second"), "utf8"), "第二 步");
+  assert.equal((await launch(t3)).exitCode, 0);
+  assert.equal(await readFile(join(workDir, "first"), "utf8"), "第三 步");
+  await write(file, "throw new Error()");
+  await assert.rejects(launch(prepare), { code: "stale_plan" });
+  assert.equal(await readFile(join(workDir, "first"), "utf8"), "第三 步");
 });

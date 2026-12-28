@@ -19,6 +19,7 @@ import { relativeLabel } from "../pages/task/path.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
 import { BatchRow } from "./BatchRow.tsx";
 import { folders, itemKey, pathKey, selectRange, taskList, toggle } from "./list.ts";
+import { type Bindings, useOrdering } from "./Ordering.tsx";
 import { go, useRoute } from "./route.ts";
 import { useSettings } from "./settings.tsx";
 import {
@@ -49,6 +50,7 @@ const TaskRow = memo(function TaskRow({
   busy,
   handle,
   tab,
+  ordering,
 }: {
   task: Task;
   current: boolean;
@@ -57,6 +59,7 @@ const TaskRow = memo(function TaskRow({
   busy: boolean;
   handle: RefObject<RowAction>;
   tab: boolean;
+  ordering?: Bindings;
 }) {
   const { taskId: id } = task;
   return (
@@ -68,9 +71,13 @@ const TaskRow = memo(function TaskRow({
         aria-pressed={selecting ? selected : undefined}
         tabIndex={tab ? 0 : -1}
         data-task={id}
-        title={task.pending || task.progress?.label}
+        {...ordering}
+        title={ordering?.title ?? task.pending ?? task.progress?.label}
         onClick={(e) => handle.current(id, e, "open")}
-        onKeyDown={(e) => handle.current(id, e, "keys")}
+        onKeyDown={(e) => {
+          ordering?.onKeyDown(e);
+          if (!e.defaultPrevented) handle.current(id, e, "keys");
+        }}
         onContextMenu={(e) => handle.current(id, e, "context")}
       >
         {selecting ? (
@@ -141,6 +148,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
       taskList({ tasks, projects, groups }, sidebar, settings.folderOrder === "manual", expanded),
     [tasks, groups, projects, sidebar, settings.folderOrder, expanded],
   );
+  const order = useOrdering(rows, selection, setSelection);
   const positions = useMemo(() => {
     const map = new Map<string, number>();
     rows.forEach((r, i) => {
@@ -379,6 +387,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
                 {"taskId" in row ? (
                   <TaskRow
                     task={row}
+                    ordering={sidebar.group === "group" ? order.bindings(row) : undefined}
                     current={row.taskId === current}
                     selecting={selecting}
                     selected={selection.has(row.taskId)}
@@ -404,6 +413,15 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
                       setExpanded(toggle(expanded, fold));
                       setSelection(new Set());
                     }}
+                  >
+                    {title}
+                  </button>
+                ) : row.groupId !== undefined ? (
+                  <button
+                    type="button"
+                    className="gh"
+                    {...order.bindings(row)}
+                    onClick={order.hint}
                   >
                     {title}
                   </button>
@@ -528,6 +546,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
           </MenuItems>
         </Popover>
       )}
+      {order.dialog}
       {actions.layer}
     </aside>
   );

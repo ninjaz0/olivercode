@@ -27,6 +27,19 @@ export async function macApp(dist: string, out: string, version: string, icon: B
     CFBundleVersion: version,
   });
   execFileSync("/usr/bin/plutil", [
+    "-replace",
+    "CFBundleURLTypes",
+    "-json",
+    JSON.stringify([
+      {
+        CFBundleURLName: `${bundle}.prompt`,
+        CFBundleURLSchemes: ["olivercode"],
+        CFBundleTypeRole: "Viewer",
+      },
+    ]),
+    join(contents, "Info.plist"),
+  ]);
+  execFileSync("/usr/bin/plutil", [
     "-remove",
     "ElectronAsarIntegrity",
     join(contents, "Info.plist"),

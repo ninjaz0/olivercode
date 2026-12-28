@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { type GitPushPlan, ServiceError } from "@olivercode/contracts";
+import { type GitPushPlan, type GitReceipt, ServiceError } from "@olivercode/contracts";
+import { type Access, sshAddress } from "./access.ts";
+import { workingVersion } from "./commit.ts";
+import { approve, hookList, runHook } from "./hooks.ts";
+import type { Input } from "./process.ts";
 import { branchName, checkedOid, digest, fail, type Git, type Step, same } from "./process.ts";
 import { checkRef, current, get, type Host, history, type Repo, writable } from "./repo.ts";
 
-export type Transfer = { signal: AbortSignal; progress: Step };
+export type Transfer = { access?: Access; signal: AbortSignal; progress: Step };
 export async function address(host: Host, value: string) {
   if (host.testRemoteRoot && isAbsolute(value)) {
     const path = await realpath(value);
@@ -18,6 +22,7 @@ export async function address(host: Host, value: string) {
       fail("invalid_url");
     return { url: path, protocol: "file" };
   }
+  if (sshAddress(value)) return { url: value, protocol: "ssh" };
   // Git stores a URL-encoded path after cloning a non-ASCII repository.
   if (value.includes("%")) {
     try {
@@ -50,8 +55,13 @@ export async function address(host: Host, value: string) {
     fail("repo_url_required");
   return { url: url.href.replace(/\/$/, ""), protocol: "https" };
 }
-async function remote(host: Host, r: Repo, push: boolean) {
-  const { branch, head } = await current(r);
+async function remote(
+  host: Host,
+  r: Repo,
+  push: boolean,
+  known?: { branch?: string; head?: string },
+) {
+  const { branch, head } = known ?? (await current(r));
   if (!branch) fail("detached");
   const key = `branch.${branch}.`;
   const upstream = get(r, `${key}remote`);
@@ -74,17 +84,31 @@ async function remote(host: Host, r: Repo, push: boolean) {
   return { remote: name, branch: to, source: branch, url, protocol, head };
 }
 type Remote = Awaited<ReturnType<typeof remote>>;
-export function network(protocol: string, transfer?: Transfer) {
-  return { env: { GIT_ALLOW_PROTOCOL: protocol }, timeout: transfer ? 600000 : 30000, ...transfer };
+export function network(
+  to: { protocol: string; url: string },
+  transfer?: Transfer,
+  access = transfer?.access,
+) {
+  if (access && access.url !== to.url) fail("stale_plan");
+  if (to.protocol === "ssh" && !access) fail("ssh_fingerprint");
+  access?.validate();
+  return {
+    env: { GIT_ALLOW_PROTOCOL: to.protocol, ...access?.env },
+    transportGit: access?.transportGit,
+    transportSettings: access?.transportSettings,
+    timeout: transfer ? 600000 : 30000,
+    signal: transfer?.signal,
+    progress: transfer?.progress,
+  };
 }
 export function networkError(err: unknown): never {
   if (err instanceof ServiceError && err.code !== "git_failed") throw err;
   fail("remote_failed");
 }
-async function lookup(git: Git, to: Remote, transfer?: Transfer) {
+async function lookup(git: Git, to: Remote, transfer?: Transfer, access = transfer?.access) {
   const ref = `refs/heads/${to.branch}`;
   const reply = await git
-    .text(git.home, ["ls-remote", "--refs", "--", to.url, ref], network(to.protocol, transfer))
+    .text(git.home, ["ls-remote", "--refs", "--", to.url, ref], network(to, transfer, access))
     .catch(networkError);
   if (!reply) return;
   const [oid, name] = reply.split("\t");
@@ -108,6 +132,40 @@ async function isolated<T>(r: Repo, work: (dir: string, objects: string) => Prom
     await rm(dir, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }
 }
+export const destination = (to: { url: string; branch: string }) => digest([to.url, to.branch]);
+// Resolve just the local configuration, without contacting the host. A receipt
+// for a previous branch or a changed push URL must never label today's target.
+export async function lastUpload(host: Host, r: Repo, known: { branch?: string; head?: string }) {
+  const to = await remote(host, r, true, known).catch(() => undefined);
+  if (to) return r.git.state?.last(r.key, "push", destination(to));
+}
+function unconfirmed(r: Repo, to: Remote) {
+  const last = r.git.state?.last(r.key, "push", destination(to));
+  return last?.outcome === "unknown" ? last : undefined;
+}
+export async function verifyUpload(
+  host: Host,
+  r: Repo,
+  target: Awaited<ReturnType<typeof pushTarget>>,
+  transfer: Transfer,
+) {
+  const to = await remote(host, r, true);
+  const pending = unconfirmed(r, to);
+  if (!pending || target.unconfirmed?.id !== pending.id || digest([r.stamp, to]) !== target.version)
+    fail("stale_plan");
+  transfer.progress("checking");
+  const tip = await lookup(r.git, to, transfer);
+  let outcome: GitReceipt["outcome"] =
+    tip === pending.head ? "verified" : tip === pending.previous ? "unchanged" : "unknown";
+  if (tip && outcome === "unknown") {
+    const test = await r.git.run(r.root, ["merge-base", "--is-ancestor", pending.head, tip], {
+      accept: [1, 128],
+    });
+    if (!test.code) outcome = "verified";
+  }
+  r.git.state?.finish(pending.id, outcome);
+  return { ...pending, outcome, at: Date.now() };
+}
 export async function pushTarget(host: Host, r: Repo, expectedHead?: string) {
   await writable(r, "push");
   const to = await remote(host, r, true);
@@ -116,6 +174,7 @@ export async function pushTarget(host: Host, r: Repo, expectedHead?: string) {
   return {
     planId: randomUUID(),
     version: digest([r.stamp, to]),
+    unconfirmed: unconfirmed(r, to),
     head: to.head,
     source: to.source,
     remote: to.remote,
@@ -135,6 +194,7 @@ export async function pushPlan(
   const { remote: name, url, source, branch, head } = to;
   if (!head) fail("no_commits");
   if (digest([r.stamp, to]) !== targetVersion) fail("stale_plan");
+  if (unconfirmed(r, to)) fail("check_upload");
   transfer.progress("connecting");
   const previous = await lookup(r.git, to, transfer);
   if (previous === head) fail("up_to_date");
@@ -148,8 +208,23 @@ export async function pushPlan(
     fail("missing_history");
   const { commits, more } = await history(r, head, previous, 1000, 0, ownEmail);
   if (more) fail("too_many_commits");
+  // A normal Git push only transfers the pointers. Do not publish an
+  // unusable checkout without a separately authorised LFS upload.
+  const lfs = await r.git.text(r.root, [
+    "log",
+    "--format=%H",
+    "--max-count=1",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "-G^oid sha256:[0-9a-f]{64}$",
+    previous ? `${previous}..${head}` : head,
+    "--",
+  ]);
+  if (lfs) fail("lfs_upload");
   return {
     planId: randomUUID(),
+    hooks: await hookList(r, "push"),
     version: digest([r.stamp, to, previous]),
     remote: name,
     url,
@@ -166,6 +241,7 @@ export async function push(
   plan: GitPushPlan,
   transfer: Transfer,
   verify: () => Promise<void>,
+  hookChoice?: Input<"push">["hookChoice"],
 ) {
   const to = await remote(host, r, true);
   const { head, previous } = plan;
@@ -177,8 +253,34 @@ export async function push(
     await writable(r, "push");
     if (digest([r.stamp, await remote(host, r, true), previous]) !== plan.version)
       fail("stale_plan");
+    const hooks = await hookList(r, "push");
+    if (digest(hooks) !== digest(plan.hooks ?? []))
+      fail(hooks.length && !plan.hooks?.length ? "hooks_required" : "stale_plan");
+    if (approve(r, hooks, hookChoice)) {
+      const before = await workingVersion(r);
+      for (const hook of hooks)
+        await runHook(
+          host,
+          r,
+          hook,
+          transfer,
+          {},
+          [to.remote, to.url],
+          `refs/heads/${to.source} ${head} refs/heads/${to.branch} ${previous ?? "0".repeat(head.length)}\n`,
+        );
+      await verify();
+      if ((await workingVersion(r)) !== before) fail("hook_changed");
+      if (
+        digest([r.stamp, await remote(host, r, true), await lookup(r.git, to, transfer)]) !==
+        plan.version
+      )
+        fail("stale_plan");
+    }
+    if (unconfirmed(r, to)) fail("check_upload");
     transfer.progress("sending");
-    const opts = network(to.protocol, transfer);
+    const opts = network(to, transfer);
+    if (transfer.signal.aborted) fail("cancelled");
+    r.git.state?.begin(r.key, plan, head, plan.commits.length);
     try {
       await r.git.run(
         dir,
@@ -200,7 +302,7 @@ export async function push(
   });
   transfer.progress("checking");
   try {
-    const actual = await lookup(r.git, to);
+    const actual = await lookup(r.git, to, undefined, transfer.access);
     // An isolated push doesn't update origin/* itself. Only advance an
     // existing, matching tracking ref. A stale local cache never undoes a receipt.
     if (actual === head) await advanceTracking(host, r, to, head, verify).catch(() => {});
@@ -280,7 +382,7 @@ export async function refresh(
   if (!tip) fail("remote_deleted");
   if (previous === tip) return;
   await isolated(r, async (dir, objects) => {
-    const opts = network(to.protocol, transfer);
+    const opts = network(to, transfer);
     await r.git
       .run(
         dir,

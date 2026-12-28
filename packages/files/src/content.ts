@@ -73,6 +73,11 @@ export function content(bytes: Buffer, size: number): Exclude<FileContent, { kin
   return { kind: "binary", size, hash, mimeType: "application/octet-stream" };
 }
 
+export function bom(bytes: Buffer, encoding: TextEncoding) {
+  const mark = marks[encoding];
+  return bytes.subarray(0, mark.length).equals(mark) ? mark : Buffer.alloc(0);
+}
+
 export function encode(text: string, original: Document, bytes: Buffer) {
   if (original.truncated) throw new ServiceError("too_large");
   if (!text.isWellFormed() || text.includes("\0")) throw new ServiceError("unencodable");

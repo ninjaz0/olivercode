@@ -149,7 +149,7 @@ export function PanelBody({
       warn(error);
       return false;
     }
-    draft.add(part);
+    draft.attach(part);
     onAdded?.();
   };
   const props = {
@@ -179,7 +179,7 @@ export function PanelBody({
   };
   switch (panel) {
     case "files":
-      return <FilesPanel {...props} />;
+      return <FilesPanel {...props} onAdded={onAdded} />;
     case "web":
       return (
         <WebPanel

@@ -1,7 +1,7 @@
 import { ServiceError } from "@olivercode/contracts";
 
-// Peers have many aliases for approvals, configuration and session selection.
-// Accept transport options only. Never rely on a blacklist of known aliases.
+// Built-in transports are already covered by the selected vendor. Other
+// options must be explicitly approved on the desktop, including their values.
 const transport = new Set([
   "--acp",
   "--stdio",
@@ -10,8 +10,13 @@ const transport = new Set([
   "--no-color",
   "--process-per-session",
 ]);
-export function validateArgs(args: string[], draft = false) {
+const blocked =
+  /^(?:run|install|update|upgrade|login|logout|exec|shell|eval|auth|config|resume|continue|fork|prompt|print|allow|auto|trust|connect|start-session|yes|y|c|p|r|s|a|f|dangerous|force|sandbox|mode|tools?|add-dir|system-prompt|profile|model|rules|settings|session|args|env|mcp|extensions?|no-ask|ignore|no-confirm|no-prompt|all)(?:-|$)|(?:yolo|skip.*(?:permission|approv|confirm|safety)|approv|allow.*(?:all|tool)|full-?access|bypass|trust|permission|sandbox|dangerous|disable.*(?:safe|check)|auto-?(?:run|edit|accept|review)|config|session|profile|override|unrestricted)/i;
+
+export function validateArgs(args: string[], _draft = false) {
   if (args.length > 64) throw new ServiceError("invalid_argument");
+  const unknown: string[] = [];
+  let option = false;
   for (const [i, arg] of args.entries()) {
     if (
       !arg.trim() ||
@@ -21,22 +26,33 @@ export function validateArgs(args: string[], draft = false) {
     )
       throw new ServiceError("invalid_argument");
     if (
-      (draft && arg === "--custom") ||
       transport.has(arg) ||
-      (arg === "--approval-mode" && args[i + 1] === "default")
-    )
+      (arg === "--approval-mode" && args[i + 1] === "default") ||
+      (arg === "default" && args[i - 1] === "--approval-mode")
+    ) {
+      option = false;
       continue;
+    }
     if (
-      /^(?:run|install|update|upgrade|login|logout|exec|shell|eval|auth|config|resume|continue|fork|prompt|print|allow|auto|trust|connect|start-session)$/i.test(
-        arg,
-      ) ||
-      /https?:|secret|sk-[a-z0-9_-]+|gh[pousr]_|bearer|["']--/i.test(arg) ||
-      /^[-/@]|(?:^|[\s=])[-/]|[=]|(?:yolo|skip.?permission|auto.?approv|allow.?all|full.?access|bypass|always.?approv|trust.?all|token|password|api.?key)/i.test(
+      /(?:https?:|secret|sk-[a-z0-9_-]+|gh[pousr]_|github_pat_|bearer|token|password|passphrase|api.?key|access.?key|client.?key|authorization|credential|eyJ[A-Za-z0-9_-]{10,}\.|(?:^|=)[a-z\d_+/-]{36,}={0,2}$)/i.test(
         arg,
       )
     )
+      throw new ServiceError("secret_argument");
+    const flag = arg.startsWith("-");
+    const key = arg.split("=")[0]?.replace(/^-+/, "").replaceAll("_", "-") ?? "";
+    if (
+      (flag && /^agent(?:-|$)/i.test(key)) ||
+      blocked.test(key) ||
+      /^[/@]|[\s="'\x60][-/]|\$\(/.test(arg) ||
+      (flag && /[|;&<>$\x60]/.test(arg)) ||
+      (flag ? !/^--?[a-z][a-z0-9._-]*(?:=[^=]+)?$/i.test(arg) : arg.includes("="))
+    )
       throw new ServiceError("unsafe_argument");
+    if (flag) option = true;
+    if (option) unknown.push(arg);
   }
+  return unknown;
 }
 
 const reserved =

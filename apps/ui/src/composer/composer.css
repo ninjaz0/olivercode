@@ -73,6 +73,10 @@
   gap: 6px;
   overflow-wrap: anywhere;
 }
+.oc-agents > div {
+  max-height: min(410px, 52vh);
+  overflow-y: auto;
+}
 .oc-agents > div + div {
   border-left: 1px solid var(--line2);
   padding-left: 6px;
@@ -156,4 +160,123 @@
 }
 .oc-toolbar .oc-multi {
   max-width: 42%;
+}
+
+.oc-stashes {
+  max-height: min(440px, 50vh);
+  overflow: auto;
+  margin-top: 8px;
+}
+.oc-stashes .f > .mi {
+  flex: 1;
+  min-width: 0;
+  padding: 10px;
+  text-align: left;
+}
+.oc-stashes .f + .f {
+  border-top: 1px solid var(--line2);
+}
+.oc-stashes small {
+  display: block;
+  margin-top: 3px;
+}
+.oc-thumbnail {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex: none;
+}
+.att:has(.oc-thumbnail) {
+  height: auto;
+  padding-block: 3px;
+}
+.oc-composer .att {
+  max-width: 100%;
+}
+.oc-composer .att .n {
+  flex: none;
+}
+
+.oc-formats {
+  border: 0;
+  margin: 0;
+  min-width: 0;
+  color: var(--ink2);
+  padding: 0 2px 4px;
+  gap: 1px;
+  flex-wrap: wrap;
+}
+.oc-formats .pl {
+  min-width: 26px;
+  justify-content: center;
+  font-weight: 600;
+  padding: 3px 6px;
+}
+.oc-formats .pl[aria-pressed="true"] {
+  background: var(--bluebg);
+  color: var(--blueink);
+}
+.oc-italic {
+  font-family: Georgia, serif;
+  font-style: italic;
+}
+.oc-formatted {
+  max-height: min(126px, 15vh);
+  overflow: auto;
+  border-block: 1px solid var(--line2);
+  margin: 0 6px 5px;
+  padding-block: 5px;
+  overflow-wrap: anywhere;
+}
+.oc-formatted .oc-say {
+  font-size: inherit;
+}
+.oc-formatted pre {
+  white-space: pre-wrap;
+}
+.oc-held {
+  position: absolute;
+  right: 5px;
+  bottom: 49px;
+  background: var(--bluebg);
+  color: var(--blueink);
+  padding: 6px 10px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--line);
+}
+.oc-composer .send.oc-reverse {
+  background: var(--blue);
+  transform: scale(1.06);
+}
+.oc-agents .mi[aria-pressed="true"] .cb {
+  background: var(--blue);
+  color: var(--on-btn);
+}
+
+.oc-accept {
+  text-align: right;
+  padding: 0 6px 5px;
+}
+.oc-history {
+  padding: 0;
+  margin-inline: 0;
+  border: none;
+  min-width: 0;
+}
+.oc-history .oc-flow-line {
+  width: 100%;
+  text-align: left;
+  border-radius: 10px;
+}
+.oc-history .oc-flow-line:is(:hover, :focus-visible) {
+  background: var(--bg2);
+  outline-offset: -2px;
+}
+.oc-history .oc-flow-line > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: pre-wrap;
 }

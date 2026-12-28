@@ -19,11 +19,13 @@ import { Host } from "./host.ts";
 import { createModeSwitch, readRealAI, rememberMode } from "./modes.ts";
 import { declareScheme, home, isolated, lockContents, serveUI } from "./pages.ts";
 import { createPreview } from "./preview.ts";
+import { promptInbox } from "./prompt-links.ts";
 import { createQuitFlow } from "./quit.ts";
 import { createRecovery } from "./recovery.ts";
 import { atomic, LocalLog, readJson } from "./storage.ts";
 import { createSystem } from "./system.ts";
 import { text } from "./text.ts";
+import { applyVisualTheme } from "./visual.ts";
 import { fitWindow, minimum, placement, QuitKeys } from "./window-state.ts";
 import { channel, type Push, parseEvent } from "./wire.ts";
 
@@ -42,7 +44,8 @@ app.commandLine.appendSwitch("password-store", "basic");
 app.enableSandbox();
 declareScheme();
 const log = new LocalLog(dataDir);
-const mainWindow = Promise.withResolvers<() => void>();
+const mainWindow = Promise.withResolvers<(route?: ShellEvent) => void>();
+const prompts = promptInbox();
 let closing = false;
 let finished = false;
 let shuttingDown = false;
@@ -145,6 +148,7 @@ async function start() {
     canvas = colors.canvas;
     win.setBackgroundColor(canvas);
     if (!mac) win.setTitleBarOverlay({ color: canvas, symbolColor: colors.ink, height: 34 });
+    applyVisualTheme(win, settings.theme === "system" ? dark : settings.theme === "dark");
     shell({ type: "system_theme", dark });
   }
   let rescuing = false;
@@ -518,6 +522,7 @@ async function start() {
     },
   });
   const bridge = attachBridge({
+    prompts,
     win,
     host,
     system,
@@ -580,6 +585,11 @@ else {
   // Electron can deliver a second launch after ready, while start() is still
   // awaiting disk or engine I/O. Never reveal a half-initialized window.
   const activate = () => void mainWindow.promise.then((show) => show());
+  prompts.listen(
+    app,
+    process.argv.slice(1),
+    () => void mainWindow.promise.then((show) => show({ type: "prompt_available" })),
+  );
   app.on("activate", activate);
   app.on("second-instance", () => {
     void log.write("second_instance");

@@ -3,7 +3,8 @@ import { isAbsolute, join } from "node:path";
 import { type FilesApi, type Service, ServiceError } from "@olivercode/contracts";
 import { find, list } from "./list.ts";
 import { check, code, native, rootPath, same, type Trust, trusted, validName } from "./paths.ts";
-import { read, save } from "./save.ts";
+import { previews } from "./preview.ts";
+import { copyBases, read, save } from "./save.ts";
 import { Watches } from "./watch.ts";
 
 export interface FilesOptions {
@@ -43,13 +44,26 @@ export function createFiles({ isTrusted, scratchDir }: FilesOptions): Files {
       );
     }
   }
+  const preview = previews(root);
+  const bases = copyBases();
   return {
     handlers: {
+      ...preview.methods,
       list: ({ projectDir, path }) => run(async () => list(await root(projectDir), path)),
       find: ({ projectDir, query, limit }) =>
         run(async () => find(await root(projectDir), query, limit)),
       read: ({ projectDir, path }) =>
-        run(async () => (await read(await root(projectDir), path)).current),
+        run(async () => {
+          const currentRoot = await root(projectDir);
+          const { current, target } = await read(currentRoot, path);
+          if (target && current.kind === "text" && !current.truncated)
+            bases.remember(currentRoot, path, target, current.hash);
+          return current;
+        }),
+      saveCopy: (input) =>
+        run(async () =>
+          bases.copy(await root(input.projectDir), input, () => root(input.projectDir)),
+        ),
       write: (input) =>
         run(async () => {
           const current = await root(input.projectDir);
@@ -65,7 +79,9 @@ export function createFiles({ isTrusted, scratchDir }: FilesOptions): Files {
             if (previous) await previous.catch(() => {});
             active();
             check(current);
-            return save(current, input, verify);
+            return save(current, input, verify, (target, hash) =>
+              bases.remember(current, input.path, target, hash),
+            );
           })();
           writes.set(key, writing);
           try {
@@ -100,6 +116,8 @@ export function createFiles({ isTrusted, scratchDir }: FilesOptions): Files {
     },
     async close() {
       closed = true;
+      preview.close();
+      bases.clear();
       watches.close();
       listeners.clear();
       await Promise.allSettled(writes.values());

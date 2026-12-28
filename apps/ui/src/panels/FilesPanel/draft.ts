@@ -80,6 +80,25 @@ export class Draft {
     if (this.dirty && !this.composing && !this.state.conflict && !this.state.saving)
       this.timer = setTimeout(() => void this.save(), 800);
   }
+  async keepBoth() {
+    const { base, value, saving, conflict } = this.state;
+    if (!conflict || saving || this.composing || base.truncated) return;
+    clearTimeout(this.timer);
+    this.patch({ saving: true, error: undefined });
+    try {
+      const { path } = await this.files.saveCopy({
+        ...this.at,
+        text: value,
+        baseHash: base.hash,
+        encoding: base.encoding,
+        eol: base.eol,
+      });
+      this.patch({ saving: false });
+      return { path, finished: this.state.value === value };
+    } catch {
+      this.patch({ saving: false, error: t.saveError });
+    }
+  }
   async save(chosen?: Text) {
     clearTimeout(this.timer);
     const { value, saving, base, conflict } = this.state;

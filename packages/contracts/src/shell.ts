@@ -1,7 +1,11 @@
 // What only the desktop main process can do: windows, dialogs, system, web preview.
 import { z } from "zod";
 import { ShortcutFile, SoundEvent, ThemeExport } from "./appearance.ts";
+import { Prompt } from "./prompt.ts";
+import { Visual } from "./render.ts";
 import { done, id, none, type ServiceDef, time } from "./service.ts";
+
+export * from "./prompt.ts";
 
 export const PreviewState = z.object({
   previewId: id,
@@ -28,8 +32,15 @@ export const ShellApi = {
         // Installed app only: whether it runs the AIs on this computer or the stand-in.
         // Absent in development and in the browser, where there is nothing to switch.
         realAI: z.boolean().optional(),
+        // Only the installed Windows app offers registration.
+        promptLinks: z.boolean().optional(),
       }),
     },
+    prompt: {
+      input: z.strictObject({ ack: id.optional() }),
+      output: z.object({ item: z.strictObject({ id, prompt: Prompt }).nullable() }),
+    },
+    setPromptLinks: { input: z.strictObject({ enabled: z.boolean() }), output: done },
     // Main process asks where to save. A web page cannot name a destination.
     exportPreferences: {
       input: z.union([ThemeExport, ShortcutFile]),
@@ -75,6 +86,12 @@ export const ShellApi = {
     // The host asks the user itself, then restarts the engine and reloads the page.
     // Rejects with "cancelled" if they say no, and "unsupported" outside the installed app.
     setRealAI: { input: z.strictObject({ enabled: z.boolean() }), output: done },
+    // No caller-controlled destination, navigation target or executable markup.
+    showVisual: { input: z.strictObject({ visual: Visual, dark: z.boolean() }), output: done },
+    saveVisual: {
+      input: z.strictObject({ data: z.base64().min(1).max(4194304) }),
+      output: z.strictObject({ saved: z.boolean() }),
+    },
     previewOpen: { input: z.strictObject({ ...preview, url: z.url() }), output: PreviewState },
     previewBounds: {
       input: z.strictObject({ ...preview, bounds, visible: z.boolean(), zoom: z.number() }),
@@ -88,6 +105,7 @@ export const ShellApi = {
     previewClose: { input: z.strictObject(preview), output: done },
   },
   events: z.discriminatedUnion("type", [
+    z.object({ type: z.literal("prompt_available") }),
     z.object({ type: z.literal("preview"), state: PreviewState }),
     // From notifications, the tray and the menu bar.
     z.object({

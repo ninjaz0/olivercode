@@ -10,7 +10,13 @@ export function openAgent(agentId: string) {
   go({ page: "settings", section: `ai/agent/${agentId}` });
 }
 
-export function loginMethod(terminalLogin: boolean, status?: AgentStatus) {
+export function loginMethod(terminalLogin: boolean, status?: AgentStatus, preferred?: string) {
+  if (preferred && preferred !== "default") {
+    if (preferred === "terminal" && terminalLogin) return { type: "terminal" } as const;
+    if (status?.loginMethods.some((m) => m.id === preferred))
+      return { type: "browser", methodId: preferred } as const;
+    return;
+  }
   if (terminalLogin) return { type: "terminal" } as const;
   const first = status?.loginMethods[0];
   if (first) return { type: "browser", methodId: first.id } as const;

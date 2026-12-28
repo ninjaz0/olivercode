@@ -1,12 +1,39 @@
-import { type AppSettings, maxTextCalls, TextPurpose, textDay } from "@olivercode/contracts";
+import {
+  type AgentStatus,
+  type AppSettings,
+  maxTextCalls,
+  type TextModel,
+  TextPurpose,
+  textDay,
+} from "@olivercode/contracts";
 import { useCallback, useEffect } from "react";
+import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
+import { flow as f } from "../../app/workflows.ts";
 import { Button } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { Select } from "./Controls.tsx";
 import { shared, words as w } from "./text.ts";
 import { usePreferences, useRead } from "./useAction.ts";
 
-export function TextLimits() {
+function modelOptions(agents: AgentStatus[]) {
+  const options: Array<{ label: string; hint?: string; value: TextModel }> = [
+    { label: f.off, value: { mode: "off" } },
+    { label: f.cheap, hint: f.cheapHint, value: { mode: "cheap" } },
+  ];
+  for (const a of agents) {
+    if (!a.capabilities.textOnly || a.installed === false) continue;
+    for (const model of a.models) {
+      const base = `${agentName(a.agentId)} · ${model.name}`;
+      const label = options.some((o) => o.label === base)
+        ? `${base} · ${a.agentId} / ${model.id}`
+        : base;
+      options.push({ label, value: { mode: "model", agentId: a.agentId, modelId: model.id } });
+    }
+  }
+  return options;
+}
+export function TextLimits({ agents }: { agents: AgentStatus[] }) {
   const { engine } = useClient();
   const { settings, save, saving } = usePreferences();
   const toast = useToast();
@@ -38,11 +65,13 @@ export function TextLimits() {
       window.removeEventListener("focus", retry);
     };
   }, [retry]);
-  const limits = settings.textLimits;
+  const options = modelOptions(agents);
+  const { textLimits: limits, textModels } = settings;
   return (
     <>
       <div className="sr">
         <span>
+          {f.jobsHint}
           <small>{w.dailyHint}</small>
         </span>
         {result === null && (
@@ -54,8 +83,17 @@ export function TextLimits() {
       {TextPurpose.options.map((purpose) => {
         const name = w.purposes[purpose];
         const limit = limits[purpose];
+        const current = textModels[purpose] ?? { mode: "off" };
+        const selected = options.find(
+          ({ value: v }) =>
+            v.mode === current.mode &&
+            (current.mode !== "model" ||
+              (v.mode === "model" &&
+                v.agentId === current.agentId &&
+                v.modelId === current.modelId)),
+        );
         return (
-          <label className="sr" key={purpose}>
+          <div className="sr oc-job" key={purpose}>
             <span>
               {name}
               <small>
@@ -65,8 +103,18 @@ export function TextLimits() {
                     ? w.usageFailed
                     : shared.loading}
               </small>
+              {purpose === "suggestion" && <small>{f.suggestHint}</small>}
             </span>
             <span className="v">
+              <Select
+                label={name}
+                value={selected?.label ?? (current.mode === "model" ? current.modelId : f.off)}
+                options={options}
+                onChange={(v) => void save({ textModels: { ...textModels, [purpose]: v } })}
+              />
+            </span>
+            <label className="f t12 k2">
+              {f.daily}
               <input
                 key={limit}
                 aria-label={w.limitFor(name)}
@@ -98,8 +146,8 @@ export function TextLimits() {
                   });
                 }}
               />
-            </span>
-          </label>
+            </label>
+          </div>
         );
       })}
     </>

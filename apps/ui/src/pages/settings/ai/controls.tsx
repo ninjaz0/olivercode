@@ -323,7 +323,7 @@ export function AccountButtons({
     return recheck;
   if (status?.login === "authenticated" || status?.login === "not_required") {
     if (chooseProgram) {
-      const method = loginMethod(agent.terminalLogin, status);
+      const method = loginMethod(agent.terminalLogin, status, agent.loginMethod);
       return status.login === "authenticated" ? (
         <>
           {method && (
@@ -346,7 +346,7 @@ export function AccountButtons({
       </span>
     );
   }
-  const method = loginMethod(agent.terminalLogin, status);
+  const method = loginMethod(agent.terminalLogin, status, agent.loginMethod);
   if (!method) {
     if (chooseProgram && status?.login === "unknown") return recheck;
     return (

@@ -1,6 +1,7 @@
 import type { Attachment, Change, FileContent, Task } from "@olivercode/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
+import { type FilePosition, useRoute } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
 import { words as composerText } from "../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../kit/basic.tsx";
@@ -9,6 +10,8 @@ import { type Anchor, anchorOf, Popover, useToast } from "../kit/overlay.tsx";
 import { Content } from "./FilesPanel/Content.tsx";
 import { Draft, folderFor } from "./FilesPanel/draft.ts";
 import { Editor } from "./FilesPanel/Editor.tsx";
+import { Fallback, Preview } from "./FilesPanel/Preview.tsx";
+import { citeFile, format } from "./FilesPanel/source.ts";
 import { Tree } from "./FilesPanel/Tree.tsx";
 import { t } from "./FilesPanel/text.ts";
 import "./FilesPanel/style.css";
@@ -16,16 +19,36 @@ import "./FilesPanel/style.css";
 export interface FilesPanelProps {
   task: Task;
   path?: string;
+  onAdded?: () => void;
   onAttach?: (attachment: Attachment, size?: number) => void | boolean | Promise<void>;
 }
 export function FilesPanel(props: FilesPanelProps) {
+  const route = useRoute();
+  const position =
+    route.page === "task" &&
+    route.taskId === props.task.taskId &&
+    route.panel === "files" &&
+    route.path === props.path
+      ? route.filePosition
+      : undefined;
   return (
-    <Files key={JSON.stringify([props.task.taskId, props.task.workDir, props.path])} {...props} />
+    <Files
+      key={JSON.stringify([props.task.taskId, props.task.workDir, props.path, position])}
+      {...props}
+      position={position}
+    />
   );
 }
 
-function Files({ task, path, onAttach }: FilesPanelProps) {
-  const { files, shell, engine } = useClient();
+function Files({
+  task,
+  path,
+  onAttach,
+  onAdded,
+  position: initial,
+}: FilesPanelProps & { position?: FilePosition }) {
+  const client = useClient();
+  const { files, shell, engine } = client;
   const { settings } = useSettings();
   const projectDir = task.workDir;
   const [folder] = useState(() => {
@@ -38,6 +61,11 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
     return value;
   });
   const [selected, setSelected] = useState(folder.selected);
+  const [position, setPosition] = useState(initial);
+  const [raw, original] = useState(
+    () => !!(selected && (folder.drafts.has(selected) || (initial && format(selected)?.source))),
+  );
+  const preview = !!selected && !raw && !!format(selected);
   const [tree, setTree] = useState(!selected);
   const [revision, setRevision] = useState(0);
   const [contentRevision, setContentRevision] = useState(0);
@@ -95,6 +123,10 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
   }, [engine, task.taskId, task.updatedAt, projectDir]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: manual refresh and watcher events invalidate the same path
   useEffect(() => {
+    if (preview) {
+      setDoc(undefined);
+      return;
+    }
     if (!selected || draft) return;
     let disposed = false;
     void files.read({ projectDir, path: selected }).then(
@@ -108,8 +140,10 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
     return () => {
       disposed = true;
     };
-  }, [files, projectDir, selected, draft, contentRevision]);
+  }, [files, projectDir, selected, draft, preview, contentRevision]);
   function pick(next: string) {
+    setPosition(undefined);
+    original(folder.drafts.has(next));
     folder.selected = next;
     setSelected(next);
     setDraft(folder.drafts.get(next));
@@ -124,7 +158,7 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
       refresh();
     }
   }
-  const item = doc?.path === selected ? doc?.item : undefined;
+  const item = !preview && doc?.path === selected ? doc?.item : undefined;
   async function edit() {
     if (!selected || busy) return;
     if (draft) {
@@ -146,7 +180,7 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
       (windows ? "\\" : "/") +
       (windows ? selected.replaceAll("/", "\\") : selected)
     : projectDir;
-  async function open(how: "default" | "folder" | "editor" | "copy") {
+  async function open(how: "default" | "folder" | "editor" | "copy" | "relative" | "reference") {
     if (!selected || busy) return;
     setMenu(undefined);
     setBusy(true);
@@ -154,9 +188,14 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
       if (how === "copy") {
         await navigator.clipboard.writeText(absolute);
         toast(t.copied);
+      } else if (how === "relative" || how === "reference") {
+        await navigator.clipboard.writeText(
+          how === "relative" ? selected : `@${JSON.stringify(selected)}`,
+        );
+        toast(how === "relative" ? t.copied : t.referenceCopied);
       } else await shell.openFile({ projectDir, path: selected, with: how });
     } catch {
-      toast(how === "copy" ? t.copyError : t.openError);
+      toast(["copy", "relative", "reference"].includes(how) ? t.copyError : t.openError);
     } finally {
       setBusy(false);
     }
@@ -170,22 +209,35 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
         return;
       }
       // A selection can outlive deletion, loss of trust or replacement by a link.
-      const current = await files.read({ projectDir, path: selected });
-      if (current.kind === "missing") {
+      const { size, ...ticket } = await files.openPreview({ projectDir, path: selected });
+      await files.closePreview(ticket);
+      if (selectedRef.current !== selected) {
         toast(t.missing);
         return;
       }
-      if (current.size > 50 * 1024 * 1024) {
+      if (size > 50 * 1024 * 1024) {
         toast(composerText.bigFile);
         return;
       }
-      if ((await onAttach({ type: "file", path: selected }, current.size)) === false) return;
+      if ((await onAttach({ type: "file", path: selected }, size)) === false) return;
       toast(t.attached);
     } catch {
       toast(t.attachError);
     } finally {
       setBusy(false);
     }
+  }
+  function cite(path: string) {
+    return citeFile(
+      client,
+      task.taskId,
+      path,
+      () => {
+        toast(t.attached);
+        onAdded?.();
+      },
+      toast,
+    );
   }
   const prefs = { font: "var(--code-family)", wrap: settings.wrapCode };
   return (
@@ -212,7 +264,9 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
               {onAttach && (
                 <Button
                   size="sm"
-                  disabled={busy || (!draft && (!item || item.kind === "missing"))}
+                  disabled={
+                    busy || (!draft && !format(selected) && (!item || item.kind === "missing"))
+                  }
                   onClick={() => void attach()}
                 >
                   <Icon name="at" size="xs" />
@@ -239,6 +293,16 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
             </>
           )}
         </div>
+        {selected && !draft && format(selected)?.source && (
+          <div className="fv-bar">
+            <Button size="sm" aria-pressed={!raw} onClick={() => original(false)}>
+              {t.preview}
+            </Button>
+            <Button size="sm" aria-pressed={raw} onClick={() => original(true)}>
+              {t.original}
+            </Button>
+          </div>
+        )}
         {manual && (
           <div role="status" className="files-message">
             {t.watchError}
@@ -247,17 +311,29 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
         {!selected ? (
           <Empty>{t.choose}</Empty>
         ) : draft ? (
-          <Editor key={selected} draft={draft} close={done} {...prefs} />
+          <Editor key={selected} draft={draft} close={done} position={position} {...prefs} />
+        ) : preview ? (
+          <Preview
+            key={JSON.stringify([selected, contentRevision])}
+            projectDir={projectDir}
+            path={selected}
+            cite={cite(selected)}
+            open={() => void open("default")}
+          />
         ) : doc?.path !== selected ? (
           <Empty>
             <Spinner />
             {t.loading}
           </Empty>
+        ) : item?.kind === "binary" ? (
+          <Fallback path={selected} size={item.size} open={() => void open("default")} />
         ) : item ? (
           <Content
             key={selected}
             path={selected}
+            position={position}
             item={item}
+            cite={cite(selected)}
             added={changes.get(selected) === "added"}
             {...prefs}
           />
@@ -282,6 +358,8 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
               ["folder", "folder", windows ? t.explorer : t.finder],
               ["default", "ext", t.defaultApp],
               ["copy", "copy", t.copy],
+              ["relative", "copy", t.copyRelative],
+              ["reference", "at", t.copyReference],
             ] as const
           ).map(([how, icon, label]) => (
             <button key={how} type="button" className="mi" onClick={() => void open(how)}>

@@ -9,36 +9,27 @@ import {
   checkSettings,
   initialStatus,
 } from "../port.ts";
+import { piFactory } from "./pi-rpc.ts";
 import { protectOutput, redact } from "./redaction.ts";
+import { sessionScope } from "./session.ts";
 
 interface Instance {
+  boundary?: string;
   revision?: string;
   custom: boolean;
   defaultModelId?: string;
+  fallbackModelId?: string;
   secrets: string[];
   beforeStart: () => void | Promise<void>;
   display: (options: ConfigOption[], initial: boolean) => ConfigOption[];
   report: (models: AgentStatus["models"], cwd: string, at: number) => void;
 }
 
-// Bind the vendor's opaque ID to both the instance and the login generation.
-// Old unqualified IDs are accepted only before the first identity change.
-export function sessionScope(id: string, revision?: string) {
-  const prefix = `oc1:${id}:${revision ?? "original"}:`;
-  return {
-    wrap: (session: string) => prefix + session,
-    unwrap(session: string) {
-      if (session.startsWith(prefix) && session.length > prefix.length)
-        return session.slice(prefix.length);
-      if (!revision && !session.startsWith("oc1:")) return session;
-      throw new AgentError("login_required");
-    },
-  };
-}
+export { sessionScope } from "./session.ts";
 
 export function instanceFactory(launch: Launch, instance: Instance): AgentFactory {
-  const build = acpFactory(launch);
-  const scope = sessionScope(launch.id, instance.revision);
+  const build = launch.driverId === "pi" ? piFactory(launch) : acpFactory(launch);
+
   const create = (
     cwd: string,
     emit: AgentSink,
@@ -47,6 +38,14 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
   ): Agent => {
     let closed = false;
     let client: Agent;
+    let approved: string | undefined;
+    const scope = () =>
+      sessionScope(
+        launch.id,
+        instance.revision,
+        instance.custom ? undefined : client.accountDigest?.(),
+        instance.boundary,
+      );
     let opening: Promise<void> | undefined;
     const started = Date.now();
     const output = protectOutput(emit, instance.secrets);
@@ -66,7 +65,7 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
           if (event.type === "child_updated") {
             event = {
               ...event,
-              child: { ...event.child, sessionId: scope.wrap(event.child.sessionId) },
+              child: { ...event.child, sessionId: scope().wrap(event.child.sessionId) },
             };
           }
           output(event, draining);
@@ -81,7 +80,7 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
       attached = true;
       if (instance.secrets.some((s) => s && (id === s || (s.length >= 4 && id.includes(s)))))
         throw new AgentError("agent_failed");
-      return scope.wrap(id);
+      return scope().wrap(id);
     };
     return {
       async status() {
@@ -129,21 +128,39 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
         }
         return data;
       },
+      checkSession(id, approval) {
+        const current = scope().challenge(id);
+        if (current && current !== approval) return current;
+        approved = approval;
+      },
       async newSession(settings = {}, mode) {
         filter(settings);
         const id = wrap(await client.newSession(settings, mode));
         const key = discovered.find((o) => o.category === "model")?.id;
-        if (instance.defaultModelId && (!key || !Object.hasOwn(settings, key)))
-          await client.setModel(instance.defaultModelId);
+        if (instance.defaultModelId && (!key || !Object.hasOwn(settings, key))) {
+          let model = instance.defaultModelId;
+          if (key && instance.fallbackModelId) {
+            const options = instance.display(discovered, false);
+            try {
+              checkSettings(options, { [key]: model });
+            } catch {
+              // Only an explicitly chosen, locally available fallback. No
+              // account change or retries after a provider or quota failure.
+              checkSettings(options, { [key]: instance.fallbackModelId });
+              model = instance.fallbackModelId;
+            }
+          }
+          await client.setModel(model);
+        }
         return id;
       },
       async resume(id, mode) {
         if (instance.custom) throw new AgentError("unsupported");
-        return wrap(await client.resume(scope.unwrap(id), mode));
+        return wrap(await client.resume(scope().unwrap(id, approved), mode));
       },
       async fork(id, cursor, mode) {
         if (instance.custom) throw new AgentError("unsupported");
-        return wrap(await client.fork(scope.unwrap(id), cursor, mode));
+        return wrap(await client.fork(scope().unwrap(id, approved), cursor, mode));
       },
       async setConfig(settings) {
         filter(settings);
@@ -194,7 +211,10 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
     modes: build.modes,
     nativeSuggestions: !instance.custom && build.nativeSuggestions,
     // Scope both ends of a persistent grant to this account's login generation.
-    grantIdentity: instance.revision && identity ? scope.wrap(identity) : identity,
+    grantIdentity:
+      instance.revision && identity
+        ? sessionScope(launch.id, instance.revision).wrap(identity)
+        : identity,
     textOnly: textOnly
       ? (cwd: string, emit: AgentSink) => create(cwd, emit, undefined, textOnly)
       : undefined,

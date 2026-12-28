@@ -38,7 +38,7 @@ export const copy = {
   affected: "换登录或退出会影响这些任务",
   noTasks: "没有任务在使用这个登录。",
   busyTask: "进行中",
-  accountWarning: "请先停止进行中的任务。换登录后，原来的会话无法在新账号下继续。",
+  accountWarning: "请先停止进行中的任务。换了账号或无法确认时，会在继续前询问你。",
   storage: {
     encrypted: "已用系统加密保存",
     memory: "系统加密不可用，变量只在本次运行有效。下次打开要重新填写。",
@@ -51,7 +51,7 @@ export const copy = {
   cli: "AI 程序的参数",
   fixed: "检查版本",
   fixedHint: "仅运行 --version，不带下面的参数和变量。登录使用程序自己的固定命令。",
-  argumentHelp: "每行一个参数。只允许连接所需的选项，请把密钥放在环境变量里。",
+  argumentHelp: "每行一个参数。不认识的参数会先请你确认。密钥请填在环境变量里。",
   unsafe: "参数不受支持。请保留连接和手动确认选项，移除自动同意、跳过权限、切换账号或会话的参数。",
   checkVersions: "检查更新",
   notify: "有新版时提醒",
@@ -216,6 +216,10 @@ export const copy = {
 export function problem(error: unknown, fallback: string) {
   const code = error && typeof error === "object" && "code" in error ? error.code : error;
   switch (code) {
+    case "secret_argument":
+      return "参数里可能有密钥。请删除它，改填到环境变量里。";
+    case "unknown_argument":
+      return "这个参数还没有确认，请重新填写并确认。";
     case "unsafe_argument":
       return copy.unsafe;
     case "tasks_busy":

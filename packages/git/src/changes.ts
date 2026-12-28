@@ -37,6 +37,7 @@ export async function disk(root: string, path: string, stamp?: string) {
 }
 export async function content(r: Repo, file?: Blob, env?: NodeJS.ProcessEnv) {
   if (!file) return;
+  if (file.mode === "160000") return Buffer.from(`Subproject commit ${checkedOid(file.oid)}\n`);
   if (!["100644", "100755", "120000"].includes(file.mode)) fail("unsupported_checkout");
   return (
     await r.git.run(r.root, ["cat-file", "blob", checkedOid(file.oid)], { limit: maxFile, env })
@@ -95,7 +96,7 @@ export async function changes(r: Repo, source: GitSource) {
     "--no-renames",
     "--no-ext-diff",
     "--no-textconv",
-    "--ignore-submodules=all",
+    includeWorking ? "--ignore-submodules=all" : "--ignore-submodules=none",
   ];
   const rows = includeWorking
     ? left

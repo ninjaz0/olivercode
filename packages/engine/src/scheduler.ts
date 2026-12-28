@@ -6,6 +6,7 @@ import {
   type AgentFactory,
   type AgentMode,
   type AgentSink,
+  initialStatus,
 } from "@olivercode/agents";
 import type { Approval, Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
 import { canonical, type Seed, type Snapshots } from "@olivercode/snapshots";
@@ -52,6 +53,7 @@ interface Connection {
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
+  allowedAgent?: (root: string, agentId: string) => boolean;
   suggestions: import("./suggestions.ts").Suggestions;
   setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
   copies: Copies;
@@ -230,7 +232,16 @@ export class Scheduler {
     this.db.transaction(() => {
       this.ledger.cleanModes(agents);
       for (const id of new Set([...previous.keys(), ...agents.keys()])) {
-        if (previous.get(id) !== agents.get(id)) this.db.remove("agents", id);
+        if (previous.get(id) !== agents.get(id)) {
+          this.db.remove("agents", id);
+          const next = agents.get(id);
+          if (next && previous.has(id))
+            this.db.publish({
+              type: "agent",
+              status: initialStatus(id, next.label),
+              quota: { kind: "unknown" },
+            });
+        }
         if (!agents.has(id)) this.db.publish({ type: "agent_removed", agentId: id });
       }
     });
@@ -348,6 +359,12 @@ export class Scheduler {
         task.turnId !== queued.turn.turnId
       )
         continue;
+      if (this.runtime.allowedAgent && !this.runtime.allowedAgent(task.projectDir, task.agentId)) {
+        this.db.transaction(() =>
+          this.ledger.finish(task, "stopped", "agent_disabled_for_project"),
+        );
+        continue;
+      }
       const reading = task.sideOf || queued.plan.readNotice;
       const waitingFor = reading
         ? undefined
@@ -516,6 +533,15 @@ export class Scheduler {
     const { agent } = connection;
     const row = this.ledger.turn(task.taskId, task.turnId);
     const { sessionId, cursor } = row.plan;
+    const original = row.plan.sourceSession ?? sessionId;
+    if (original && agent.checkSession) {
+      const challenge = agent.checkSession(original, row.plan.approved);
+      if (challenge) {
+        row.plan.challenge = challenge;
+        this.db.transaction(() => this.ledger.saveTurn(row));
+        throw new AgentError("account_changed");
+      }
+    }
     let id: string;
     if (connection.sessionId) id = connection.sessionId;
     else if (sessionId && cursor) {
@@ -529,8 +555,19 @@ export class Scheduler {
         row.plan.text = row.plan.fallbackText;
       }
       row.plan.fallbackText = undefined;
-    } else if (sessionId) id = await agent.resume(sessionId, mode);
-    else id = await agent.newSession(task.settings, mode);
+    } else if (sessionId) {
+      const signedIn = (await agent.status()).login === "authenticated";
+      try {
+        id = await agent.resume(sessionId, mode);
+      } catch (error) {
+        // A vendor that says it is signed in and still asks for a login refuses this
+        // conversation. Asking the user to sign in again would never end.
+        const reason = reasonOf(error);
+        if (reason === "unsupported" || (signedIn && reason === "login_required"))
+          throw new AgentError("session_lost");
+        throw error;
+      }
+    } else id = await agent.newSession(task.settings, mode);
     connection.sessionId = id;
     this.db.transaction(() => {
       const current = this.ledger.task(task.taskId);
@@ -717,7 +754,9 @@ export class Scheduler {
       if (job.mode !== "do" && !initial.capabilities[job.mode]) throw new AgentError("unsupported");
       if (
         initial.login === "unauthenticated" &&
-        this.ledger.turn(job.taskId, job.turnId).plan.goalId
+        (task.sessionId ||
+          this.ledger.turn(job.taskId, job.turnId).plan.sourceSession ||
+          this.ledger.turn(job.taskId, job.turnId).plan.goalId)
       )
         throw new AgentError("login_required");
       if (this.delegates && initial.capabilities.mcp && agent.bindTools) {
@@ -911,7 +950,11 @@ export function continuation(
       e.cursor.anchor?.position === "after",
   );
   if (
-    !entries.some((e) => e.kind === "divider" && e.divider === "agent_changed") &&
+    !entries.some(
+      (e) =>
+        e.kind === "divider" &&
+        (e.divider === "agent_changed" || e.divider === "session_disconnected"),
+    ) &&
     !partial &&
     last?.turn.undone &&
     end &&

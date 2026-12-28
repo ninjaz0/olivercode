@@ -1,7 +1,10 @@
 import type { AppClient, ModelChoice, SetupAgent, SetupModel } from "@olivercode/contracts";
+import { projectKey } from "@olivercode/contracts";
 import { useState } from "react";
 import { useClient } from "../../../app/client.tsx";
 import { useSettings } from "../../../app/settings.tsx";
+import { useApp } from "../../../app/store.ts";
+import { permissions } from "../../../composer/text.ts";
 import { Button, Icon, IconButton, Segmented, Toggle } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
 import { ErrorLine } from "./controls.tsx";
@@ -201,7 +204,7 @@ export function Models({ agent, view }: Props) {
     setLabel(m?.label ?? "");
     setModelId(m?.id ?? "");
   };
-  const choices = items.map(({ id, label, hidden }) => ({ id, label, hidden }));
+  const choices = items.map(({ id, label, hidden, favorite }) => ({ id, label, hidden, favorite }));
   const save = async (models: ModelChoice[], defaultModelId?: string | null) => {
     await view.configure({ agentId: id, models, defaultModelId });
     // Drop an old global override only for the account being edited.
@@ -231,13 +234,17 @@ export function Models({ agent, view }: Props) {
       id: modelId.trim(),
       label: label.trim() || undefined,
       hidden: editing?.hidden,
+      favorite: editing?.favorite,
     };
     const next = editing
-      ? choices.map((m) => (m.id === choice.id ? choice : m))
+      ? choices.map((m) => (m.id === editing.id ? choice : m))
       : [...choices, choice];
     setPending(true);
     try {
-      await save(next);
+      await save(
+        next,
+        editing && editing.id !== choice.id && editing.id === selected ? null : undefined,
+      );
       setEditing(undefined);
     } catch (e) {
       setError(problem(e, copy.failedSave));
@@ -251,7 +258,12 @@ export function Models({ agent, view }: Props) {
       const a = await setup.testModel({ agentId: id, modelId });
       await view.configure({
         agentId: id,
-        models: a.models?.map(({ id, label, hidden }) => ({ id, label, hidden })),
+        models: a.models?.map(({ id, label, hidden, favorite }) => ({
+          id,
+          label,
+          hidden,
+          favorite,
+        })),
       });
     });
   const selected =
@@ -301,6 +313,34 @@ export function Models({ agent, view }: Props) {
         ) : (
           <div className="sr k3">{copy.noModels}</div>
         )}
+        {visible.length > 0 && (
+          <div className="sr">
+            <span>
+              备用模型<small>仅在本账号默认型号不在可用列表时使用，不会换账号。</small>
+            </span>
+            <span className="v">
+              <select
+                aria-label="备用模型"
+                className="fld sm ai-select"
+                disabled={busy}
+                value={agent.fallbackModelId ?? ""}
+                onChange={(e) => {
+                  const fallbackModelId = e.target.value || null;
+                  void view.act(id, copy.saving, copy.failedSave, () =>
+                    view.configure({ agentId: id, fallbackModelId }),
+                  );
+                }}
+              >
+                <option value="">不使用</option>
+                {visible.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            </span>
+          </div>
+        )}
         {items.map((m, i) => (
           <div className="sr" key={m.id}>
             <span className="ai-limit">
@@ -308,6 +348,19 @@ export function Models({ agent, view }: Props) {
               <small>{description(m)}</small>
             </span>
             <span className="v">
+              <button
+                type="button"
+                className="ai-favorite"
+                aria-pressed={!!m.favorite}
+                aria-label={(m.favorite ? "取消收藏 " : "收藏 ") + m.name}
+                title="收藏的模型在输入框里优先显示"
+                disabled={busy}
+                onClick={() =>
+                  apply(choices.map((c) => (c.id === m.id ? { ...c, favorite: !c.favorite } : c)))
+                }
+              >
+                {m.favorite ? "★" : "☆"}
+              </button>
               {m.verification === "pending" && (
                 <Button
                   size="sm"
@@ -386,7 +439,7 @@ export function Models({ agent, view }: Props) {
                 value={modelId}
                 required
                 maxLength={256}
-                readOnly={!!editing}
+                readOnly={editing?.source === "local"}
                 onChange={(e) => setModelId(e.target.value)}
               />
             </label>
@@ -466,6 +519,318 @@ export function UpdateRows({ view }: { view: View }) {
         </div>
       </div>
       <ErrorLine message={view.errors.get("updates")} />
+    </>
+  );
+}
+
+export function ProjectAgents({ view }: { view: View }) {
+  const { settings, update, permissionCeiling } = useSettings();
+  const projects = useApp((s) => s.projects);
+  const available = Array.from(projects.values()).filter((p) => !p.missing);
+  const [folder, chooseFolder] = useState("");
+  const project = available.find((p) => p.projectDir === folder) ?? available[0];
+  const path = project?.projectDir ?? "";
+  const map = settings.projectAllowedAgents ?? {};
+  const key = projectKey(map, path);
+  const ids = map[key];
+  const agents = view.agents ?? [];
+  const save = (scope: string[] | undefined) => {
+    const next = { ...map };
+    if (scope) next[key] = scope;
+    else delete next[key];
+    void view.act("projectAI", copy.saving, copy.failedSave, () =>
+      update({ projectAllowedAgents: next }),
+    );
+  };
+  const [chars, setChars] = useState<string>();
+  const valid = chars !== undefined && /^\d{1,5}$/.test(chars) && Number(chars) <= 32000;
+  return (
+    <>
+      <h5>添加与检查</h5>
+      <div className="gp">
+        <div className="sr">
+          <span>添加 AI 时先打开</span>
+          <span className="v">
+            <select
+              className="fld sm ai-select"
+              aria-label="添加 AI 时先打开"
+              value={settings.aiInstallSource ?? "vendors"}
+              onChange={(e) => {
+                const aiInstallSource = e.target.value as "vendors" | "registry" | "local";
+                void view.act("projectAI", copy.saving, copy.failedSave, () =>
+                  update({ aiInstallSource }),
+                );
+              }}
+            >
+              <option value="vendors">厂商列表</option>
+              <option value="registry">ACP 目录</option>
+              <option value="local">本机命令</option>
+            </select>
+          </span>
+        </div>
+        {(["foreground", "hidden"] as const).map((scope) => {
+          const label = scope === "foreground" ? "前台检查程序状态" : "后台检查程序状态";
+          return (
+            <div key={scope} className="sr">
+              <span>
+                {label}
+                <small>只在专用目录里运行已启用程序的 --version，不启动会话。</small>
+              </span>
+              <span className="v">
+                <select
+                  className="fld sm ai-select"
+                  aria-label={label}
+                  value={settings.aiHealth?.[scope] ?? 0}
+                  onChange={(e) => {
+                    const aiHealth = {
+                      foreground: 0,
+                      hidden: 0,
+                      ...settings.aiHealth,
+                      [scope]: Number(e.target.value),
+                    };
+                    void view.act("projectAI", copy.saving, copy.failedSave, () =>
+                      update({ aiHealth }),
+                    );
+                  }}
+                >
+                  <option value="0">关闭</option>
+                  {[5, 15, 30, 60].map((n) => (
+                    <option value={n} key={n}>
+                      每 {n} 分钟
+                    </option>
+                  ))}
+                </select>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <h5>会话与项目</h5>
+      <div className="gp">
+        {permissionCeiling && permissionCeiling !== "all" && (
+          <div className="sr">
+            组织允许的最高权限<span className="v">{permissions[permissionCeiling][0]}</span>
+          </div>
+        )}
+        <div className="sr">
+          <span>
+            交接历史字数<small>最多 32,000 字。填 0 只发送本次请求，保留本地记录。</small>
+          </span>
+          <span className="v">
+            <input
+              className="fld sm ai-number"
+              aria-label="交接历史字数"
+              type="number"
+              min="0"
+              max="32000"
+              value={chars ?? settings.handoffChars ?? 12000}
+              onChange={(e) => setChars(e.target.value)}
+            />
+            <Button
+              size="sm"
+              disabled={!valid || view.busy.has("projectAI")}
+              onClick={() =>
+                void view.act("projectAI", copy.saving, copy.failedSave, async () => {
+                  await update({ handoffChars: Number(chars) });
+                  setChars(undefined);
+                })
+              }
+            >
+              保存字数
+            </Button>
+          </span>
+        </div>
+        {project && (
+          <>
+            <div className="sr">
+              <span>
+                项目可用的 AI<small>关闭后，这个项目的下一次请求会停下，不会换用其他账号。</small>
+              </span>
+              <span className="v">
+                <select
+                  className="fld sm ai-select"
+                  aria-label="选择项目"
+                  value={path}
+                  onChange={(e) => chooseFolder(e.target.value)}
+                >
+                  {available.map((p) => (
+                    <option key={p.projectDir} value={p.projectDir}>
+                      {p.projectDir}
+                    </option>
+                  ))}
+                </select>
+              </span>
+            </div>
+            <div className="sr">
+              <span>
+                允许全部账号<small>也允许以后添加的账号</small>
+              </span>
+              <span className="v">
+                <Toggle
+                  checked={!ids}
+                  label="允许全部账号"
+                  onChange={(v) => save(v ? undefined : agents.map((a) => a.agentId))}
+                />
+              </span>
+            </div>
+            {ids &&
+              agents.map((a) => (
+                <div key={a.agentId} className="sr">
+                  <span className="ai-limit">{a.name}</span>
+                  <span className="v">
+                    <Toggle
+                      checked={ids.includes(a.agentId)}
+                      label={"允许使用 " + a.name}
+                      onChange={(v) =>
+                        save(v ? [...ids, a.agentId] : ids.filter((id) => id !== a.agentId))
+                      }
+                    />
+                  </span>
+                </div>
+              ))}
+          </>
+        )}
+      </div>
+      <ErrorLine message={view.errors.get("projectAI")} />
+    </>
+  );
+}
+
+export function InstancePreferences({ view, agent }: Props) {
+  const { setup } = useClient();
+  const { settings, update } = useSettings();
+  const id = agent.agentId;
+  const busy = view.busy.has(id);
+  const methods = view.engineAgents.get(id)?.status.loginMethods ?? [];
+  const [timeout, setTimeoutValue] = useState<string>();
+  const [reset, setReset] = useState(false);
+  const save = (patch: Omit<Parameters<typeof setup.configure>[0], "agentId">) =>
+    void view.act(id, copy.saving, copy.failedSave, async () => {
+      if (patch.reset) {
+        await view.configure({ agentId: id, ...patch });
+        if (settings.newTask.agentId === id) {
+          const { modelId: _, ...next } = settings.newTask;
+          await update({ newTask: { ...next, options: {} } });
+        }
+        setReset(false);
+      } else await setup.configure({ agentId: id, ...patch });
+      setTimeoutValue(undefined);
+    });
+  const value = Number(timeout);
+  return (
+    <>
+      <div className="sr">
+        <span>
+          账号颜色<small>在 AI 列表里区分同名账号</small>
+        </span>
+        <span className="v">
+          {agent.color && <span className="ai-color" data-color={agent.color} />}
+          <select
+            className="fld sm ai-select"
+            aria-label="账号颜色"
+            disabled={busy}
+            value={agent.color ?? ""}
+            onChange={(e) => save({ color: e.target.value as SetupAgent["color"] })}
+          >
+            <option value="" disabled>
+              未指定
+            </option>
+            <option value="blue">蓝色</option>
+            <option value="green">绿色</option>
+            <option value="orange">橙色</option>
+            <option value="purple">紫色</option>
+            <option value="gray">灰色</option>
+          </select>
+        </span>
+      </div>
+      <div className="sr">
+        <span>
+          等待程序响应<small>连接和设置请求可等 5 至 600 秒，不限制回答时长。</small>
+        </span>
+        <span className="v">
+          <input
+            type="number"
+            min="5"
+            max="600"
+            className="fld sm ai-number"
+            placeholder="默认"
+            aria-label="等待程序响应秒数"
+            value={timeout ?? agent.timeoutSeconds ?? ""}
+            onChange={(e) => setTimeoutValue(e.target.value)}
+          />
+          秒
+          <Button
+            size="sm"
+            disabled={busy || !Number.isInteger(value) || value < 5 || value > 600}
+            onClick={() => save({ timeoutSeconds: value })}
+          >
+            保存
+          </Button>
+        </span>
+      </div>
+      {(methods.length > 0 || agent.loginMethod) && (
+        <div className="sr">
+          <span>
+            登录方式<small>只列出本机已提供的登录方式</small>
+          </span>
+          <span className="v">
+            <select
+              className="fld sm ai-select"
+              aria-label="登录方式"
+              value={agent.loginMethod ?? "default"}
+              disabled={busy}
+              onChange={(e) => save({ loginMethod: e.target.value })}
+            >
+              <option value="default">按程序默认</option>
+              {agent.terminalLogin && <option value="terminal">在终端登录</option>}
+              {methods.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+              {agent.loginMethod &&
+                !["default", "terminal"].includes(agent.loginMethod) &&
+                !methods.some((m) => m.id === agent.loginMethod) && (
+                  <option value={agent.loginMethod} disabled>
+                    原方式暂不可用
+                  </option>
+                )}
+            </select>
+          </span>
+        </div>
+      )}
+      {agent.source === "builtin" && (
+        <div className="sr">
+          <span>
+            恢复默认设置<small>保留账号的登录目录与任务记录</small>
+          </span>
+          <span className="v">
+            <Button size="sm" disabled={busy} onClick={() => setReset(true)}>
+              恢复默认
+            </Button>
+          </span>
+        </div>
+      )}
+      {reset && (
+        <Sheet
+          label="恢复默认设置"
+          width={410}
+          className="ai-sheet"
+          onClose={() => setReset(false)}
+        >
+          <h3>恢复 {agent.name} 的默认设置？</h3>
+          <p>将自动查找程序，删除已填变量、模型偏好和自定义参数，重设颜色、超时及登录方式。</p>
+          {agent.envNames.length > 0 && <p className="m ai-limit">{agent.envNames.join("、")}</p>}
+          <div className="bs">
+            <Button disabled={busy} onClick={() => setReset(false)}>
+              取消
+            </Button>
+            <Button kind="danger" disabled={busy} onClick={() => save({ reset: true })}>
+              恢复默认
+            </Button>
+          </div>
+        </Sheet>
+      )}
     </>
   );
 }

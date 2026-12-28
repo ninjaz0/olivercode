@@ -1,5 +1,6 @@
 import type { Command, EnginePort, Task, TaskBox } from "@olivercode/contracts";
 import { text } from "./text.ts";
+import { flow } from "./workflows.ts";
 
 type WithoutId<T> = T extends Command ? Omit<T, "commandId"> : never;
 export type Action = WithoutId<Command>;
@@ -21,6 +22,27 @@ export function failure(error: unknown, fallback: string = text.rejected) {
   switch (code) {
     case "accepted":
       return text.accepted;
+    case "stale_preview":
+      return flow.stalePreview;
+    case "unknown_preset":
+      return flow.missingPreset;
+    case "stale_anchor":
+      return flow.stale;
+    case "unknown_group":
+      return flow.missingGroup;
+    case "unsaved_copy":
+      return flow.copy;
+    case "schedule_in_use":
+      return flow.scheduled;
+    case "not_trusted":
+    case "untrusted_project":
+      return flow.untrusted;
+    case "stale_turn":
+      return flow.match;
+    case "same_project":
+      return flow.same;
+    case "inactive_task":
+      return flow.unavailable;
     case "not_found":
       return text.missing;
     case "task_busy":
@@ -51,7 +73,7 @@ export async function inverse(engine: EnginePort, old: Task, ...actions: Reversi
   map.set(old.taskId, { actual: expectedRevision, logical });
 }
 
-export type Placement = { box: TaskBox; wakeAt?: number; wakeOnQuota?: boolean };
+export type Placement = { box: TaskBox; wakeAt?: number; wakeOnQuota?: boolean; presetId?: string };
 export function placement(task: Task): Placement {
   return {
     box: task.box,
@@ -68,7 +90,7 @@ export async function restoreBox(
   if (
     !current ||
     current.box !== applied.box ||
-    current.wakeAt !== applied.wakeAt ||
+    (!applied.presetId && current.wakeAt !== applied.wakeAt) ||
     current.wakeOnQuota !== !!applied.wakeOnQuota
   )
     throw new Error("changed");

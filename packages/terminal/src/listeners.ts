@@ -54,7 +54,7 @@ const exec = promisify(execFile);
 async function read(file: string, args: string[]) {
   try {
     const { stdout } = await exec(file, args, {
-      timeout: 4500,
+      timeout: 10_000,
       windowsHide: true,
       maxBuffer: 4 * 1024 * 1024,
     });
@@ -71,7 +71,9 @@ async function processes() {
           "-NoProfile",
           "-NonInteractive",
           "-Command",
-          'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId | ForEach-Object { "{0} {1}" -f $_.ProcessId,$_.ParentProcessId }',
+          // No cmdlet here. Finding one makes PowerShell scan every installed
+          // module first, which takes far longer than the query itself.
+          "foreach($p in ([wmisearcher]'SELECT ProcessId,ParentProcessId FROM Win32_Process').Get()){[Console]::Out.WriteLine([string]$p.ProcessId+' '+$p.ParentProcessId)}",
         ])
       : await read("/bin/ps", ["-ax", "-o", "pid=,ppid="]);
   const parents = new Map<number, number>();
@@ -99,8 +101,11 @@ export function processTable(read = { ports, processes }) {
   return async (fresh: boolean): Promise<Inventory> => {
     const listeners = await read.ports();
     const key = JSON.stringify(listeners.map((l) => [l.pid, l.port, l.family]).sort());
-    if (fresh || known?.key !== key) known = { key, parents: await read.processes() };
-    return { parents: known.parents, listeners };
+    if (!fresh && known?.key === key) return { parents: known.parents, listeners };
+    const parents = await read.processes();
+    // An empty list is a failed query. Ask again next time instead of keeping it.
+    known = parents.size ? { key, parents } : undefined;
+    return { parents, listeners };
   };
 }
 const inventory = processTable();

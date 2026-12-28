@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { ServiceError, type SetupAgent, SetupApi } from "@olivercode/contracts";
 import { validateArgs } from "@olivercode/setup";
 import { vendors } from "../../../packages/agents/src/vendors/index.ts";
+import { piFlags } from "../../../packages/agents/src/vendors/pi.ts";
 import type { Call } from "./wire.ts";
 
 export interface TestedCommand {
@@ -11,6 +12,7 @@ export interface TestedCommand {
 
 interface Context {
   tested?: TestedCommand;
+  approvedArguments?(): void;
   status(): Promise<SetupAgent[]>;
   impact?(id: string): Promise<string[]>;
   plan(
@@ -66,7 +68,9 @@ export async function authorizeProgram(call: Call, context: Context) {
       "允许检查并使用这个 AI 程序？",
       [
         visible(name),
-        vendor ? [vendor.command, ...vendor.args].join(" ") : visible(driverId),
+        vendor
+          ? [vendor.command, ...(driverId === "pi" ? piFlags : vendor.args)].join(" ")
+          : visible(driverId),
         shareWith ? "共用已有登录" : "使用这个程序的设置文件夹",
       ].join("\n"),
     );
@@ -89,6 +93,7 @@ export async function authorizeProgram(call: Call, context: Context) {
   let variables: string[] = [];
   let changed = false;
   let tasks: string[] = [];
+
   if (method === "addCustom" || method === "test") {
     const draft =
       method === "test" ? api.test.input.parse(input) : api.addCustom.input.parse(input);
@@ -98,12 +103,15 @@ export async function authorizeProgram(call: Call, context: Context) {
     variables = "env" in draft ? Object.keys(draft.env) : [];
     // The custom-program form first probes, then saves the same command.
     // A successful probe can authorize exactly that next save, with no edits.
+    validateArgs(args);
     if (
       method === "addCustom" &&
       !variables.length &&
       isDeepStrictEqual(context.tested, { command, args })
-    )
+    ) {
+      context.approvedArguments?.();
       return;
+    }
     changed = args.length > 0;
   } else {
     const { agentId } = api.configure.input.parse(input);
@@ -111,6 +119,21 @@ export async function authorizeProgram(call: Call, context: Context) {
     if (!agent) throw new ServiceError("unknown_agent");
     name = visible(agent.name);
     const patch = api.configure.input.parse(input);
+
+    if (patch.reset) {
+      if (agent.source !== "builtin") throw new ServiceError("unknown_agent");
+      const affected = (await context.impact?.(agentId)) ?? [];
+      await ask(
+        "恢复这个 AI 的默认设置？",
+        [
+          name,
+          "会自动查找程序，恢复启动参数并清除模型偏好、账号颜色、登录方式和超时设置。保留登录目录和任务记录。",
+          ...(agent.envNames.length ? ["删除变量 " + agent.envNames.map(quote).join("、")] : []),
+          ...(affected.length ? ["会影响这些任务", ...affected.map(quote)] : []),
+        ].join("\n"),
+      );
+      return;
+    }
     args = patch.args ?? agent.args;
     changed = !isDeepStrictEqual(args, agent.args);
     variables = Object.keys(patch.env ?? {});
@@ -124,19 +147,31 @@ export async function authorizeProgram(call: Call, context: Context) {
       patch.path === null ? `自动查找 ${agent.name}` : (patch.path ?? agent.path ?? agent.name),
     );
   }
-  // Reject credential-shaped arguments before composing a native dialog.
-  if (args.some((arg) => /token|password|secret|api.?key|https?:|sk-|gh[pousr]_|bearer/i.test(arg)))
-    validateArgs(args);
+  const unknown = validateArgs(args);
+
   // An already selected executable only grants its path. Added arguments and
   // environment still require explicit authorization.
-  if (!tasks.length && !changed && !variables.length && (await context.picked(command))) return;
+  if (
+    !unknown.length &&
+    !tasks.length &&
+    !changed &&
+    !variables.length &&
+    (await context.picked(command))
+  )
+    return;
   if (/https?:\/\/|[?&](?:code|token|key)=/i.test(command)) throw new ServiceError("invalid_path");
   const details = [name, [command, ...args].map(quote).join(" ")];
+  if (unknown.length)
+    details.push(
+      "软件不认识这个参数，它可能让 AI 不再询问你。",
+      ...unknown.map((arg, i) => `${i + 1}. ${quote(arg)}`),
+    );
   if (variables.length) details.push(`更改环境变量 ${variables.map(quote).join("、")}`);
-  if (tasks.length) details.push("这些任务需要重新开始会话", ...tasks.map(quote));
+  if (tasks.length) details.push("这些任务下次继续时需要确认登录", ...tasks.map(quote));
   await ask(
     method === "test" ? "允许测试并使用这个启动命令？" : "允许使用这个启动命令？",
     details.join("\n\n"),
   );
+  if (unknown.length) context.approvedArguments?.();
   if (method === "test") return { command, args };
 }

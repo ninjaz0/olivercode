@@ -5,6 +5,7 @@ import { useSettings } from "../../app/settings.tsx";
 import { copyChoice, draftFor } from "../../composer/draft.ts";
 import { Button, Icon, Toggle } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { useConnection } from "./Connection.tsx";
 import { clean, Pending, useAction, useRead, version, Window } from "./shared.tsx";
 import { gitText as t } from "./text.ts";
 
@@ -67,6 +68,7 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
   const clone = mode === "clone";
   const [parent, setParent] = useState("");
   const [url, setUrl] = useState("");
+  const connection = useConnection(url, action.busy);
   const [name, setName] = useState<string>();
   const [track, setTrack] = useState(false);
   const [hidden, setHidden] = useState(false);
@@ -74,7 +76,7 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
   const [picking, setPicking] = useState(false);
   const folder =
     name ??
-    (clone && /^https:\/\/[^@?#\s]+\/[^?#]+$/i.test(url)
+    (clone && /^(?:https:\/\/[^@?#\s]+\/|ssh:\/\/|[\w.-]+@[\w.-]+:)[^?#]+$/i.test(url)
       ? (url
           .replace(/\/$/, "")
           .split("/")
@@ -98,13 +100,18 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
   }
   const submit = () =>
     void action.run(async (actionId) => {
-      if (clone && /[@?#]/.test(url)) {
+      if (clone && (/[?#]/.test(url) || (/^https:/i.test(url) && url.includes("@")))) {
         action.setError(t.badURL);
+        return;
+      }
+      const access = clone ? await connection.ask(actionId) : undefined;
+      if (access === null) {
+        setHidden(false);
         return;
       }
       const input = { parent, name: folder, actionId };
       const result = clone
-        ? await git.clone({ ...input, url })
+        ? await git.clone({ ...input, url, access })
         : await git.create({ ...input, git: track });
       setDone(result.projectDir);
       if (!clone) open(result.projectDir);
@@ -126,7 +133,10 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
       info={action.message}
       stop={action.stop}
       confirm={done ? t.open : clone ? t.download : t.make}
-      disabled={!done && (picking || !parent || !folder.trim() || (clone && !url.trim()))}
+      disabled={
+        !done &&
+        (connection.blocked || picking || !parent || !folder.trim() || (clone && !url.trim()))
+      }
       onConfirm={done ? () => open(done) : submit}
     >
       {done ? (
@@ -181,6 +191,7 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
               </div>
             )}
           </div>
+          {connection.prompt}
           {clone && <p className="t12">{t.trusted}</p>}
           {clone && action.busy && (
             <Button
@@ -329,7 +340,7 @@ function Preparation({
                 onClick={() => setIndex(i)}
               >
                 <span className="sp">
-                  {p.source}
+                  {p.source} · {t.runWith(p.shell)}
                   <small className="m oc-git-command">{clean(p.command)}</small>
                 </span>
                 {index === i && <Icon name="check" size="s" />}

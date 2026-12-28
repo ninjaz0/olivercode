@@ -202,3 +202,79 @@ test("导入按项目最近对话预选，90 天内勾选，更早的保留可�
     ],
   );
 });
+
+test("Pi 只导入选中的普通问答，不导入工具调用和思考", async (t) => {
+  const { homeDir, task, start, options } = await fixture(t);
+  const saved: ImportedConversation[] = [];
+  options.importConversation = async (item) => {
+    saved.push(item);
+    return "imported";
+  };
+  await put(
+    join(homeDir, ".pi", "agent", "sessions", "demo", "x.jsonl"),
+    asLines(
+      { type: "session", id: "pi-history", cwd: task },
+      { type: "message", message: { role: "user", content: "首问" } },
+      { type: "message", message: { role: "toolResult", content: "工具结果" } },
+      {
+        type: "message",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "thinking", text: "思考" },
+            { type: "text", text: "答复" },
+          ],
+        },
+      },
+    ),
+  );
+  const api = start().handlers;
+  const result = await api.importScan({});
+  const item = result.items.find((i) => i.agentId === "pi");
+  assert.ok(item);
+  await api.importRun({ importIds: [item.importId] });
+  assert.deepEqual(
+    saved[0]?.messages.map((m) => m.text),
+    ["首问", "答复"],
+  );
+});
+
+test("不推荐系统、依赖目录和整个主目录，超长历史保留首问和最近消息", async (t) => {
+  const { homeDir, task, start, options } = await fixture(t);
+  const saved: ImportedConversation[] = [];
+  options.importConversation = async (item) => {
+    saved.push(item);
+    return "imported";
+  };
+  const dir = join(homeDir, ".codex", "sessions");
+  for (const [i, folder] of [
+    homeDir,
+    join(task, ".git", "cache"),
+    join(task, "node_modules", "app"),
+    "/",
+  ].entries())
+    await put(join(dir, "excluded" + i + ".jsonl"), sample(String(i), folder, "跳过"));
+  await put(
+    join(dir, "long.jsonl"),
+    [
+      sample("long", task, "首问"),
+      ...Array.from({ length: 240 }, (_, i) =>
+        asLines({
+          type: "response_item",
+          payload: { type: "message", role: "assistant", content: "字".repeat(7000) + i },
+        }),
+      ),
+    ].join("\n"),
+  );
+  const api = start().handlers;
+  const result = await api.importScan({});
+  assert.deepEqual(
+    result.items.map((i) => i.projectDir),
+    [task],
+  );
+  await api.importRun({ importIds: result.items.map((i) => i.importId) });
+  const rows = saved[0]?.messages ?? [];
+  assert.equal(rows[0]?.text, "首问");
+  assert.ok(rows.at(-1)?.text.endsWith("239"));
+  assert.ok(rows.length <= 100 && rows.map((r) => r.text).join("").length <= 64000);
+});

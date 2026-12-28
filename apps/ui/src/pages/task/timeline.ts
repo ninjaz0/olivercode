@@ -165,6 +165,12 @@ function resultMessages(entries: DisplayEntry[]) {
       contiguous = false;
       continue;
     }
+    if (e.visual) {
+      // A published chart is a result even if a later reply explains it.
+      selected.add(e.entryId);
+      contiguous = false;
+      continue;
+    }
     if (!last || (e.messageId ? last.messageId === e.messageId : contiguous && !last.messageId)) {
       selected.add(e.entryId);
       last = e;
@@ -208,6 +214,8 @@ export function timeline(
         if (
           roles.has(e.role) &&
           prev?.kind === "message" &&
+          !e.visual &&
+          !prev.entry.visual &&
           prev.entry.role === e.role &&
           prev.entry.messageId === e.messageId &&
           prev.turnId === e.turnId &&
@@ -289,9 +297,11 @@ export function timeline(
           text:
             e.divider === "agent_changed"
               ? t.switch(e.agentId, e.permissionReset)
-              : e.divider === "context_compacted"
-                ? t.compacted
-                : t.cleared,
+              : e.divider === "session_disconnected"
+                ? "已断开 AI 会话，下次发送时重新连接"
+                : e.divider === "context_compacted"
+                  ? t.compacted
+                  : t.cleared,
         });
         break;
     }

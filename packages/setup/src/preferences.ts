@@ -17,11 +17,14 @@ const disk = configure
     driverId: SetupAgent.shape.driverId,
     profile: SetupAgent.shape.loginGroupId,
     revision: SetupAgent.shape.loginGroupId,
+    boundary: SetupAgent.shape.loginGroupId,
     receipt: SetupAgent.shape.loginGroupId,
+    argumentsReceipt: SetupAgent.shape.loginGroupId,
     lastModels: SetupAgent.shape.models,
     updates: UpdatePreferences.optional(),
     registryId: SetupAgent.shape.driverId,
     defaultModelId: SetupAgent.shape.defaultModelId,
+    fallbackModelId: SetupAgent.shape.fallbackModelId,
   })
   .array();
 
@@ -49,6 +52,7 @@ export async function loadPrograms(dir: string, system: SystemInfo) {
       for (const token of [
         program.profile,
         program.revision,
+        program.boundary,
         ...Object.values(program.envRefs ?? {}),
       ]) {
         if (token !== undefined && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(token))

@@ -16,6 +16,7 @@ import {
   verifyFile,
 } from "@olivercode/setup";
 import { instanceFactory } from "../../../packages/agents/src/vendors/instance.ts";
+import { piFactory } from "../../../packages/agents/src/vendors/pi-rpc.ts";
 import { childEnvironment, type Runtime } from "./config.ts";
 
 type External = Extract<Runtime["ai"], { mode: "external" }>;
@@ -155,7 +156,9 @@ export function agentProvider(
           ? old.factory
           : instanceFactory(launch, {
               revision: item.revision,
+              boundary: item.boundary,
               defaultModelId: item.defaultModelId,
+              fallbackModelId: item.fallbackModelId,
               custom: item.custom,
               secrets: item.envNames.map((name) => item.env?.[name] ?? "").filter(Boolean),
               async beforeStart() {
@@ -169,6 +172,7 @@ export function agentProvider(
                   options,
                   item.preferences,
                   initial ? item.defaultModelId : undefined,
+                  item.fallbackModelId,
                 ),
               report: (models, cwd, checkedAt) => {
                 if (previous.get(item.id)?.factory !== factory) return;
@@ -203,7 +207,11 @@ export function agentProvider(
         if (launch.integrity) await verifyFile(launch.command, { integrity: launch.integrity });
         signal.throwIfAborted();
         if (previous.get(agentId) !== saved || setup.installing()) return false;
-        agent = acpFactory({ ...launch, extraModels: [modelId] })(dir, () => {});
+        agent = (
+          launch.driverId === "pi"
+            ? piFactory({ ...launch, piRoot: dir })
+            : acpFactory({ ...launch, extraModels: [modelId] })
+        )(dir, () => {});
         signal.addEventListener("abort", close, { once: true });
         await agent.status();
         await agent.newSession();

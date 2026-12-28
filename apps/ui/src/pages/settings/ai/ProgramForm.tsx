@@ -57,6 +57,7 @@ export function ProgramForm({
         ["codex", "OPENAI_API_KEY"],
         ["claude", "ANTHROPIC_API_KEY"],
         ["grok", "XAI_API_KEY"],
+        ["anti", "GEMINI_API_KEY"],
       ]);
       const suggested = known.get(agent?.driverId ?? "");
       if (!suggested || !agent?.envNames.includes(suggested))
@@ -119,6 +120,14 @@ export function ProgramForm({
       const value = String(data.get(`value-${field.id}`) ?? "");
       if (!value && !field.name && (!key || field.suggested === key)) continue;
       if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(key) || seen.has(key.toUpperCase())) {
+        setError(copy.invalidEnv);
+        return;
+      }
+      if (
+        value &&
+        ((key === "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE" && !/^(?:[1-9]\d?|100)$/.test(value)) ||
+          (key === "AGY_ADC_AUTH" && !/^(true|false)$/.test(value)))
+      ) {
         setError(copy.invalidEnv);
         return;
       }
@@ -246,6 +255,43 @@ export function ProgramForm({
         <fieldset className="fg">
           <legend>{copy.environment}</legend>
           <small className="k3">{keyLogin ? copy.keyHelp : copy.private}</small>
+          {agent?.driverId === "anti" && (
+            <small className="k3">
+              Gemini 密钥还需先在 Antigravity 中将 modelProvider 设为 gemini。云账号需先完成 Google
+              Cloud 授权，启用 ADC 后可填项目和地区。
+            </small>
+          )}
+          <div className="f ai-gap ai-presets">
+            {(
+              [
+                ...(agent?.driverId === "anti"
+                  ? [
+                      ["Gemini 密钥", "GEMINI_API_KEY"],
+                      ["云账号 ADC", "AGY_ADC_AUTH"],
+                      ["云项目", "GOOGLE_CLOUD_QUOTA_PROJECT"],
+                      ["云地区", "GOOGLE_CLOUD_LOCATION"],
+                      ["Gemini 接口", "GOOGLE_GEMINI_BASE_URL"],
+                    ]
+                  : []),
+                ...(agent?.driverId === "claude"
+                  ? [["自动精简百分比", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"]]
+                  : []),
+                ["HTTPS 代理", "HTTPS_PROXY"],
+              ] as [string, string][]
+            )
+              .filter(([, key]) => !fields.some((f) => f.name === key || f.suggested === key))
+              .map(([title, key]) => (
+                <Button
+                  key={key}
+                  size="sm"
+                  onClick={() =>
+                    setFields((old) => [...old, { id: crypto.randomUUID(), suggested: key }])
+                  }
+                >
+                  {title}
+                </Button>
+              ))}
+          </div>
           {fields.map((field) => (
             <div className="f ai-gap" key={field.id}>
               {field.name ? (
@@ -266,7 +312,15 @@ export function ProgramForm({
                 className="fld sm m"
                 name={`value-${field.id}`}
                 aria-label={copy.value}
-                placeholder={field.name ? copy.replace : copy.value}
+                placeholder={
+                  field.name
+                    ? copy.replace
+                    : field.suggested === "AGY_ADC_AUTH"
+                      ? "输入 true 启用"
+                      : field.suggested === "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"
+                        ? "1 到 100"
+                        : copy.value
+                }
                 type="password"
                 autoComplete="new-password"
                 spellCheck={false}

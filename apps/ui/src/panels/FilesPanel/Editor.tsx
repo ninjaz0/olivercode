@@ -1,18 +1,22 @@
 import type { FileContent } from "@olivercode/contracts";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { FilePosition } from "../../app/route.ts";
 import { Button, Spinner } from "../../kit/basic.tsx";
 import { Sheet, useToast } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
 import type { Draft } from "./draft.ts";
+import { draftRange } from "./location.ts";
 import { t } from "./text.ts";
 
 export function Editor({
   draft,
+  position,
   close,
   font,
   wrap,
 }: {
   draft: Draft;
+  position?: FilePosition;
   close: () => void;
   font: string;
   wrap: boolean;
@@ -26,6 +30,11 @@ export function Editor({
   useLayoutEffect(() => {
     const el = input.current;
     if (!el) return;
+    if (position) {
+      const { row, start, end } = draftRange(el.value, position);
+      const height = Number.parseFloat(getComputedStyle(el).lineHeight) || 20;
+      draft.selection = { start, end, top: Math.max(0, row * height - el.clientHeight / 2) };
+    }
     el.focus({ preventScroll: true });
     el.setSelectionRange(draft.selection.start, draft.selection.end);
     el.scrollTop = draft.selection.top;
@@ -35,7 +44,7 @@ export function Editor({
         draft.schedule();
       }
     };
-  }, [draft]);
+  }, [draft, position]);
   useEffect(() => {
     if (conflict) setView("compare");
   }, [conflict]);
@@ -132,6 +141,16 @@ export function Editor({
             </Button>
             <Button disabled={state.saving} onClick={() => setView("discard")}>
               {t.useDisk}
+            </Button>
+            <Button
+              disabled={state.saving}
+              onClick={async () => {
+                const copy = await draft.keepBoth();
+                if (copy) toast(t.kept(copy.path));
+                if (copy?.finished) close();
+              }}
+            >
+              {t.keepBoth}
             </Button>
             {conflict.kind === "text" && !conflict.truncated && (
               <Button

@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from "react";
 
 export type Panel = "changes" | "web" | "files" | "terminal" | "side" | "helpers";
+export type FilePosition = { line: number; column: number };
 export type Route =
   | { page: "welcome" }
   | { page: "new"; projectDir?: string; text?: string; scratch?: boolean }
@@ -10,6 +11,7 @@ export type Route =
       taskId: string;
       panel?: Panel;
       path?: string;
+      filePosition?: FilePosition;
       entryId?: string;
       find?: boolean;
       search?: string;

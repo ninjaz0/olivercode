@@ -65,6 +65,7 @@ export const TextModel = z.discriminatedUnion("mode", [
 ]);
 export type TextModel = z.infer<typeof TextModel>;
 export const AppSettings = z.object({
+  gitAuthor: z.strictObject({ name: id.max(200), email: id.max(320) }).optional(),
   // Enabling a purpose can send a short excerpt to a model and consume quota.
   textModels: z.partialRecord(TextPurpose, TextModel).default({}),
   textLimits: TextLimits.prefault({}),
@@ -94,6 +95,7 @@ export const AppSettings = z.object({
   textSize: z.enum(["small", "normal", "large"]).default("normal"),
   codeFont: z.string().default(""),
   wrapCode: z.boolean().default(false),
+  mathRendering: z.boolean().default(true),
   motion: z.enum(["off", "fast", "normal"]).default("fast"),
   clock: z.enum(["24", "12", "local"]).default("24"),
   quotaDisplay: z.enum(["left", "used"]).default("left"),
@@ -114,6 +116,8 @@ export const AppSettings = z.object({
       sound: z.boolean().default(false),
     })
     .prefault({}),
+  richComposer: z.boolean().default(false),
+  showContextLeft: z.boolean().default(false),
   followUp: z.enum(["next_step", "next_turn", "now"]).default("next_step"),
   sendKey: z.enum(["enter", "mod_enter"]).default("enter"),
   shrinkImages: z.boolean().default(true),
@@ -128,6 +132,12 @@ export const AppSettings = z.object({
       projectDir: id.optional(),
     })
     .prefault({}),
+  handoffChars: z.int().min(0).max(32000).optional(),
+  aiInstallSource: z.enum(["vendors", "registry", "local"]).optional(),
+  aiHealth: z
+    .strictObject({ foreground: z.int().min(0).max(1440), hidden: z.int().min(0).max(1440) })
+    .optional(),
+  projectAllowedAgents: z.record(id, z.array(id)).optional(),
   autoResumeQuota: z.boolean().default(false),
   copies: z
     .object({
@@ -205,4 +215,12 @@ export type NoticeKind = "waiting" | "finished" | "failed" | "quota";
 export type NoticeMode = "show" | "off" | "both" | "sound";
 export function noticeMode(prefs: AppSettings["notify"], kind: NoticeKind): NoticeMode {
   return prefs.modes?.[kind] ?? (!prefs[kind] ? "off" : prefs.sound ? "both" : "show");
+}
+
+// Automatic review and automatic approval of edits are distinct policies.
+// Neither can be substituted for the other without broadening permissions.
+export function limitPermission(request: PermissionMode, ceiling?: PermissionMode): PermissionMode {
+  if (!ceiling || ceiling === "all" || request === ceiling || request === "ask") return request;
+  if (request === "all") return ceiling;
+  return "ask";
 }

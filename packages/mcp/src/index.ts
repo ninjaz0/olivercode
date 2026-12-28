@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { type Access, type Call, declarations, parseCall } from "./tools.ts";
 
+export { createRenderTool } from "@olivercode/render";
 export type { Access, Call } from "./tools.ts";
 export { acceptsAnswer } from "./tools.ts";
 

@@ -51,7 +51,11 @@ type Heading = {
   batch?: Batch;
   fold?: "settled" | "snoozed";
   path?: string;
+  groupId?: string | null;
 };
+export function byOrder(a: { manualOrder?: number }, b: { manualOrder?: number }) {
+  return (a.manualOrder ?? Infinity) - (b.manualOrder ?? Infinity);
+}
 export type ListItem = Heading | Task;
 export const itemKey = (item: ListItem) => ("taskId" in item ? `task-${item.taskId}` : item.key);
 export function taskList(
@@ -63,6 +67,22 @@ export function taskList(
   const { group, hiddenFolders } = sidebar;
   const hidden = new Set(hiddenFolders.map(pathKey));
   const grouped = batches(lists.tasks);
+  if (group === "group") {
+    // Collapse a batch only if doing so respects its members' chosen positions.
+    for (const [id, batch] of grouped) {
+      batch.members.sort(byOrder);
+      const first = batch.members[0] ?? batch.first;
+      const start = first.manualOrder;
+      if (
+        batch.members.some(
+          (t, i) =>
+            t.groupId !== first.groupId || (start !== undefined && t.manualOrder !== start + i),
+        )
+      )
+        grouped.delete(id);
+      else batch.first = first;
+    }
+  }
   const sections = new Map<string, Task[]>();
   const rows: ListItem[] = [];
   const paths = new Map<string, string>();
@@ -108,16 +128,22 @@ export function taskList(
   function add(
     key: string,
     title: string,
-    options: Partial<Pick<Heading, "icon" | "fold" | "path">> = {},
+    options: Partial<Pick<Heading, "icon" | "fold" | "path" | "groupId">> = {},
   ) {
-    const tasks = sections.get(key);
-    if (!tasks) return;
+    const tasks = sections.get(key) ?? [];
+    if (
+      !tasks.length &&
+      (options.groupId === undefined || (options.groupId === null && !lists.groups.size))
+    )
+      return;
     rows.push({ key, title, length: tasks.length, ...options });
     if (options.fold && !expanded.has(options.fold)) return;
     for (const task of tasks.sort(
-      (a, b) =>
-        Number(b.pinned) - Number(a.pinned) ||
-        (b.pinnedAt ?? b.updatedAt) - (a.pinnedAt ?? a.updatedAt),
+      options.groupId !== undefined
+        ? byOrder
+        : (a, b) =>
+            Number(b.pinned) - Number(a.pinned) ||
+            (b.pinnedAt ?? b.updatedAt) - (a.pinnedAt ?? a.updatedAt),
     )) {
       const batch = task.box === "active" && task.batchId ? grouped.get(task.batchId) : undefined;
       if (!batch) {
@@ -133,8 +159,9 @@ export function taskList(
     for (const key of ["pinned", "waiting", "doing", "stopped", "completed"] as const)
       add(key, text[key]);
   } else if (group === "group") {
-    for (const g of lists.groups.values()) add(`group-${g.groupId}`, g.name, { icon: "list" });
-    add("other", text.noGroup);
+    for (const g of [...lists.groups.values()].sort(byOrder))
+      add(`group-${g.groupId}`, g.name, { icon: "list", groupId: g.groupId });
+    add("other", text.noGroup, { groupId: null });
   } else {
     for (const [key, path] of paths)
       add(`folder-${key}`, folderName(path), { icon: "folder", path });

@@ -6,6 +6,8 @@ import {
   ServiceError,
 } from "@olivercode/contracts";
 
+import { mockPreview } from "./preview.ts";
+
 type Sample = Record<string, string | null>;
 const coffee: Sample = {
   "图片/店面.jpg": null,
@@ -217,6 +219,7 @@ export function filesMock(): Client<typeof FilesApi> {
     return files;
   }
   return {
+    ...mockPreview(get),
     async list({ projectDir, path }) {
       const prefix = path ? `${path}/` : "";
       const items = new Map<string, FileItem>();
@@ -236,6 +239,20 @@ export function filesMock(): Client<typeof FilesApi> {
     },
     async read({ projectDir, path }) {
       return get(projectDir).get(path) ?? { kind: "missing" };
+    },
+    async saveCopy({ projectDir, path, text: value }) {
+      const files = get(projectDir);
+      const last = path.lastIndexOf(".");
+      const split = last > path.lastIndexOf("/") + 1 ? last : path.length;
+      let name = "",
+        i = 1;
+      do {
+        name = path.slice(0, split) + (i === 1 ? "（副本）" : `（副本 ${i}）`) + path.slice(split);
+        i++;
+      } while (files.has(name));
+      files.set(name, text(value));
+      for (const notify of watchers) notify({ type: "changed", projectDir, paths: [name] });
+      return { path: name };
     },
     async write({ projectDir, path, text: value, baseHash }) {
       const files = get(projectDir);

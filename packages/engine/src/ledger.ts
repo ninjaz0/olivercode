@@ -146,7 +146,9 @@ export class Ledger {
   notifyParent?: (task: Task, entry?: Entry) => void;
   readonly db: Store;
   readonly seeds: SeedStorage;
-  constructor(db: Store, hooks: SeedHooks = {}) {
+  readonly handoffChars?: () => number | undefined;
+  constructor(db: Store, hooks: SeedHooks & { handoffChars?: () => number | undefined } = {}) {
+    this.handoffChars = hooks.handoffChars;
     this.db = db;
     this.seeds = new SeedStorage(db, hooks);
   }

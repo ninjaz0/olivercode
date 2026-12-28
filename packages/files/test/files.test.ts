@@ -10,6 +10,7 @@ import {
   rm,
   symlink,
   unlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -277,4 +278,98 @@ test("监视合并通知，重复订阅分别释放，撤信提示手动刷新",
   await api.unwatch(arg);
   await service.close();
   await assert.rejects(api.read(at), { code: "closed" });
+});
+
+test("分段读绑定根目录、文件和版本，替换、撤信和关闭会作废", async (t) => {
+  const { at, file, trust, api } = await setup(t);
+  const bytes = Buffer.alloc(1048599, 6);
+  await writeFile(file, bytes);
+  const { size, ...key } = await api.openPreview(at);
+  assert.equal(size, bytes.length);
+  const range = { ...key, offset: 1048576, length: 100 };
+  assert.deepEqual(await api.readRange(range), {
+    data: bytes.subarray(range.offset).toString("base64"),
+    eof: true,
+  });
+  for (const field of ["version", "path", "projectDir", "handle"]) {
+    await assert.rejects(api.readRange({ ...range, [field]: "other" }), {
+      code: "preview_expired",
+    });
+  }
+  for (const length of [0, -1, 0.5, 1048577]) {
+    assert(!FilesApi.methods.readRange.input.safeParse({ ...range, length }).success);
+    await assert.rejects(api.readRange({ ...range, length }));
+  }
+  await rename(file, `${file}.old`);
+  await writeFile(file, bytes);
+  await assert.rejects(api.readRange(range), { code: "file_changed" });
+  await assert.rejects(api.readRange(range), { code: "preview_expired" });
+  const second = await api.openPreview(at);
+  trust.check = async () => false;
+  await assert.rejects(api.readRange({ ...range, ...second }), { code: "not_trusted" });
+  trust.check = async () => true;
+  const third = await api.openPreview(at);
+  await api.closePreview(third);
+  await assert.rejects(api.readRange({ ...range, ...third }));
+  const fourth = await api.openPreview(at);
+  await writeFile(file, Buffer.alloc(bytes.length, 1));
+  // Two writes within one tick of the file system clock share a timestamp.
+  await utimes(file, new Date(), new Date(Date.now() + 5000));
+  await assert.rejects(api.readRange({ ...range, ...fourth }), { code: "file_changed" });
+  await assert.rejects(api.openPreview({ ...at, path: "../x" }));
+});
+
+test("两份都留仅接受完整读取的版本，拒绝截断和虚构的版本", async (t) => {
+  const { file, api, at } = await setup(t);
+  await writeFile(file, Buffer.alloc(16777217, 65));
+  const draft = {
+    ...at,
+    baseHash: "0".repeat(64),
+    encoding: "utf8" as const,
+    eol: "lf" as const,
+    text: "新稿",
+  };
+  const base = await api.read(at);
+  assert.equal(base.kind, "text");
+  assert.equal(base.truncated, true);
+  assert.equal(
+    FilesApi.methods.saveCopy.input.safeParse({ ...draft, baseHash: base.hash }).success,
+    false,
+  );
+  await assert.rejects(api.saveCopy(draft), { code: "not_editable" });
+  await assert.rejects(api.saveCopy({ ...draft, baseHash: base.hash }), { code: "not_editable" });
+});
+
+test("两份都留在原件修改或删除后仍保存草稿，重复或并发操作不覆盖已有文件", async (t) => {
+  const { file, projectDir, api, input } = await setup(t);
+  await writeFile(file, iconv.encode("结算\r\n清单", "gb18030"));
+  const draft = await input("草稿\n新");
+  await writeFile(file, "其他人");
+  assert.equal((await api.write(draft)).status, "conflict");
+  const names = await Promise.all([api.saveCopy(draft), api.saveCopy(draft)]);
+  assert.deepEqual(names.map((n) => n.path).sort(), ["测试（副本 2）.txt", "测试（副本）.txt"]);
+  for (const n of names)
+    assert.deepEqual(
+      await readFile(join(projectDir, n.path)),
+      iconv.encode("草稿\r\n新", "gb18030"),
+    );
+  assert.equal(await readFile(file, "utf8"), "其他人");
+  await unlink(file);
+  assert.equal((await api.saveCopy(draft)).path, "测试（副本 3）.txt");
+  assert.equal((await readdir(projectDir)).length, 3);
+});
+test("自动保存后保留副本不丢 BOM，拒绝同名的替换目录", async (t) => {
+  const { projectDir, api, input } = await setup(t);
+  const dir = join(projectDir, "资料");
+  await mkdir(dir);
+  await writeFile(join(dir, "内容.txt"), "\ufeff原稿");
+  const draft = await input("修订", "资料/内容.txt");
+  const result = await api.write(draft);
+  assert.equal(result.status, "saved");
+  const next = { ...draft, baseHash: result.hash, text: "" };
+  const copy = await api.saveCopy(next);
+  assert.equal(await readFile(join(projectDir, copy.path), "utf8"), "\ufeff");
+  await rename(dir, `${dir}2`);
+  await mkdir(dir);
+  await assert.rejects(api.saveCopy(next), { code: "unsafe_path" });
 });

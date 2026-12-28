@@ -4,8 +4,9 @@ import { useClient } from "../../app/client.tsx";
 import { Button, Icon, Toggle } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
 import { Commit, Transfer } from "./Commit.tsx";
+import { Permissions } from "./Permissions.tsx";
 import { clean, Pending, short, useAction, useRead, useRepo, version, Window } from "./shared.tsx";
-import { gitText as t } from "./text.ts";
+import { problem, gitText as t } from "./text.ts";
 
 type Git = Extract<GitStatus, { kind: "git" }>;
 type Close = { close: () => void };
@@ -209,7 +210,7 @@ function Move({ workDir, move, close }: Close & { workDir: string; move: GitMove
     </Window>
   );
 }
-type View = "commit" | "both" | "push" | "refresh" | "switch" | "create" | GitMove;
+type View = "permissions" | "commit" | "both" | "push" | "refresh" | "switch" | "create" | GitMove;
 function label(state: Git) {
   return clean(state.branch ?? t.detached) + (state.dirty ? " *" : "");
 }
@@ -286,7 +287,7 @@ export function GitFooter({
             </Button>
           )}
           <Button size="sm" aria-expanded={!!anchor} onClick={(e) => open(e.currentTarget)}>
-            {t.commit}
+            {state?.readOnly ? t.readOnly : t.commit}
             <Icon name="cd" size="xs" />
           </Button>
         </div>
@@ -312,24 +313,53 @@ export function GitFooter({
                 : t.cached}
             </div>
           </div>
-          {(["commit", "both", "push", "refresh", "forward", "switch", "create"] as const).map(
-            (key, i) => (
-              <div key={key}>
-                {(i === 3 || i === 5) && <div className="sep" />}
-                <button
-                  type="button"
-                  className="mi"
-                  onClick={() => choose(key === "forward" ? { kind: "forward" } : key)}
-                >
-                  <Icon name={i === 0 ? "check" : i <= 2 ? "up" : i <= 4 ? "reload" : "branch"} />
-                  {t[key]}
-                </button>
-              </div>
-            ),
+          {state.lastCommit && (
+            <div className="oc-git-summary t12">
+              {state.lastCommit.outcome === "saved" ? t.lastSaved : t.lastCheck} ·{" "}
+              {short(state.lastCommit.head)}
+            </div>
           )}
+          {state.lastUpload && (
+            <div
+              className="oc-git-summary t12"
+              title={new Date(state.lastUpload.at).toLocaleString()}
+            >
+              {state.lastUpload.outcome === "verified"
+                ? t.lastVerified
+                : state.lastUpload.outcome === "unchanged"
+                  ? t.lastUnchanged
+                  : t.lastUncertain}{" "}
+              · {clean(state.lastUpload.branch)} · {short(state.lastUpload.head)}
+            </div>
+          )}
+          {state.readOnly ? (
+            <p className="oc-git-summary am">{problem({ code: state.readOnly })}</p>
+          ) : (
+            (["commit", "both", "push", "refresh", "forward", "switch", "create"] as const).map(
+              (key, i) => (
+                <div key={key}>
+                  {(i === 3 || i === 5) && <div className="sep" />}
+                  <button
+                    type="button"
+                    className="mi"
+                    onClick={() => choose(key === "forward" ? { kind: "forward" } : key)}
+                  >
+                    <Icon name={i === 0 ? "check" : i <= 2 ? "up" : i <= 4 ? "reload" : "branch"} />
+                    {key === "push" && state.lastUpload?.outcome === "unknown"
+                      ? t.verifyUpload
+                      : t[key]}
+                  </button>
+                </div>
+              ),
+            )
+          )}
+          <button type="button" className="mi" onClick={() => choose("permissions")}>
+            {t.permissions}
+          </button>
           {extra?.(state, () => setAnchor(undefined))}
         </Popover>
       )}
+      {view === "permissions" && <Permissions close={close} />}
       {(view === "commit" || view === "both") && (
         <Commit
           task={task}

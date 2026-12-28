@@ -5,6 +5,7 @@ import { lstat, open, realpath } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { type GitApi, type Handlers, ServiceError } from "@olivercode/contracts";
 import { keyForRoot, validPath } from "@olivercode/snapshots";
+import type { LocalState } from "./state.ts";
 
 export type Input<K extends keyof typeof GitApi.methods> = Parameters<
   Handlers<typeof GitApi>[K]
@@ -98,12 +99,16 @@ type Run = {
   cwd: string;
   env: NodeJS.ProcessEnv;
   input?: string | Buffer;
+  stdinFile?: number;
   signal?: AbortSignal;
   limit?: number;
   timeout?: number;
   progress?: Step;
   accept?: number[];
   setup?: boolean;
+  windowsVerbatimArguments?: boolean;
+  transportGit?: string;
+  transportSettings?: string[];
 };
 // No shell interpolation for Git. Never forward child output, URLs, the ambient
 // Git environment, or exception messages to IPC or logs.
@@ -113,9 +118,10 @@ export async function run(exe: string, args: string[], opts: Run) {
   const child = spawn(exe, args, {
     cwd: opts.cwd,
     env: opts.env,
+    windowsVerbatimArguments: opts.windowsVerbatimArguments,
     windowsHide: true,
     detached: !windows,
-    stdio: "pipe",
+    stdio: [opts.stdinFile ?? "pipe", "pipe", "pipe"],
   });
   let error: string | undefined, diagnostic: string | undefined;
   let killing: Promise<void> | undefined;
@@ -124,9 +130,9 @@ export async function run(exe: string, args: string[], opts: Run) {
     if (error || !pid) return;
     error = code;
     if (child.exitCode !== null || child.signalCode) {
-      child.stdout.destroy();
-      child.stderr.destroy();
-      child.stdin.destroy();
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.stdin?.destroy();
       return;
     }
     if (windows) {
@@ -156,14 +162,14 @@ export async function run(exe: string, args: string[], opts: Run) {
   opts.signal?.addEventListener("abort", abort, { once: true });
   const chunks: Buffer[] = [];
   let size = 0;
-  child.stdout.on("data", (data: Buffer) => {
+  child.stdout?.on("data", (data: Buffer) => {
     if (opts.setup || error) return;
     size += data.length;
     if (size > (opts.limit ?? 32 * 1024 * 1024)) stop("too_large");
     else chunks.push(data);
   });
   let tail = "";
-  child.stderr.on("data", (chunk: Buffer) => {
+  child.stderr?.on("data", (chunk: Buffer) => {
     if (opts.setup) return;
     const line = tail + chunk.toString();
     if (
@@ -194,14 +200,14 @@ export async function run(exe: string, args: string[], opts: Run) {
       }
     tail = line.slice(-160);
   });
-  child.stdin.on("error", () => {});
+  child.stdin?.on("error", () => {});
   const result = new Promise<number>((resolve) => {
     child.once("error", () => {
       error = opts.setup ? "prepare_failed" : "git_missing";
     });
     child.once("close", (code) => resolve(code ?? -1));
   });
-  child.stdin.end(opts.input);
+  child.stdin?.end(opts.input);
   const code = await result;
   await killing;
   clearTimeout(timeout);
@@ -212,16 +218,43 @@ export async function run(exe: string, args: string[], opts: Run) {
 }
 
 export class Git {
+  private readEnvironment?: NodeJS.ProcessEnv;
+  reading(env: NodeJS.ProcessEnv) {
+    const git: Git = Object.create(this);
+    git.readEnvironment = env;
+    return git;
+  }
+  private overrides: string[] = [];
+  configured(values: ReadonlyMap<string, string>) {
+    if (!values.size) return this;
+    const git: Git = Object.create(this);
+    git.overrides = [...this.overrides, ...Array.from(values, ([key, value]) => `${key}=${value}`)];
+    return git;
+  }
   readonly exe: string;
   readonly home: string;
   private readonly bundled?: string;
-  constructor(exe: string, home: string) {
+  readonly state?: LocalState;
+  constructor(exe: string, home: string, state?: LocalState) {
+    this.state = state;
     this.exe = exe;
     this.home = home;
     const root = dirname(dirname(exe));
     if (existsSync(join(root, "SOURCE.txt"))) this.bundled = root;
   }
-  async run(cwd: string, args: string[], opts: Partial<Omit<Run, "cwd" | "setup">> = {}) {
+  async run(
+    cwd: string,
+    args: string[],
+    opts: Partial<Omit<Run, "cwd" | "setup">> = {},
+  ): ReturnType<typeof run> {
+    if (opts.transportGit && opts.transportGit !== this.exe) {
+      const transport = new Git(opts.transportGit, this.home);
+      transport.overrides = this.overrides;
+      return transport.run(cwd, args, {
+        ...opts,
+        transportGit: undefined,
+      });
+    }
     const system = process.env.SystemRoot ?? "C:\\Windows";
     const env: NodeJS.ProcessEnv = {
       SystemRoot: process.env.SystemRoot,
@@ -248,6 +281,7 @@ export class Git {
       GIT_LITERAL_PATHSPECS: "1",
       GCM_INTERACTIVE: "Never",
       GIT_PAGER: "",
+      ...this.readEnvironment,
       ...opts.env,
     };
     if (this.bundled) {
@@ -264,6 +298,7 @@ export class Git {
       }
     }
     const settings = [
+      ...this.overrides,
       ...(windows && this.bundled ? ["http.sslBackend=schannel"] : []),
       "core.protectNTFS=true",
       "core.protectHFS=true",
@@ -287,6 +322,7 @@ export class Git {
       "merge.autoStash=false",
       "commit.gpgSign=false",
       "push.gpgSign=false",
+      ...(opts.transportSettings ?? []),
     ];
     return run(this.exe, ["--no-pager", ...settings.flatMap((x) => ["-c", x]), ...args], {
       ...opts,

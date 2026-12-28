@@ -1,20 +1,33 @@
 import { fork } from "node:child_process";
-import { basename, dirname } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type FilesApi, type Handlers, ServiceError } from "@olivercode/contracts";
-import { content, digest, encode } from "./content.ts";
+import { bom, content, digest, encode } from "./content.ts";
 import { code, locate, metadata, type Root, readBytes, same, stamp, unsafe } from "./paths.ts";
 
 type Write = Handlers<typeof FilesApi>["write"];
 type Target = Awaited<ReturnType<typeof readBytes>>;
+type Base = Pick<Target, "parent"> & { bytes: Buffer };
 
-async function replace(target: Target, hash: string, data: Buffer, verify: () => Promise<void>) {
+async function replace(
+  target: Pick<Target, "file" | "parent"> & Partial<Pick<Target, "before">>,
+  hash: string,
+  data: Buffer,
+  verify: () => Promise<void>,
+) {
   const cwd = dirname(target.file);
   const { parent } = target;
   if (!same(metadata(cwd), parent)) unsafe();
   const child = fork(
     new URL(import.meta.url.endsWith(".ts") ? "./replace.ts" : "./replace.mjs", import.meta.url),
-    [basename(target.file), String(parent.dev), String(parent.ino), stamp(target.before), hash],
+    [
+      basename(target.file),
+      String(parent.dev),
+      String(parent.ino),
+      target.before ? stamp(target.before) : "-",
+      hash,
+      target.before ? "replace" : "copy",
+    ],
     {
       cwd,
       silent: true,
@@ -74,6 +87,7 @@ export async function save(
   root: Root,
   input: Parameters<Write>[0],
   verify: () => Promise<void>,
+  remember: (target: Base, hash: string) => void,
 ): ReturnType<Write> {
   const { path, baseHash, text, encoding, eol } = input;
   const { current, target } = await read(root, path);
@@ -102,10 +116,57 @@ export async function save(
       if (code(e) === "file_changed" || code(e) === "ENOENT") return "conflict";
       throw e;
     });
-    if (result === "saved") return { status: "saved", hash: digest(data) };
+    if (result === "saved") {
+      const hash = digest(data);
+      remember({ ...target, bytes: data }, hash);
+      return { status: "saved", hash };
+    }
     if (result === "conflict")
       return { status: "conflict", current: (await read(root, path)).current };
     if (result !== "file_busy" || n >= 3) throw new ServiceError(result);
     await delay(40 * (n + 1));
   }
+}
+
+// A partial read, preview handle or guessed file name cannot authorize a sibling write.
+// Keep only metadata and the possible BOM, never another copy of the document.
+export function copyBases() {
+  const issued = new Map<string, { parent: Target["parent"]; prefix: Buffer }>();
+  const key = (root: Root, path: string, hash: string) =>
+    JSON.stringify([root.dir, String(root.id.dev), String(root.id.ino), path, hash]);
+  function remember(root: Root, path: string, target: Base, hash: string) {
+    const id = key(root, path, hash);
+    issued.delete(id);
+    issued.set(id, { parent: target.parent, prefix: Buffer.from(target.bytes.subarray(0, 3)) });
+    if (issued.size > 1024) issued.delete(issued.keys().next().value ?? "");
+  }
+  async function copy(root: Root, input: Parameters<Write>[0], verify: () => Promise<Root>) {
+    const { path, baseHash, encoding, eol, text } = input;
+    const grant = issued.get(key(root, path, baseHash));
+    if (!grant) throw new ServiceError("not_editable");
+    const { parent } = grant;
+    const { dir, base } = posix.parse(path);
+    function directory(current: Root) {
+      const cwd = locate(current, dir);
+      if (!same(parent, metadata(cwd))) unsafe();
+      return cwd;
+    }
+    const file = join(directory(root), base);
+    const data = encode(
+      text,
+      { kind: "text", text: "", size: 0, hash: baseHash, encoding, eol, truncated: false },
+      bom(grant.prefix, encoding),
+    );
+    const result = await replace({ file, parent: grant.parent }, baseHash, data, async () => {
+      const current = await verify();
+      if (
+        key(current, path, baseHash) !== key(root, path, baseHash) ||
+        join(directory(current), base) !== file
+      )
+        unsafe();
+    });
+    if (!result.startsWith("copy:")) throw new ServiceError(result);
+    return { path: posix.join(dir, result.slice(5)) };
+  }
+  return { remember, copy, clear: () => issued.clear() };
 }

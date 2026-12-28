@@ -6,6 +6,7 @@ import {
   acceptsAnswer,
   type Bridge,
   type Call,
+  createRenderTool,
   HelperLimit,
   openBridge,
 } from "@olivercode/mcp";
@@ -290,6 +291,25 @@ export class Delegates {
     const { taskId, turnId, projectDir, agentId } = task;
     this.guard(task);
     switch (call.name) {
+      case "html_render":
+        return createRenderTool(async (message) => {
+          // A new RPC id can still be a retry. Scope deduplication to this turn
+          // and the normalized, inert data, including after reconnecting.
+          const key = JSON.stringify([taskId, turnId, message.visual]);
+          const entryId = `visual-${createHash("sha256").update(key).digest("hex")}`;
+          this.db.transaction(() => {
+            if (!live()) deny();
+            if (this.db.get("entries", entryId)) return;
+            this.ledger.saveEntry({
+              ...message,
+              taskId,
+              turnId,
+              entryId,
+              at: Date.now(),
+              messageId: randomUUID(),
+            });
+          });
+        }).handler(call.args);
       case "agents":
         return [...this.scheduler.agents.keys()]
           .filter((key) => this.available(key))

@@ -1,8 +1,9 @@
-import type { AppClient, AppSettings } from "@olivercode/contracts";
+import type { AppClient, AppSettings, PermissionMode } from "@olivercode/contracts";
 import { createContext, type ReactNode, useContext, useEffect, useMemo, useState } from "react";
 import { settingsWriter } from "./settingsWriter.ts";
 
 interface Value {
+  permissionCeiling?: PermissionMode;
   settings: AppSettings;
   // Shows the change at once and goes back if it could not be saved.
   update: (patch: Partial<AppSettings>) => Promise<void>;
@@ -18,12 +19,52 @@ export function SettingsProvider({
   children: ReactNode;
 }) {
   const [settings, setSettings] = useState(initial);
+  const { foreground, hidden } = settings.aiHealth ?? {};
+  useEffect(() => {
+    if (!foreground && !hidden) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let closed = false;
+    function schedule() {
+      clearTimeout(timer);
+      const minutes = document.hidden ? hidden : foreground;
+      if (!minutes || closed) return;
+      timer = setTimeout(() => {
+        void client.setup
+          .refresh({})
+          .catch(() => {})
+          .finally(schedule);
+      }, minutes * 60_000);
+    }
+    schedule();
+    document.addEventListener("visibilitychange", schedule);
+    return () => {
+      closed = true;
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", schedule);
+    };
+  }, [client, foreground, hidden]);
+  const [permissionCeiling, setCeiling] = useState<PermissionMode>();
+  useEffect(() => {
+    let active = true;
+    void client.setup
+      .policy({})
+      .then((r) => {
+        if (active) setCeiling(r.permissionCeiling);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [client]);
   const { sync, update } = useMemo(
     () => settingsWriter(client.settings, initial, setSettings),
     [client, initial],
   );
   useEffect(() => client.settings.subscribe((e) => sync(e.settings)), [client, sync]);
-  const value = useMemo<Value>(() => ({ settings, update }), [settings, update]);
+  const value = useMemo<Value>(
+    () => ({ settings, update, permissionCeiling }),
+    [settings, update, permissionCeiling],
+  );
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 export function useSettings() {

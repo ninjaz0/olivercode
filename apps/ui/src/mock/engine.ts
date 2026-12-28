@@ -2,13 +2,15 @@
 
 import {
   AgentStatus,
-  type AppSettings,
+  AppSettings,
   type Command,
   type ConfigOption,
   type Conversation,
+  type EngineCommand,
   type EngineEvent,
   type EnginePort,
-  type EngineRequest,
+  type EngineQuery,
+  EngineRequest,
   Entry,
   effectiveSettings,
   type FileDiff,
@@ -19,7 +21,6 @@ import {
   type Query,
   type Quota,
   type Receipt,
-  Request,
   type Response,
   type Settings,
   type SetupAgent,
@@ -30,7 +31,9 @@ import {
   WorkflowQuery,
 } from "@olivercode/contracts";
 import { taskFailure } from "../app/status.ts";
+import { maySuggest } from "../composer/history.ts";
 import { inputError, tooLong } from "../composer/limits.ts";
+import { exampleAnswer, sales } from "../render/sample.ts";
 import { helperScenes } from "./delegates.ts";
 import { mockDrafts } from "./drafts.ts";
 import { mockPage } from "./pages.ts";
@@ -41,6 +44,9 @@ type NewEvent = Distribute<EngineEvent>;
 type Agent = { status: AgentStatus; quota: Quota };
 type Script = Generator<number, void>;
 const minute = 60000;
+const byOrder = (a: { manualOrder?: number }, b: { manualOrder?: number }) =>
+  (a.manualOrder ?? Infinity) - (b.manualOrder ?? Infinity);
+const revisionOf = (t: Task) => JSON.stringify([t.updatedAt, t.turnId, t.workDir, t.title]);
 const id = () => crypto.randomUUID();
 const active = (state: TaskState) =>
   ["running", "awaiting_approval", "awaiting_answer"].includes(state);
@@ -102,6 +108,8 @@ function agent(agentId: string, names: string[], left?: number, weekly?: number)
       compact: agentId !== "anti",
       plan: agentId !== "anti",
       readOnly: agentId !== "anti",
+      textOnly: ["claude", "codex"].includes(agentId),
+      suggestions: agentId === "claude",
     },
   });
   const quota: Quota =
@@ -303,7 +311,7 @@ export class MockEngine implements EnginePort {
   private readonly projects = new Map<string, Project>();
   private readonly groups = new Map<string, Group>();
   private readonly agents = new Map<string, Agent>();
-  private readonly receipts = new Map<string, { command: Command; receipt: Receipt }>();
+  private readonly receipts = new Map<string, { command: EngineCommand; receipt: Receipt }>();
   private readonly intents = new Map<string, Command>();
   private readonly files = new Map<string, FileDiff[]>();
   private readonly redos = new Map<string, string[][]>();
@@ -332,11 +340,14 @@ export class MockEngine implements EnginePort {
       noCompact?: boolean;
       terminal?: boolean;
       external?: boolean;
+      preferences?: () => AppSettings;
+      suggest?: boolean;
     } = {},
   ) {
     const originalScene = scene;
     if (["tsub", "helper-board", "helper-approval"].includes(scene)) scene = "team";
     this.scene = scene;
+    this.preferences = options.preferences ?? (() => AppSettings.parse({}));
     this.slowLogin = !!options.slow;
     const failure = options.failure;
     this.failure = failure;
@@ -711,6 +722,10 @@ export class MockEngine implements EnginePort {
       [],
       { waitingFor: "form" },
     );
+    if (scene === "math")
+      seed("math", cafe, "codex", "核对均价", "completed", 15, [], exampleAnswer());
+    if (scene === "html")
+      seed("sales", cafe, "codex", "看看这个月哪些饮品卖得好", "completed", 48, [], sales());
     const changes = allFiles(doneFiles);
     const done = seed(
       "done",
@@ -1047,6 +1062,25 @@ export class MockEngine implements EnginePort {
         { backingUp: true },
       );
     }
+    if (scene === "s_threads") {
+      for (const [taskId, title, days] of [
+        ["old-catalog", "给资料目录补上页码", 48],
+        ["old-bill", "核对上个月的报销单", 34],
+      ] as const) {
+        const dir = folder("往期记录");
+        seed(taskId, dir, "codex", title, "completed", 60, [], [note(title, "user")], [], {
+          unread: false,
+          updatedAt: now - days * 86400000,
+        });
+      }
+    }
+    if (options.suggest) {
+      const t = this.conversations.get("done")?.task;
+      if (t) {
+        t.endedAt = now - 5000;
+        this.suggested.add(t.turnId);
+      }
+    }
     if (scene === "wake") this.conversation("inv").task.wakeReason = "awaiting_approval";
     helperScenes(originalScene, this.conversations, (dir) => this.copy(dir, {}, "seed"));
     if (scene === "run" && !still) this.play(form, this.booking(form));
@@ -1083,6 +1117,7 @@ export class MockEngine implements EnginePort {
     a.status.models =
       item.models
         ?.filter((m) => !m.hidden && ["reported", "selected"].includes(m.verification))
+        .sort((a, b) => Number(!!b.favorite) - Number(!!a.favorite))
         .map(({ id, name }) => ({ id, name })) ?? [];
     const rest = a.status.configOptions.filter((o) => o.category !== "model");
     const first = a.status.models[0];
@@ -1129,7 +1164,7 @@ export class MockEngine implements EnginePort {
     this.publish({ type: "project", ...p });
   }
   private receipt(
-    command: Command,
+    command: EngineCommand,
     status: Receipt["status"] = "done",
     extra: Partial<Receipt> = {},
   ) {
@@ -1515,8 +1550,24 @@ export class MockEngine implements EnginePort {
             : this.events.filter((e) => e.seq > q.after).slice(0, q.limit ?? 500),
         };
       }
-      case "usage":
-        return usageMock(q, this.scene);
+      case "usage": {
+        const r = usageMock(q, this.scene);
+        if (this.scene === "s_threads" && r.type === "usage")
+          return {
+            ...r,
+            smallJobs: [
+              {
+                agentId: "codex",
+                modelId: "default",
+                calls: 3,
+                purpose: "title",
+                totalTokens: 1080,
+                unknownCalls: 0,
+              },
+            ],
+          };
+        return r;
+      }
       case "project_advice":
         return {
           type,
@@ -2031,7 +2082,15 @@ export class MockEngine implements EnginePort {
     const old = this.conversations.get(taskId);
     if (cmd.type === "create" ? old : !old || busy(old.task.state))
       throw new Error("invalid_transition");
-    if (cmd.type === "continue" && old?.task.state === "completed")
+    if (cmd.type === "continue" && cmd.sessionDecision) {
+      if (old?.task.turnId !== cmd.sessionDecision.turnId) throw new Error("stale_request");
+      patch = {
+        ...patch,
+        permission: "ask",
+        ...(cmd.sessionDecision.action === "handoff" ? { sessionId: undefined, commands: [] } : {}),
+      };
+    }
+    if (cmd.type === "continue" && old?.task.state === "completed" && old.task.sessionId)
       throw new Error("invalid_transition");
     if (old?.task.box === "archived") throw new Error("archived");
     const dir = cmd.type === "create" ? cmd.projectDir : required(old).task.projectDir;
@@ -2092,6 +2151,8 @@ export class MockEngine implements EnginePort {
       commands: old?.task.sessionId ? old.task.commands : [],
       quota: { kind: "unknown" },
       box: "active",
+      settledBy: undefined,
+      settledAt: undefined,
       wakeReason: old?.task.box === "snoozed" ? "new_turn" : old?.task.wakeReason,
       backupSkipped: undefined,
       backingUp: undefined,
@@ -2138,6 +2199,8 @@ export class MockEngine implements EnginePort {
     c.turns.push({ ...baseTurn(task), mode, goalRound });
     this.conversations.set(taskId, c);
     this.intents.set(task.turnId, intent);
+    if ("suggest" in cmd && cmd.suggest && !sideOf && mode === "do" && !cmd.attachments?.length)
+      this.suggested.add(task.turnId);
     if (!task.sideOf) this.saveProject({ ...p, lastUsedAt: Date.now() });
     this.task(c);
     this.turn(c);
@@ -2585,6 +2648,7 @@ export class MockEngine implements EnginePort {
       }
       case "save_group": {
         const group = {
+          ...this.groups.get(cmd.groupId),
           groupId: cmd.groupId,
           name: cmd.name,
           createdAt: this.groups.get(cmd.groupId)?.createdAt ?? Date.now(),
@@ -2596,7 +2660,8 @@ export class MockEngine implements EnginePort {
       case "delete_group": {
         this.groups.delete(cmd.groupId);
         for (const c of this.conversations.values())
-          if (c.task.groupId === cmd.groupId) this.task(c, { groupId: undefined });
+          if (c.task.groupId === cmd.groupId)
+            this.sidebarChange(c.task, { groupId: undefined, manualOrder: undefined });
         this.publish({ type: "group_deleted", groupId: cmd.groupId });
         return this.receipt(cmd);
       }
@@ -2618,6 +2683,16 @@ export class MockEngine implements EnginePort {
     }
     const c = this.conversation(cmd.taskId);
     const { task } = c;
+    const preset =
+      cmd.type === "set_box" && cmd.presetId
+        ? this.presetTimes().find((p) => p.presetId === cmd.presetId)
+        : undefined;
+    if (cmd.type === "set_box" && cmd.presetId) {
+      if (cmd.box !== "snoozed" || cmd.wakeAt !== undefined) throw new Error("invalid_snooze_time");
+      if (!preset) throw new Error("unknown_preset");
+    }
+    if (cmd.type === "set_group" && cmd.groupId && !this.groups.has(cmd.groupId))
+      throw new Error("unknown_group");
     if (
       cmd.type === "set_box" ||
       cmd.type === "pin" ||
@@ -2648,9 +2723,12 @@ export class MockEngine implements EnginePort {
         this.task(c, { unread: cmd.unread });
         break;
       case "set_group":
-        this.task(c, { groupId: cmd.groupId ?? undefined });
+        this.task(c, {
+          groupId: cmd.groupId ?? undefined,
+          manualOrder: task.groupId === (cmd.groupId ?? undefined) ? task.manualOrder : undefined,
+        });
         break;
-      case "set_box":
+      case "set_box": {
         if (
           (cmd.box === "settled" &&
             (this.failure === "settle" ||
@@ -2664,10 +2742,11 @@ export class MockEngine implements EnginePort {
           settledByPutBack: undefined,
           settledAt: cmd.box === "settled" ? Date.now() : undefined,
           wakeReason: undefined,
-          wakeAt: cmd.wakeAt,
-          wakeOnQuota: cmd.wakeOnQuota ?? false,
+          wakeAt: cmd.box === "snoozed" ? (preset?.wakeAt ?? cmd.wakeAt) : undefined,
+          wakeOnQuota: cmd.box === "snoozed" && !!cmd.wakeOnQuota,
         });
         break;
+      }
       case "set_auto_resume":
         this.task(c, { autoResume: cmd.enabled });
         break;
@@ -2843,7 +2922,11 @@ export class MockEngine implements EnginePort {
           });
         this.entry(c, {
           kind: "divider",
-          divider: switching ? "agent_changed" : "context_cleared",
+          divider: switching
+            ? "agent_changed"
+            : cmd.disconnect
+              ? "session_disconnected"
+              : "context_cleared",
           permissionReset,
           agentId: switching ? cmd.agentId : undefined,
           modelId: switching ? cmd.modelId : undefined,
@@ -2859,6 +2942,407 @@ export class MockEngine implements EnginePort {
       }
     }
     return this.receipt(cmd);
+  }
+  private readonly preferences: () => AppSettings;
+  private confirmedDays = 0;
+  private readonly candidates = new Map<
+    string,
+    { days: number; expires: number; revisions: Map<string, string> }
+  >();
+  private readonly dismissed = new Set<string>();
+  private readonly suggested = new Set<string>();
+  private readonly copiedEntries = new Set<string>();
+  private sidebarChange(t: Task, patch: Partial<Task>) {
+    const changed =
+      ("groupId" in patch && patch.groupId !== t.groupId) ||
+      ("box" in patch && patch.box !== t.box);
+    Object.assign(t, patch, { sidebarRevision: (t.sidebarRevision ?? 0) + Number(changed) });
+    this.publish({ type: "task", task: t });
+  }
+  private eligible(days: number) {
+    const all = [...this.conversations.values()];
+    const occupied = new Set(
+      all.filter((c) => busy(c.task.state)).map((c) => keyOf(c.task.workDir)),
+    );
+    return all
+      .filter(
+        ({ task: t, queue }) =>
+          !t.sideOf &&
+          !t.delegate &&
+          !t.scheduleId &&
+          t.box === "active" &&
+          t.state === "completed" &&
+          !t.pinned &&
+          !t.neverSettle &&
+          !t.unread &&
+          !t.pending &&
+          !t.planReady &&
+          t.goal?.state !== "active" &&
+          !t.autoResume &&
+          !t.recording &&
+          t.updatedAt <= Date.now() - 86400000 * days &&
+          !occupied.has(keyOf(t.workDir)) &&
+          !queue.length &&
+          (t.workspace.kind === "folder" ||
+            t.workspace.state === "removed" ||
+            (t.workspace.state === "ready" && !this.unsaved(t))),
+      )
+      .map((c) => c.task);
+  }
+  private unsaved(task: Task) {
+    const info = this.query({ type: "copies" });
+    return (
+      info.type !== "copies" ||
+      !info.copies.some((c) => keyOf(c.workDir) === keyOf(task.workDir) && !c.unsaved)
+    );
+  }
+  private presetTimes() {
+    return this.preferences().snoozePresets.map(({ presetId, label, days, time }) => {
+      const d = new Date();
+      d.setDate(d.getDate() + days);
+      d.setHours(Number(time.slice(0, 2)), Number(time.slice(3)), 0, 0);
+      if (!days && d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+      return { presetId, label, wakeAt: d.getTime() };
+    });
+  }
+  private flowQuery(
+    q: Exclude<EngineQuery, Query | { type: "step_estimate" | "cancel_step_estimate" }>,
+  ): Response {
+    const { type } = q;
+    switch (q.type) {
+      case "snooze_times":
+        return { type: q.type, times: this.presetTimes() };
+      case "settlement_preview": {
+        const previewId = id();
+        const { days } = q;
+        const tasks = this.eligible(days);
+        const revisions = new Map(tasks.map((t) => [t.taskId, revisionOf(t)]));
+        this.candidates.set(previewId, { days, revisions, expires: Date.now() + 10 * minute });
+        return {
+          type: q.type,
+          days,
+          previewId,
+          candidates: tasks.map((t) => ({
+            taskId: t.taskId,
+            title: t.title,
+            lastActivityAt: t.updatedAt,
+            reason: "idle_completed",
+          })),
+        };
+      }
+      case "settlement_batches": {
+        const groups = new Map<string, { batchId: string; at: number; taskIds: string[] }>();
+        for (const { task: t } of this.conversations.values()) {
+          if (!t.settledBy || t.box !== "settled") continue;
+          const b = groups.get(t.settledBy) ?? {
+            batchId: t.settledBy,
+            at: t.settledAt ?? t.updatedAt,
+            taskIds: [],
+          };
+          b.taskIds.push(t.taskId);
+          groups.set(b.batchId, b);
+        }
+        return {
+          type: q.type,
+          confirmedDays: this.confirmedDays,
+          batches: [...groups.values()].sort((a, b) => b.at - a.at),
+        };
+      }
+      case "suggest_prompt": {
+        const { turnId, taskId, revision } = q;
+        if (!q.empty || q.dismiss) this.dismissed.add(turnId);
+        const c = this.conversation(taskId);
+        const mode = this.preferences().textModels.suggestion?.mode;
+        const visible =
+          mode &&
+          mode !== "off" &&
+          this.suggested.has(turnId) &&
+          !this.dismissed.has(turnId) &&
+          c.task.turnId === turnId &&
+          maySuggest(c.task) &&
+          !c.queue.length;
+        return {
+          type: q.type,
+          taskId,
+          turnId,
+          revision,
+          ...(visible
+            ? {
+                text: "把刚才改过的地方再检查一遍，列出还需要我确认的事。",
+                source: "native" as const,
+              }
+            : {}),
+        };
+      }
+      case "prompt_history": {
+        const rows = [...this.conversations.values()]
+          .filter((c) => !q.taskId || c.task.taskId === q.taskId)
+          .flatMap((c) =>
+            c.entries.flatMap((e) => {
+              if (
+                e.kind !== "message" ||
+                !(e.role === "user" || e.role === "steering") ||
+                this.copiedEntries.has(e.entryId) ||
+                !e.text ||
+                c.task.delegate ||
+                c.task.scheduleId
+              )
+                return [];
+              const origin = this.intents.get(e.turnId);
+              if (
+                origin &&
+                ["set_goal", "accept_plan", "compact", "continue"].includes(origin.type)
+              )
+                return [];
+              const attachments = (e.attachments ?? []).filter(
+                (a) =>
+                  a.type === "image" ||
+                  (this.project(c.task.projectDir).trusted &&
+                    !c.task.folderMissing &&
+                    !/^([\\/]|[a-z]:)/i.test(a.path) &&
+                    !a.path.split(/[\\/]/).includes("..")),
+              );
+              return [
+                {
+                  entryId: e.entryId,
+                  taskId: e.taskId,
+                  text: e.text,
+                  at: e.at,
+                  attachments,
+                  unavailable:
+                    (e.attachments?.length ?? 0) -
+                    attachments.length +
+                    (this.failure === "history" && e.taskId === "done" ? 1 : 0),
+                },
+              ];
+            }),
+          )
+          .sort((a, b) => b.at - a.at);
+        const start = q.beforeEntryId
+          ? rows.findIndex((r) => r.entryId === q.beforeEntryId) + 1
+          : 0;
+        const items = rows.slice(start, start + (q.limit ?? 20));
+        return {
+          type: q.type,
+          items,
+          nextBeforeEntryId: start + items.length < rows.length ? items.at(-1)?.entryId : undefined,
+        };
+      }
+      case "generate_text":
+        return {
+          type: q.type,
+          requestId: q.requestId,
+          source: "local",
+          text: q.input.slice(0, 80),
+        };
+      default:
+        throw new Error(`mock_missing_${type}`);
+    }
+  }
+  private flowCommand(cmd: Exclude<EngineCommand, Command>): Receipt {
+    switch (cmd.type) {
+      case "set_auto_settle": {
+        this.task(this.conversation(cmd.taskId), { neverSettle: !cmd.enabled });
+        return this.receipt(cmd);
+      }
+      case "confirm_settlement": {
+        const row = this.candidates.get(cmd.previewId);
+        this.candidates.delete(cmd.previewId);
+        if (
+          !row ||
+          row.days !== this.preferences().autoSettleDays ||
+          row.expires <= Date.now() ||
+          this.failure === "stale_preview"
+        )
+          throw new Error("stale_preview");
+        const settlementId = id(),
+          affected: string[] = [];
+        this.confirmedDays = row.days;
+        for (const t of this.eligible(row.days)) {
+          if (row.revisions.get(t.taskId) !== revisionOf(t)) continue;
+          this.sidebarChange(t, { box: "settled", settledBy: settlementId, settledAt: Date.now() });
+          affected.push(t.taskId);
+        }
+        return this.receipt(cmd, "done", {
+          affected,
+          settlementId: affected.length ? settlementId : undefined,
+        });
+      }
+      case "undo_settlement": {
+        const affected: string[] = [];
+        for (const { task: t } of this.conversations.values()) {
+          if (t.box !== "settled" || t.settledBy !== cmd.batchId) continue;
+          this.sidebarChange(t, { box: "active", settledBy: undefined, settledAt: undefined });
+          affected.push(t.taskId);
+        }
+        return this.receipt(cmd, "done", { affected });
+      }
+      case "move_task":
+        return this.rehome(cmd);
+      case "move_group": {
+        const group = this.groups.get(cmd.groupId);
+        if (!group) throw new Error("unknown_group");
+        const others = [...this.groups.values()].filter((g) => g !== group).sort(byOrder);
+        const pos = cmd.anchor
+          ? others.findIndex((g) => g.groupId === cmd.anchor?.id)
+          : others.length;
+        if (pos < 0) throw new Error("stale_anchor");
+        others.splice(pos + Number(cmd.anchor?.side === "after"), 0, group);
+        others.forEach((g, manualOrder) => {
+          if (g.manualOrder === manualOrder) return;
+          g.manualOrder = manualOrder;
+          this.publish({ type: "group", group: g });
+        });
+        return this.receipt(cmd);
+      }
+      case "move_tasks": {
+        const groupId = cmd.groupId ?? undefined;
+        const selected = new Set(cmd.taskIds);
+        const anchor = cmd.anchor && this.conversations.get(cmd.anchor.id)?.task;
+        const invalid =
+          groupId && !this.groups.has(groupId)
+            ? "unknown_group"
+            : cmd.anchor &&
+                (!anchor ||
+                  anchor.sideOf ||
+                  anchor.delegate ||
+                  anchor.groupId !== groupId ||
+                  selected.has(anchor.taskId))
+              ? "stale_anchor"
+              : undefined;
+        const moved: Task[] = [];
+        const results = cmd.taskIds.map((taskId, i) => {
+          const t = this.conversations.get(taskId)?.task;
+          if (!t) return { taskId, error: "not_found" };
+          if (t.sideOf || t.delegate) return { taskId, error: "unsupported" };
+          if (invalid) return { taskId, error: invalid };
+          if (i === 1 && this.failure === "partial_move") return { taskId, error: "task_busy" };
+          moved.push(t);
+          return { taskId };
+        });
+        if (moved.length) {
+          const dest = [...this.conversations.values()]
+            .map((c) => c.task)
+            .filter((t) => !t.sideOf && !t.delegate && !moved.includes(t) && t.groupId === groupId)
+            .sort(byOrder);
+          dest.splice(
+            anchor ? dest.indexOf(anchor) + Number(cmd.anchor?.side === "after") : dest.length,
+            0,
+            ...moved,
+          );
+          dest.forEach((t, manualOrder) => {
+            if (t.manualOrder !== manualOrder || t.groupId !== groupId)
+              this.sidebarChange(t, { manualOrder, groupId });
+          });
+        }
+        return this.receipt(cmd, moved.length ? "done" : "failed", { results });
+      }
+    }
+  }
+  private rehome(cmd: Extract<EngineCommand, { type: "move_task" }>) {
+    const { taskId, newTaskId, projectDir } = cmd;
+    const c = this.conversation(taskId);
+    const t = c.task;
+    if (t.sideOf || t.delegate) throw new Error("unsupported");
+    if (t.turnId !== cmd.turnId) throw new Error("changed");
+    if (t.scheduleId) throw new Error("schedule_in_use");
+    if (keyOf(t.projectDir) === keyOf(projectDir)) throw new Error("same_project");
+    if (t.box !== "active") throw new Error("inactive_task");
+    if (this.conversations.has(newTaskId)) throw new Error("duplicate_task");
+    const sides = [...this.conversations.values()].filter((s) => s.task.sideOf === taskId);
+    if (
+      [c, ...sides].some(
+        ({ task, queue }) =>
+          busy(task.state) ||
+          task.pending ||
+          task.planReady ||
+          task.goal?.state === "active" ||
+          task.autoResume ||
+          queue.length,
+      )
+    )
+      throw new Error("task_busy");
+    if (t.workspace.kind === "copy" && t.workspace.state !== "removed" && this.unsaved(t))
+      throw new Error("unsaved_copy");
+    const p = this.project(projectDir);
+    if (!p.trusted || p.missing) throw new Error("not_trusted");
+    const now = Date.now();
+    const skipped = new Set(
+      c.turns.filter((turn) => turn.undone || turn.undonePaths.length).map((turn) => turn.turnId),
+    );
+    const copies = new Map<string, Turn>();
+    const entries = c.entries.flatMap((e) => {
+      if (
+        skipped.has(e.turnId) ||
+        !(
+          (e.kind === "message" && e.role !== "thought") ||
+          (e.kind === "plan" && e.markdown && !e.removed) ||
+          e.kind === "divider"
+        )
+      )
+        return [];
+      const turn =
+        copies.get(e.turnId) ??
+        Turn.parse({
+          turnId: id(),
+          taskId: newTaskId,
+          startedAt: e.at,
+          state: "completed",
+          skipped: [],
+          undone: false,
+        });
+      turn.endedAt = e.at;
+      copies.set(e.turnId, turn);
+      const entryId = id();
+      this.copiedEntries.add(entryId);
+      return [
+        Entry.parse({
+          ...e,
+          entryId,
+          taskId: newTaskId,
+          turnId: turn.turnId,
+          attachments: undefined,
+        }),
+      ];
+    });
+    const task = Task.parse({
+      taskId: newTaskId,
+      turnId: entries.at(-1)?.turnId ?? id(),
+      state: "completed",
+      title: t.title,
+      agentId: t.agentId,
+      modelId: t.modelId,
+      groupId: t.groupId,
+      projectDir,
+      workDir: projectDir,
+      createdAt: now,
+      updatedAt: now,
+      pinned: t.pinned,
+      pinnedAt: t.pinnedAt,
+      manualOrder: t.manualOrder,
+      batchId: t.batchId,
+      neverSettle: t.neverSettle,
+      quota: { kind: "unknown" },
+      forkedFrom: taskId,
+    });
+    const next = { task, turns: [...copies.values()], entries, queue: [] };
+    this.conversations.set(newTaskId, next);
+    for (const s of sides) this.sidebarChange(s.task, { box: "archived" });
+    this.sidebarChange(t, {
+      box: "archived",
+      pinned: false,
+      pinnedAt: undefined,
+      manualOrder: undefined,
+      batchId: undefined,
+    });
+    this.saveProject({ ...p, lastUsedAt: now });
+    this.task(next);
+    for (const turn of next.turns) this.publish({ type: "turn", turn });
+    for (const entry of entries) this.publish({ type: "entry", entry });
+    return this.receipt(cmd);
+  }
+  settingsChanged(previous: AppSettings, next: AppSettings) {
+    if (previous.autoSettleDays !== next.autoSettleDays) this.confirmedDays = 0;
   }
   private estimates = new Set<string>();
   private async estimate(
@@ -2881,9 +3365,24 @@ export class MockEngine implements EnginePort {
   async request(message: EngineRequest): Promise<Response> {
     if (message.type === "step_estimate" || message.type === "cancel_step_estimate")
       return this.estimate(message);
-    const cmd = Request.parse(message);
+    const cmd = EngineRequest.parse(message);
     if (cmd.type === "draft") return this.drafts(cmd);
-    if (!("commandId" in cmd)) return structuredClone(this.query(cmd));
+    if (!("commandId" in cmd)) {
+      switch (cmd.type) {
+        case "step_estimate":
+        case "cancel_step_estimate":
+          return this.estimate(cmd);
+        case "snooze_times":
+        case "settlement_batches":
+        case "settlement_preview":
+        case "prompt_history":
+        case "suggest_prompt":
+        case "generate_text":
+          return structuredClone(this.flowQuery(cmd));
+        default:
+          return structuredClone(this.query(cmd));
+      }
+    }
     if ("text" in cmd) {
       const error = inputError(cmd.text, "attachments" in cmd ? cmd.attachments : undefined);
       if (error) throw new Error(error);
@@ -2893,6 +3392,15 @@ export class MockEngine implements EnginePort {
     if (prior && JSON.stringify(prior.command) !== JSON.stringify(cmd))
       throw new Error("command_id_reused");
     if (prior) return structuredClone(prior.receipt);
+    switch (cmd.type) {
+      case "set_auto_settle":
+      case "move_tasks":
+      case "move_group":
+      case "move_task":
+      case "undo_settlement":
+      case "confirm_settlement":
+        return structuredClone(this.flowCommand(cmd));
+    }
     if (cmd.type === "put_back" || cmd.type === "undo_put_back" || cmd.type === "remove_copy") {
       try {
         return structuredClone(this.execute(cmd));

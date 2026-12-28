@@ -6,11 +6,13 @@ import type {
   Quota,
   Settings,
 } from "@olivercode/contracts";
+import { limitPermission } from "@olivercode/contracts";
 import { Fragment } from "react";
 import { agentName } from "../app/agents.ts";
 import { go } from "../app/route.ts";
 import { useApp } from "../app/store.ts";
 import { Icon, Meter, Segmented, Toggle } from "../kit/basic.tsx";
+import { participant, variant } from "./launch.ts";
 import { agentIcon, choices, percent, selected } from "./model.ts";
 import { permissions, words } from "./text.ts";
 
@@ -23,12 +25,14 @@ export function usable(s: AgentStatus) {
   return s.installed !== false && s.login !== "unauthenticated";
 }
 export function AgentMenu({
+  allowed,
   agentId,
   mode,
   onChoose,
   multi,
   swap = false,
 }: {
+  allowed?: readonly string[];
   agentId?: string;
   mode: AppSettings["quotaDisplay"];
   onChoose: (id: string) => void;
@@ -39,7 +43,12 @@ export function AgentMenu({
   return (
     <>
       {Array.from(agents.values())
-        .filter((a) => usable(a.status) && (!swap || a.status.agentId !== agentId))
+        .filter(
+          ({ status }) =>
+            usable(status) &&
+            (!allowed || allowed.includes(status.agentId)) &&
+            (!swap || status.agentId !== agentId),
+        )
         .map(({ status, quota }) => {
           const id = status.agentId,
             label = quotaLabel(quota, mode);
@@ -50,7 +59,10 @@ export function AgentMenu({
               key={id}
               onClick={() => onChoose(id)}
               {...(multi
-                ? { role: "checkbox", "aria-checked": multi.includes(id) }
+                ? {
+                    role: "checkbox",
+                    "aria-checked": multi.some((key) => participant(key).agentId === id),
+                  }
                 : { "aria-pressed": id === agentId })}
             >
               {multi && (
@@ -76,7 +88,44 @@ export function AgentMenu({
     </>
   );
 }
+function ModelSelection({ multi, onChoose }: { multi: string[]; onChoose: (key: string) => void }) {
+  const agents = useApp((s) => s.agents);
+  const selected = new Set(multi.map((k) => participant(k).agentId));
+  return (
+    <>
+      {[...selected].map((id) => {
+        const status = agents.get(id)?.status;
+        if (!status || !usable(status) || status.models.length < 2) return null;
+        return (
+          <div key={id}>
+            <div className="lab">{agentName(id)}</div>
+            {status.models.map((m, i) => {
+              const key = variant(id, m.id);
+              return (
+                <button
+                  className="mi"
+                  type="button"
+                  key={key}
+                  aria-pressed={multi.includes(key) || (i === 0 && multi.includes(id))}
+                  onClick={() => onChoose(key)}
+                >
+                  <span className="cb">
+                    <Icon name="check" />
+                  </span>
+                  <span className="el" title={m.name}>
+                    {m.name}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        );
+      })}
+    </>
+  );
+}
 export function AgentChoices({
+  allowed,
   agentId,
   mode,
   options,
@@ -87,6 +136,7 @@ export function AgentChoices({
   onChange,
   close,
 }: {
+  allowed?: readonly string[];
   agentId?: string;
   mode: AppSettings["quotaDisplay"];
   options: ConfigOption[];
@@ -100,7 +150,13 @@ export function AgentChoices({
   return (
     <div className={options.length || onMulti ? "oc-agents" : "oc-agent-list"}>
       <div>
-        <AgentMenu multi={multi} agentId={agentId} mode={mode} onChoose={onAgent} />
+        <AgentMenu
+          allowed={allowed}
+          multi={multi}
+          agentId={agentId}
+          mode={mode}
+          onChoose={onAgent}
+        />
         <div className="sep" />
         <button
           type="button"
@@ -121,6 +177,12 @@ export function AgentChoices({
               <div className="lab">{words.together}</div>
               <div className="oc-multi-info">{words.multiHint}</div>
               {multi.length < 2 && <div className="oc-multi-info am">{words.tooFew}</div>}
+              <ModelSelection
+                multi={
+                  allowed ? multi.filter((k) => allowed.includes(participant(k).agentId)) : multi
+                }
+                onChoose={onAgent}
+              />
             </>
           ) : (
             options.map((o) => {
@@ -164,6 +226,25 @@ export function AgentChoices({
                           type="button"
                           className="mi"
                           aria-pressed={x.value === value}
+                          data-model-choice={o.category === "model" ? o.id : undefined}
+                          onKeyDown={(e) => {
+                            if (
+                              o.category !== "model" ||
+                              !["ArrowLeft", "ArrowRight"].includes(e.key)
+                            )
+                              return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const buttons = Array.from(
+                              e.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
+                                "button[data-model-choice]",
+                              ) ?? [],
+                            ).filter((b) => b.dataset.modelChoice === o.id);
+                            buttons[
+                              (i + (e.key === "ArrowLeft" ? -1 : 1) + buttons.length) %
+                                buttons.length
+                            ]?.focus();
+                          }}
                           onClick={() => onChange(o, x.value)}
                         >
                           {x.name}
@@ -192,12 +273,14 @@ export function AgentChoices({
   );
 }
 export function PermissionChoices({
+  ceiling,
   plan,
   onPlan,
   value,
   auto,
   onChange,
 }: {
+  ceiling?: PermissionMode;
   plan?: boolean;
   onPlan?: (enabled: boolean) => void;
   value: PermissionMode;
@@ -206,8 +289,11 @@ export function PermissionChoices({
 }) {
   return (
     <>
+      {ceiling && ceiling !== "all" && (
+        <small className="mi k3">组织允许的最高权限为{permissions[ceiling][0]}</small>
+      )}
       {(Object.keys(permissions) as PermissionMode[])
-        .filter((k) => k !== "auto" || auto)
+        .filter((k) => (k !== "auto" || auto) && limitPermission(k, ceiling) === k)
         .map((k) => (
           <button
             type="button"
@@ -237,28 +323,32 @@ export function PermissionChoices({
   );
 }
 export function ContextChoices({
+  attached,
   used,
   size,
   compact,
   inactive,
   onChange,
 }: {
+  attached?: boolean;
   used: number;
   size: number;
   compact: boolean;
   inactive: boolean;
-  onChange: (action: "compact" | "clear_context") => void;
+  onChange: (action: "compact" | "clear_context" | "disconnect") => void;
 }) {
   return (
     <>
-      <div className="oc-context">
-        <div className="f n">
-          <b>{words.context}</b>
-          <span className="sp" />
-          {used.toLocaleString()} / {size.toLocaleString()}
+      {size > 0 && (
+        <div className="oc-context">
+          <div className="f n">
+            <b>{words.context}</b>
+            <span className="sp" />
+            {used.toLocaleString()} / {size.toLocaleString()}
+          </div>
+          <Meter percent={(100 * used) / size} />
         </div>
-        <Meter percent={(100 * used) / size} />
-      </div>
+      )}
       {inactive && (
         <>
           <div className="sep" />
@@ -266,6 +356,14 @@ export function ContextChoices({
             <button type="button" className="mi" onClick={() => onChange("compact")}>
               <Icon name="box" />
               {words.compact}
+            </button>
+          )}
+          {attached && (
+            <button type="button" className="mi" onClick={() => onChange("disconnect")}>
+              <Icon name="reload" />
+              <span>
+                断开当前 AI 会话<small className="k3">保留记录，下次发送时带上交接</small>
+              </span>
             </button>
           )}
           <button type="button" className="mi" onClick={() => onChange("clear_context")}>

@@ -119,6 +119,7 @@ export function setupMock(engine?: MockEngine): SetupClient {
     structuredClone({ agents: [...agents.values()], installs: [...runs.values()], updates });
   return {
     status,
+    policy: async () => ({}),
     refresh: status,
     subscribe(listener) {
       listeners.add(listener);
@@ -148,12 +149,12 @@ export function setupMock(engine?: MockEngine): SetupClient {
           state: "ready",
           version: base?.version ?? "1.0.0",
           path: base?.path ?? file(driverId),
-          args: base?.args ?? vendor?.command?.split(" ").slice(1),
+          args: driverId === "pi" ? [] : (base?.args ?? vendor?.command?.split(" ").slice(1)),
           argumentTarget: base?.argumentTarget ?? "cli",
           removable: true,
           loginGroupId: group,
           loginScope: group === driverId ? "shared" : "separate",
-          canIsolate: !!base?.canIsolate,
+          canIsolate: !!base?.canIsolate || driverId === "pi",
           configDir: shared?.configDir ?? (base?.canIsolate ? `profiles/${group}` : undefined),
           terminalLogin: base?.terminalLogin ?? true,
           models: [],
@@ -305,8 +306,50 @@ export function setupMock(engine?: MockEngine): SetupClient {
       }
       return ok;
     },
-    async configure({ agentId, enabled, path, args, env, name, models, defaultModelId }) {
+    async configure({
+      agentId,
+      enabled,
+      path,
+      args,
+      env,
+      name,
+      models,
+      defaultModelId,
+      fallbackModelId,
+      color,
+      loginMethod,
+      timeoutSeconds,
+      reset,
+    }) {
       const agent = get(agentId);
+      if (reset) {
+        if (agent.source !== "builtin") throw new ServiceError("unknown_agent");
+        const vendor = directory(platform, "vendors").items.find(
+          (i) => i.sourceId === agent.driverId,
+        );
+        return save({
+          ...agent,
+          path: file(agent.driverId ?? agentId),
+          pathChosen: false,
+          enabled: true,
+          args:
+            agent.driverId === "anti"
+              ? ["acp"]
+              : agent.driverId === "pi"
+                ? []
+                : (vendor?.command?.split(" ").slice(1) ?? []),
+          models: agent.models
+            ?.filter((m) => m.source === "local")
+            .map((m) => ({ ...m, label: undefined, hidden: false, favorite: false })),
+          defaultModelId: undefined,
+          fallbackModelId: undefined,
+          color: undefined,
+          loginMethod: undefined,
+          timeoutSeconds: undefined,
+          storage: undefined,
+          envNames: [],
+        });
+      }
       if (args) validateArgs(args);
       const names = new Set(agent.envNames);
       const order =
@@ -333,6 +376,16 @@ export function setupMock(engine?: MockEngine): SetupClient {
       )
         throw new ServiceError("unverified_model");
 
+      if (
+        fallbackModelId &&
+        !order?.some(
+          (m) =>
+            m.id === fallbackModelId &&
+            !m.hidden &&
+            ["selected", "reported"].includes(m.verification),
+        )
+      )
+        throw new ServiceError("unverified_model");
       for (const [key, val] of Object.entries(env ?? {})) {
         if (val === null) names.delete(key);
         else names.add(key);
@@ -341,6 +394,11 @@ export function setupMock(engine?: MockEngine): SetupClient {
       return save({
         ...agent,
         name: name ?? agent.name,
+        fallbackModelId:
+          fallbackModelId === null ? undefined : (fallbackModelId ?? agent.fallbackModelId),
+        color: color ?? agent.color,
+        loginMethod: loginMethod ?? agent.loginMethod,
+        timeoutSeconds: timeoutSeconds ?? agent.timeoutSeconds,
         storage: names.size ? "memory" : undefined,
         models: order,
         defaultModelId:

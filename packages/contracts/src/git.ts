@@ -12,10 +12,32 @@ const page = { offset: time.optional(), limit: z.int().min(1).max(200).optional(
 const oid = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/);
 const ref = z.string().min(1).max(1024);
 const author = z.strictObject({ name: id.max(200), email: id.max(320) });
+const access = z
+  .strictObject({ ...version, choice: z.enum(["once", "remember", "saved", "anonymous"]) })
+  .optional();
+export const GitConnection = z.object({
+  ...version,
+  host: id,
+  method: z.enum(["ssh", "https"]),
+  helper: id.optional(),
+  fingerprints: z.array(id),
+  approved: z.boolean(),
+});
+export type GitConnection = z.infer<typeof GitConnection>;
 const destination = { ...operation, parent: id, name: id.max(150) };
 const target = { remote: id, url: id, branch: ref };
 const result = z.object({ projectDir: id, git: z.boolean() });
 
+export const GitReceipt = z.object({
+  id: z.uuid(),
+  branch: id,
+  head: oid,
+  previous: oid.optional(),
+  at: time,
+  count: time,
+  outcome: z.enum(["saved", "check", "verified", "unchanged", "unknown"]),
+});
+export type GitReceipt = z.infer<typeof GitReceipt>;
 export const GitStatus = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("folder") }),
   // A grant for a subdirectory does not grant access to sibling files.
@@ -31,7 +53,12 @@ export const GitStatus = z.discriminatedUnion("kind", [
     main: ref.optional(),
     dirty: z.boolean(),
     conflicted: z.boolean(),
+    readOnly: z
+      .enum(["external_worktree", "submodules", "sparse", "included_config", "rewrites"])
+      .optional(),
     checkedAt: time,
+    lastCommit: GitReceipt.optional(),
+    lastUpload: GitReceipt.optional(),
     refreshedAt: time.optional(),
   }),
 ]);
@@ -70,26 +97,50 @@ export const GitChanges = z.object({
   changes: z.array(z.lazy(() => Change)),
 });
 export type GitChanges = z.infer<typeof GitChanges>;
-export const GitPick = z.strictObject({ path: id, version: z.enum(["picked", "whole"]) });
+export const GitPick = z.strictObject({
+  path: id,
+  version: z.enum(["picked", "whole"]),
+  useDiskEndings: z.boolean().optional(),
+});
 export type GitPick = z.infer<typeof GitPick>;
+export const GitHook = z.object({
+  name: id,
+  path: id,
+  content: z.string(),
+  digest: id,
+  approved: z.boolean(),
+  dependencies: z.array(z.object({ path: id, content: z.string() })),
+});
+export type GitHook = z.infer<typeof GitHook>;
+const hooks = z.array(GitHook).optional();
+const hookChoice = z.enum(["run", "remember", "skip"]).optional();
+export const GitPermission = z.object({ id, name: id, kind: z.enum(["hook", "host", "lfs"]) });
+export type GitPermission = z.infer<typeof GitPermission>;
 export const GitCommitPlan = z.object({
   ...version,
   root: id,
   branch: ref.optional(),
   head: oid.optional(),
   author: author.optional(),
+  savedAuthor: z.boolean().optional(),
+  hooks,
+  signing: z.boolean().optional(),
+  lfs: id.optional(),
   files: z.array(
     z.object({
       path: id,
       origin: z.enum(["task", "previous", "unknown"]),
       picked: z.boolean(),
       working: z.boolean(),
+      filter: id.optional(),
+      keepEndings: z.enum(["LF", "CRLF"]).optional(),
       kind: z.enum(["added", "modified", "deleted"]),
     }),
   ),
 });
 export type GitCommitPlan = z.infer<typeof GitCommitPlan>;
 export const GitPushPlan = z.object({
+  hooks,
   ...version,
   ...target,
   source: ref,
@@ -123,6 +174,7 @@ export type GitBranchPlan = z.infer<typeof GitBranchPlan>;
 export const GitPreparation = z.object({
   ...version,
   source: id,
+  shell: z.enum(["cmd.exe", "PowerShell", "/bin/sh"]),
   command: id,
   directory: id,
   copy: z.boolean(),
@@ -130,6 +182,15 @@ export const GitPreparation = z.object({
 export type GitPreparation = z.infer<typeof GitPreparation>;
 export const GitApi = {
   methods: {
+    connection: {
+      input: z.strictObject({ ...operation, url: id.max(2048) }),
+      output: GitConnection,
+    },
+    permissions: {
+      input: z.strictObject({}),
+      output: z.object({ permissions: z.array(GitPermission) }),
+    },
+    revoke: { input: z.strictObject({ id }), output: done },
     status: { input: z.strictObject(at), output: GitStatus },
     branches: {
       input: z.strictObject({ ...at, ...page, query: z.string().max(256).optional() }),
@@ -158,6 +219,10 @@ export const GitApi = {
     commit: {
       input: z.strictObject({
         ...execute,
+        actionId: z.uuid().optional(),
+        hookChoice,
+        sign: z.boolean().optional(),
+        useLfs: z.boolean().optional(),
         picks: z.array(GitPick).min(1).max(10000),
         message: id.max(16384),
         author: author.optional(),
@@ -166,29 +231,41 @@ export const GitApi = {
         committedOid: oid,
         indexState: z.enum(["synced", "check"]),
         checkPaths: z.array(id),
+        hookResult: z.enum(["changed", "failed", "skipped"]).optional(),
+        authorSaveFailed: z.boolean().optional(),
       }),
     },
     pushTarget: {
       input: z.strictObject({ ...at, expectedHead: oid.optional() }),
-      output: z.object({ ...target, ...version, source: ref, head: oid }),
+      output: z.object({
+        ...target,
+        ...version,
+        source: ref,
+        head: oid,
+        unconfirmed: GitReceipt.optional(),
+      }),
+    },
+    checkUpload: {
+      input: z.strictObject({ ...execute, ...operation, access }),
+      output: GitReceipt,
     },
     pushPlan: {
-      input: z.strictObject({ ...execute, ...operation }),
+      input: z.strictObject({ ...execute, ...operation, access }),
       output: GitPushPlan,
     },
     push: {
-      input: z.strictObject({ ...execute, ...operation }),
+      input: z.strictObject({ ...execute, ...operation, hookChoice }),
       output: z.object({ head: oid, outcome: z.enum(["verified", "unchanged", "unknown"]) }),
     },
     refreshPlan: {
       input: z.strictObject(at),
       output: z.object({ ...version, ...target }),
     },
-    refresh: { input: z.strictObject({ ...execute, ...operation }), output: GitStatus },
+    refresh: { input: z.strictObject({ ...execute, ...operation, access }), output: GitStatus },
     branchPlan: { input: z.strictObject({ ...at, move: GitMove }), output: GitBranchPlan },
     applyBranch: { input: z.strictObject(execute), output: GitStatus },
     create: { input: z.strictObject({ ...destination, git: z.boolean() }), output: result },
-    clone: { input: z.strictObject({ ...destination, url: id.max(2048) }), output: result },
+    clone: { input: z.strictObject({ ...destination, url: id.max(2048), access }), output: result },
     preparations: {
       input: z.strictObject({ ...at, copy: z.boolean() }),
       output: z.object({ candidates: z.array(GitPreparation) }),
@@ -205,7 +282,16 @@ export const GitApi = {
     z.object({
       type: z.literal("progress"),
       ...operation,
-      phase: z.enum(["connecting", "receiving", "resolving", "checking", "sending", "preparing"]),
+      phase: z.enum([
+        "connecting",
+        "receiving",
+        "resolving",
+        "checking",
+        "sending",
+        "preparing",
+        "hooks",
+        "signing",
+      ]),
       percent: z.int().min(0).max(100).optional(),
     }),
   ]),

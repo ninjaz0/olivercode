@@ -2,6 +2,7 @@ import type { Appearance } from "@olivercode/contracts";
 import { useState } from "react";
 import { Button } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
+import { r as renderText } from "../../../render/text.ts";
 import { fontsFor, installedFonts } from "../../../theme/fonts.ts";
 import { choice, group, item, row, Select, toggle } from "../Controls.tsx";
 import { shared, words as w } from "../text.ts";
@@ -213,6 +214,11 @@ export function lookGroups(prefs: Prefs) {
         : []),
       toggle(t.smooth, a.smoothing !== false, (smoothing) => change({ smoothing })),
       toggle(w.wrap, s.wrapCode, (wrapCode) => void save({ wrapCode })),
+      toggle(
+        renderText.mathSetting,
+        s.mathRendering,
+        (mathRendering) => void save({ mathRendering }),
+      ),
     ),
     group(
       w.layout,

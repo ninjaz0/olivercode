@@ -66,7 +66,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         {items?.length === 0 && <Empty>{copy.noHistory}</Empty>}
         {items?.map(({ importId: id, projectDir, agentId, conversations }) => {
           const name = projectDir.split(/[/\\]/).filter(Boolean).at(-1) ?? projectDir;
-          const label = `${agentId === "codex" ? "Codex" : "Claude Code"} ${projectDir}`;
+          const label = `${agentId === "codex" ? "Codex" : agentId === "pi" ? "Pi" : "Claude Code"} ${projectDir}`;
           return (
             <label className="pk" key={id} title={label}>
               <input

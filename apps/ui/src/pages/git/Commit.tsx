@@ -1,10 +1,19 @@
-import type { AppClient, GitCommitPlan, GitPick, GitPushPlan, Task } from "@olivercode/contracts";
+import type {
+  AppClient,
+  GitCommitPlan,
+  GitPick,
+  GitPushPlan,
+  GitReceipt,
+  Task,
+} from "@olivercode/contracts";
 import { useCallback, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { DiffView } from "../../diff/DiffView.tsx";
 import { Check, FileName, Tag } from "../../diff/shared.tsx";
 import { Button, Icon, IconButton } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { useConnection } from "./Connection.tsx";
+import { type Choice, required, Scripts } from "./Permissions.tsx";
 import { clean, Pending, short, useAction, useRead, version, Window } from "./shared.tsx";
 import { gitText as t } from "./text.ts";
 
@@ -27,6 +36,9 @@ function Preview({
   return (
     <Window title={clean(pick.path)} width={760} close={close}>
       <p>{t[pick.version]}</p>
+      {pick.version === "whole" && plan.files.find((f) => f.path === pick.path)?.keepEndings && (
+        <p>{pick.useDiskEndings ? t.diskEol : t.keepEol}</p>
+      )}
       {!read.data ? (
         <Pending {...read} />
       ) : read.data.change.binary ? (
@@ -62,6 +74,11 @@ export function Commit(props: CommitProps) {
   );
 }
 type Selection = GitPick["version"] | "";
+// A staged file with no later edits can still have a whole-file line ending
+// change. Use the same conversion path for its preview and its submission.
+function singleVersion(file: Plan["files"][number]): GitPick["version"] {
+  return file.picked && !file.keepEndings ? "picked" : "whole";
+}
 function ChooseFiles({
   task,
   plan,
@@ -72,32 +89,48 @@ function ChooseFiles({
 }: CommitProps & { plan: Plan; reload: () => void }) {
   const client = useClient();
   const { workDir, taskId } = task;
-  const { run, busy, error } = useAction();
+  const { run, busy, error, stop, message: progress } = useAction();
+  const [choice, setChoice] = useState<Choice>();
+  const [useLfs, setLfs] = useState(false);
+  const [sign, setSign] = useState(false);
   const [draft] = useState(() => {
     const cache = drafts.get(client) ?? new Map<string, string>();
     drafts.set(client, cache);
     return { cache, key: JSON.stringify([workDir, taskId]) };
   });
   const [message, setMessage] = useState(draft.cache.get(draft.key) ?? task.title);
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const toast = useToast();
+  const [name, setName] = useState(plan.author?.name ?? "");
+  const [email, setEmail] = useState(plan.author?.email ?? "");
   const [selected, setSelected] = useState(
     () =>
       new Map<string, Selection>(
         plan.files
           .filter((f) => f.origin === "task" && !(f.picked && f.working))
-          .map((f) => [f.path, f.picked ? "picked" : "whole"]),
+          .map((f) => [f.path, singleVersion(f)]),
       ),
   );
   const list = useRef<HTMLDivElement>(null);
   const [shown, setShown] = useState(60);
   const [preview, setPreview] = useState<GitPick>();
   const [receipt, setReceipt] = useState<Awaited<ReturnType<AppClient["git"]["commit"]>>>();
+  const [newEol, setEol] = useState(new Set<string>());
+  const choose = (path: string, version: GitPick["version"]): GitPick => ({
+    path,
+    version,
+    useDiskEndings: (version === "whole" && newEol.has(path)) || undefined,
+  });
   const picks: GitPick[] = [];
-  for (const [path, version] of selected) if (version) picks.push({ path, version });
+  for (const [path, version] of selected) if (version) picks.push(choose(path, version));
   const title = upload ? t.both : t.commit;
-  const author = plan.author ?? { name: name.trim(), email: email.trim() };
+  const author = { name: name.trim(), email: email.trim() };
+  const lfs = plan.files.some(
+    (f) => f.filter === "lfs" && selected.get(f.path) === "whole" && f.kind !== "deleted",
+  );
   const blocked =
+    (lfs && (!plan.lfs || !useLfs)) ||
+    required(plan.hooks, choice) ||
+    (plan.signing && !sign) ||
     !picks.length ||
     picks.length !== selected.size ||
     !message.trim() ||
@@ -105,22 +138,40 @@ function ChooseFiles({
     !author.email ||
     !!error;
   const submit = () =>
-    void run(async () => {
+    void run(async (actionId) => {
       const result = await client.git.commit({
+        actionId,
+        hookChoice: choice,
+        sign,
+        useLfs,
         workDir,
         ...version(plan),
         picks,
         message,
-        author: plan.author ? undefined : author,
+        author: plan.author && !plan.savedAuthor ? undefined : author,
       });
+      if (result.authorSaveFailed) toast(t.authorUnsaved);
       draft.cache.delete(draft.key);
-      if (result.indexState === "check") setReceipt(result);
+      if (result.hookResult === "skipped")
+        toast(`${t.skipped} · ${plan.hooks?.map((h) => h.name).join("、")}`);
+      if (
+        result.indexState === "check" ||
+        result.hookResult === "changed" ||
+        result.hookResult === "failed"
+      )
+        setReceipt(result);
       else onCommitted(result.committedOid);
     });
   if (receipt)
     return (
       <Window title={t.saved} close={close}>
-        <p>{t.check}</p>
+        <p>
+          {receipt.indexState === "check"
+            ? t.check
+            : receipt.hookResult === "changed"
+              ? t.postChanged
+              : t.postFailed}
+        </p>
         <div className="path m">
           {short(receipt.committedOid)}
           {receipt.checkPaths.map((path) => (
@@ -135,6 +186,8 @@ function ChooseFiles({
       title={title}
       close={close}
       busy={busy}
+      stop={stop}
+      info={progress}
       disabled={!error && blocked}
       confirm={error ? t.reload : plan.files.length ? title : undefined}
       onConfirm={error ? reload : submit}
@@ -180,8 +233,8 @@ function ChooseFiles({
                     const partial = picked && working,
                       chosen = selected.has(path),
                       value = selected.get(path);
-                    const fallback = partial ? "" : picked ? "picked" : "whole";
-                    const show = (version: GitPick["version"]) => setPreview({ path, version });
+                    const fallback = partial ? "" : singleVersion(file);
+                    const show = (version: GitPick["version"]) => setPreview(choose(path, version));
                     return (
                       <div className="oc-git-row" key={path}>
                         <div className="f">
@@ -212,10 +265,37 @@ function ChooseFiles({
                               label={t.details}
                               size="sm"
                               icon="eye"
-                              onClick={() => show(picked ? "picked" : "whole")}
+                              onClick={() => show(singleVersion(file))}
                             />
                           )}
                         </div>
+                        {file.filter && (
+                          <div className="am t12">
+                            {file.filter === "lfs"
+                              ? plan.lfs
+                                ? t.lfs
+                                : t.noLfs
+                              : `${t.filter} · ${clean(file.filter)}`}
+                          </div>
+                        )}
+                        {file.keepEndings && (!partial || value === "whole") && (
+                          <div className="oc-git-partial">
+                            <span className="t12">
+                              {t.keepEol} · {file.keepEndings}
+                            </span>
+                            <Check
+                              disabled={busy}
+                              checked={newEol.has(path)}
+                              onChange={() => {
+                                const next = new Set(newEol);
+                                if (!next.delete(path)) next.add(path);
+                                setEol(next);
+                              }}
+                            >
+                              {t.diskEol}
+                            </Check>
+                          </div>
+                        )}
                         {partial && (
                           <div className="f oc-git-partial">
                             {chosen && (
@@ -254,7 +334,7 @@ function ChooseFiles({
               <Button onClick={() => setShown(shown + 60)}>{t.more}</Button>
             )}
           </div>
-          {plan.author ? (
+          {plan.author && !plan.savedAuthor ? (
             <p className="t12">
               {t.authorLabel} · {clean(plan.author.name)} &lt;{clean(plan.author.email)}&gt;
             </p>
@@ -284,6 +364,17 @@ function ChooseFiles({
               </div>
             </>
           )}
+          {lfs && plan.lfs && (
+            <Check disabled={busy} checked={useLfs} onChange={() => setLfs(!useLfs)}>
+              {t.runLfs} · {clean(plan.lfs)}
+            </Check>
+          )}
+          <Scripts hooks={plan.hooks} choice={choice} setChoice={setChoice} busy={busy} />
+          {plan.signing && (
+            <Check checked={sign} disabled={busy} onChange={() => setSign(!sign)}>
+              {t.sign}
+            </Check>
+          )}
           {preview && (
             <Preview
               workDir={workDir}
@@ -306,7 +397,12 @@ export function Transfer({
   close,
 }: Close & { workDir: string; expectedHead?: string; refresh?: boolean }) {
   const { git } = useClient();
-  const target = useRead(
+  const target = useRead<
+    Awaited<ReturnType<AppClient["git"]["refreshPlan"]>> & {
+      unconfirmed?: GitReceipt;
+      source?: string;
+    }
+  >(
     useCallback(
       async () =>
         refresh ? git.refreshPlan({ workDir }) : git.pushTarget({ workDir, expectedHead }),
@@ -314,22 +410,35 @@ export function Transfer({
     ),
   );
   const [plan, setPlan] = useState<GitPushPlan>();
+  const [choice, setChoice] = useState<Choice>();
   const [result, setResult] = useState<string>();
   const toast = useToast();
   const action = useAction();
   const info = target.data;
-  const title = refresh ? t.refresh : t.pushTitle;
+  const connection = useConnection(info?.url ?? "", action.busy);
+  const title = refresh ? t.refresh : info?.unconfirmed ? t.verifyUpload : t.pushTitle;
   const submit = () =>
     void action.run(async (actionId) => {
       if (!info) return;
-      if (refresh) {
-        await git.refresh({ workDir, actionId, ...version(info) });
+      const access = plan ? undefined : await connection.ask(actionId);
+      if (access === null) return;
+      if (info.unconfirmed) {
+        const receipt = await git.checkUpload({ workDir, actionId, ...version(info), access });
+        setResult(
+          receipt.outcome === "verified"
+            ? t.verified
+            : receipt.outcome === "unchanged"
+              ? t.unchanged
+              : t.uncertain,
+        );
+      } else if (refresh) {
+        await git.refresh({ workDir, actionId, ...version(info), access });
         toast(t.refreshed);
         close();
       } else if (!plan) {
-        setPlan(await git.pushPlan({ workDir, actionId, ...version(info) }));
+        setPlan(await git.pushPlan({ workDir, actionId, ...version(info), access }));
       } else {
-        const receipt = await git.push({ workDir, actionId, ...version(plan) });
+        const receipt = await git.push({ workDir, actionId, ...version(plan), hookChoice: choice });
         setResult(receipt.outcome === "unknown" ? t.uncertain : t[receipt.outcome]);
       }
     });
@@ -338,6 +447,7 @@ export function Transfer({
       title={title}
       close={close}
       busy={action.busy}
+      disabled={!action.error && (connection.blocked || !!required(plan?.hooks, choice))}
       stop={action.stop}
       info={action.message}
       error={action.error}
@@ -346,15 +456,19 @@ export function Transfer({
           ? t.reload
           : !info || result
             ? undefined
-            : refresh
-              ? t.refresh
-              : plan
-                ? t.upload
-                : t.checkTarget
+            : info.unconfirmed
+              ? t.verifyUpload
+              : refresh
+                ? t.refresh
+                : plan
+                  ? t.upload
+                  : t.checkTarget
       }
       onConfirm={
         action.error
           ? () => {
+              connection.reset();
+              setChoice(undefined);
               setPlan(undefined);
               action.setError(undefined);
               target.retry();
@@ -362,6 +476,7 @@ export function Transfer({
           : submit
       }
     >
+      {connection.prompt}
       {expectedHead && (
         <p className="gr">
           {t.saved} · {short(expectedHead)}
@@ -380,7 +495,10 @@ export function Transfer({
             </div>
           </div>
           {result ? (
-            <p role="status">{result}</p>
+            <p role="status">
+              {result}
+              {choice === "skip" && ` · ${t.skipped} ${plan?.hooks?.map((h) => h.name).join("、")}`}
+            </p>
           ) : plan ? (
             <>
               <p>
@@ -402,10 +520,22 @@ export function Transfer({
                   </div>
                 ))}
               </div>
+              <Scripts
+                hooks={plan.hooks}
+                choice={choice}
+                setChoice={setChoice}
+                busy={action.busy}
+              />
               <p className="t12">{t.pushHint}</p>
             </>
           ) : (
-            <p>{refresh ? t.refreshHint : t.connect}</p>
+            <p>
+              {info.unconfirmed
+                ? `${t.verifyHint} · ${short(info.unconfirmed.head)}`
+                : refresh
+                  ? t.refreshHint
+                  : t.connect}
+            </p>
           )}
         </>
       )}

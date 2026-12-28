@@ -16,6 +16,8 @@ import { terminalMock } from "./terminal.ts";
 import { toolsMock } from "./tools.ts";
 
 export function sceneRoute(scene: string, mac = false): Route | undefined {
+  if (scene === "math") return { page: "task", taskId: "math" };
+  if (scene === "html") return { page: "task", taskId: "sales" };
   if (scene === "helper-board") return { page: "board" };
   if (scene === "team" || scene === "tsub" || scene === "helper-approval")
     return { page: "task", taskId: "team", panel: scene === "tsub" ? "helpers" : undefined };
@@ -132,6 +134,10 @@ export function createMockClient(): AppClient {
   if (route) go(route);
   const theme = params.get("theme");
   let settings = AppSettings.parse({
+    textModels: params.has("suggest") ? { suggestion: { mode: "cheap" } } : {},
+    snoozePresets: params.has("times")
+      ? [{ presetId: "after", label: "下班前", days: 0, time: "17:30" }]
+      : [],
     welcomed: scene !== "welcome",
     openAtLastPrompt: scene.startsWith("cp") ? false : undefined,
     theme: theme === "dark" || theme === "light" ? theme : "system",
@@ -155,6 +161,8 @@ export function createMockClient(): AppClient {
   });
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
   const engine = new MockEngine(scene, params.get("os") === "mac", params.has("still"), {
+    preferences: () => settings,
+    suggest: params.has("suggest"),
     slow: params.has("slow"),
     failure: params.get("failure"),
     noCompact: params.has("noCompact"),
@@ -194,7 +202,9 @@ export function createMockClient(): AppClient {
     settings: {
       get: async () => structuredClone(settings),
       set: async (patch) => {
+        const previous = settings;
         settings = AppSettings.parse({ ...settings, ...patch });
+        engine.settingsChanged(previous, settings);
         for (const l of listeners) l({ type: "changed", settings: structuredClone(settings) });
         return structuredClone(settings);
       },

@@ -7,7 +7,32 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { EngineEvent, GitApi, type Request, Response } from "@olivercode/contracts";
 import { assemble } from "../../../apps/desktop/src/assembly.ts";
+import { engineEnvironment } from "../../../apps/desktop/src/config.ts";
 import { gitPath, temporary } from "../../engine/test/fixture.ts";
+
+test("桌面把 Windows 启动路径传到准备命令所在的引擎，保留隔离的主目录", () => {
+  const paths = {
+    WINDIR: "C:\\Windows",
+    SystemDrive: "C:",
+    ProgramData: "C:\\ProgramData",
+    ProgramFiles: "C:\\Program Files",
+    "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    PSModulePath: "C:\\Windows\\Modules;D:\\模块",
+  };
+  const env = engineEnvironment("engine", {
+    ...paths,
+    HOME: "host",
+    SAMPLE_TOKEN: "dummy",
+    NODE_OPTIONS: "dummy",
+    PSModulePathSecret: "dummy",
+  });
+  assert.deepEqual(env, {
+    ...paths,
+    HOME: "engine",
+    USERPROFILE: "engine",
+    XDG_CONFIG_HOME: "engine",
+  });
+});
 
 async function desktop(t: TestContext) {
   const { root, cleanup } = temporary(t);

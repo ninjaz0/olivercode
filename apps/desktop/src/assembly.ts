@@ -14,7 +14,7 @@ import {
 } from "@olivercode/contracts";
 import { type Engine, openEngine } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
-import { createGit } from "@olivercode/git";
+import { createGit, desktopMachine } from "@olivercode/git";
 import { createSchedules, pendingSeeds, systemClock } from "@olivercode/schedules";
 import { createSetup, getLogin, type Vault } from "@olivercode/setup";
 import { createSpeech } from "@olivercode/speech";
@@ -79,6 +79,12 @@ export async function assemble(
   const root = config.dataDir;
   const scratchDir = join(root, "scratch");
   let engine: Engine;
+  const loginLocks = new Map<string, Set<string>>();
+  let installing = () => false;
+  function beforeTurn(id: string) {
+    if (installing()) throw new ServiceError("install_busy");
+    if ([...loginLocks.values()].some((group) => group.has(id))) throw new ServiceError("busy");
+  }
   const terminals = new Map<string, string>();
   const opening = new Set<{ root: string }>();
   let git: Awaited<ReturnType<typeof createGit>>;
@@ -129,6 +135,10 @@ export async function assemble(
   // enqueue a new prepare operation during the orphan scan.
   engine = await openEngine({
     dataDir: paths.engine,
+    beforeTurn,
+    appSettings: () => current,
+    handoffChars: () => current.handoffChars,
+    permissionCeiling: config.permissionCeiling,
     mcp: { command: config.adapter.executable, script: join(import.meta.dirname, "bridge.mjs") },
     gitPath: config.gitPath,
     setupCopy: (task, id, signal) => git.setupCopy(task, id, signal),
@@ -202,8 +212,11 @@ export async function assemble(
   if (stored.type === "projects") for (const item of stored.projects) projects.add(item.projectDir);
   const workers = new Set<Promise<void>>();
   let provider: ReturnType<typeof agentProvider> | undefined;
-  const loginLocks = new Map<string, Set<string>>();
+
+  const confirmedArguments = new WeakSet<object>();
   const setup = createSetup({
+    confirmedArguments,
+    permissionCeiling: config.permissionCeiling,
     ...setupOptions(config, projects, engine.importConversation, workers),
     vault: demo ? undefined : vault,
     async tasks() {
@@ -214,6 +227,7 @@ export async function assemble(
     tryModel: (id, modelId, signal) =>
       provider?.tryModel(id, modelId, signal, root) ?? Promise.resolve(false),
   });
+  installing = setup.installing;
   provider =
     config.ai.mode === "external"
       ? agentProvider(config.ai, config.adapter.executable, setup, projects)
@@ -279,6 +293,15 @@ export async function assemble(
     },
   });
   git = await createGit({
+    dataDir: paths.engine,
+    author: () => current.gitAuthor,
+    async saveAuthor(gitAuthor) {
+      await settings.handlers.set({ gitAuthor });
+    },
+    machine:
+      config.ai.mode === "external"
+        ? desktopMachine(config.ai.homeDir, config.ai.terminalEnv)
+        : undefined,
     gitPath: config.gitPath,
     isTrusted,
     copyOwner: engine.copyOwner,
@@ -348,7 +371,7 @@ export async function assemble(
     ),
   ];
 
-  async function beginLogin(id: string, key: string, grants: Grants) {
+  async function beginLogin(id: string, key: string, grants: Grants, logout = false) {
     if (!grants.login?.agentIds.includes(id)) throw new ServiceError("cancelled");
     if (
       loginLocks.has(key) ||
@@ -357,7 +380,7 @@ export async function assemble(
       throw new ServiceError("busy");
     loginLocks.set(key, new Set(grants.login.agentIds));
     try {
-      await setup.rotateLogin(id, grants.login);
+      await setup.rotateLogin(id, grants.login, logout);
       await refreshAgents();
     } catch (error) {
       loginLocks.delete(key);
@@ -416,7 +439,8 @@ export async function assemble(
         if (info.isFile() && info.size > 50 * 1024 * 1024) throw new ServiceError("file_too_large");
       }
     }
-    if (changesLogin) await beginLogin(input.agentId, input.commandId, grants);
+    if (changesLogin)
+      await beginLogin(input.agentId, input.commandId, grants, input.type === "logout");
     const response = await engine
       .request(input)
       .finally(() => {
@@ -493,7 +517,8 @@ export async function assemble(
           const token = { root: projectDir };
           opening.add(token);
           try {
-            if (!(await isTrusted(projectDir))) throw new ServiceError("untrusted_project");
+            if (call.method !== "closePreview" && !(await isTrusted(projectDir)))
+              throw new ServiceError("untrusted_project");
             return await invoke(services[call.service].handlers, call);
           } finally {
             opening.delete(token);
@@ -516,6 +541,13 @@ export async function assemble(
           const current = await setup.handlers.loginImpact({ agentId });
           if (!isDeepStrictEqual(current, grants.login)) throw new ServiceError("plan_expired");
         }
+        if (
+          grants.argumentsConfirmed &&
+          (call.method === "configure" || call.method === "addCustom") &&
+          call.input &&
+          typeof call.input === "object"
+        )
+          confirmedArguments.add(call.input);
         const result = await invoke(setup.handlers, call);
         if (demo && (call.method === "status" || call.method === "refresh")) {
           const info = result as Awaited<ReturnType<typeof setup.handlers.status>>;

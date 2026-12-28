@@ -1,5 +1,6 @@
 import type { CatalogItem } from "@olivercode/contracts";
 import { vendors } from "../../agents/src/vendors/index.ts";
+import { piFlags } from "../../agents/src/vendors/pi.ts";
 import { pins, registry } from "./registry.ts";
 export const prefix = "custom-registry-";
 export function directory(platform: string, source: "registry" | "vendors", query = "") {
@@ -9,7 +10,7 @@ export function directory(platform: string, source: "registry" | "vendors", quer
           sourceId: v.id,
           name: v.name,
           homepage: v.homepage,
-          command: [v.command, ...v.args].join(" "),
+          command: [v.command, ...(v.id === "pi" ? piFlags : v.args)].join(" "),
           action: v.script ? ("install" as const) : ("local" as const),
         }))
       : registry.map((item) => {
@@ -30,13 +31,6 @@ export function directory(platform: string, source: "registry" | "vendors", quer
                 : "manual",
           };
         });
-  if (source === "vendors")
-    items.splice(9, 0, {
-      sourceId: "pi",
-      name: "Pi",
-      homepage: "https://github.com/earendil-works/pi",
-      action: "manual",
-    });
   const term = query.trim().toLowerCase();
   return {
     items: items.filter((i) =>

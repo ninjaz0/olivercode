@@ -1,9 +1,22 @@
-import type { AppClient } from "@olivercode/contracts";
+import { type AppClient, parsePrompt } from "@olivercode/contracts";
 import { missing } from "./missing.ts";
 
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
-export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] =>
-  missing<AppClient["shell"]>("shell", {
+export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] => {
+  let links = false,
+    consumed = false;
+  return missing<AppClient["shell"]>("shell", {
+    prompt: async ({ ack }) => {
+      if (ack === "sample") consumed = true;
+      const url =
+        typeof location === "undefined" ? null : new URLSearchParams(location.search).get("prompt");
+      const prompt = url && !consumed ? parsePrompt(url) : undefined;
+      return { item: prompt ? { id: "sample", prompt } : null };
+    },
+    setPromptLinks: async ({ enabled }) => {
+      links = enabled;
+      return { ok: true };
+    },
     pathForFile: undefined,
     appearanceReady: async () => ({ ok: true }),
     async exportPreferences(data) {
@@ -31,6 +44,7 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
       const realAI = query.get("realai");
       return {
         version: "0.1.0",
+        ...(query.get("os") !== "mac" && { promptLinks: links }),
         platform: query.get("os") === "mac" ? "darwin" : "win32",
         titleBar: { left: 0, right: 138, height: 48 },
         homeDir: "C:\\Users\\you",
@@ -44,3 +58,4 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
       return { ok: true };
     },
   });
+};

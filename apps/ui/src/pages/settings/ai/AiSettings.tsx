@@ -16,7 +16,7 @@ import {
   Progress,
   summary,
 } from "./controls.tsx";
-import { Accounts, Models, UpdateRows } from "./Instances.tsx";
+import { Accounts, InstancePreferences, Models, ProjectAgents, UpdateRows } from "./Instances.tsx";
 import { loggingIn } from "./login.ts";
 import { ProgramForm } from "./ProgramForm.tsx";
 import { copy, problem } from "./text.ts";
@@ -199,6 +199,12 @@ function Details({
         />
       </div>
       <ErrorLine message={view.errors.get(id)} />
+      {agent.driverId === "pi" && (
+        <p className="k3">
+          Pi 目前只能对话，不能读取或修改项目，也不能运行命令。点登录后，在窗口里输入
+          /login。启动参数只支持 --thinking 和思考级别。
+        </p>
+      )}
       {agent.storage && agent.storage !== "encrypted" && (
         <ErrorLine
           message={[copy.storage[agent.storage], agent.missingEnv?.join("、")]
@@ -301,6 +307,7 @@ function Details({
             {copy.select}
           </Button>
         </Row>
+        <InstancePreferences agent={agent} view={view} />
         <Row label={copy.profile} hint={agent.configDir ?? copy.noProfile} />
         <Row label={copy.args} hint={agent.argumentTarget === "adapter" ? copy.adapter : copy.cli}>
           <span className="k3 m el" title={agent.args.join(" ")}>
@@ -482,6 +489,9 @@ export function AiSettings({
                         <td>
                           <span className="f ai-name">
                             <Avatar icon={iconOf(a.driverId ?? id)} />
+                            {a.color && (
+                              <span aria-hidden="true" className="ai-color" data-color={a.color} />
+                            )}
                             <b>{a.name}</b>
                           </span>
                           <ErrorLine message={view.errors.get(id)} />
@@ -544,6 +554,7 @@ export function AiSettings({
             </div>
           )}
           <UpdateRows view={view} />
+          <ProjectAgents view={view} />
         </>
       )}
       {adding && <AddDialog view={view} select={setSelected} onClose={() => setAdding(false)} />}

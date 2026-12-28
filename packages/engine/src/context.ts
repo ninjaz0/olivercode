@@ -7,6 +7,8 @@ import { active } from "./state.ts";
 type ContextCommand = Extract<Command, { type: "switch_agent" | "clear_context" }>;
 
 export function historyPrompt(ledger: Ledger, task: Task, text: string) {
+  const budget = ledger.handoffChars?.() ?? 12000;
+  if (!budget) return text;
   const { db } = ledger;
   const all = db.all("entries", task.taskId);
   const floor = all.findLastIndex((e) => e.kind === "divider" && e.divider === "context_cleared");
@@ -46,13 +48,19 @@ export function historyPrompt(ledger: Ledger, task: Task, text: string) {
       return [`${program ?? "命令"} ${e.status}`];
     })
     .slice(-4);
-  return [
-    "以下是历史记录，仅供参考。请以当前文件和本次请求为准。",
+  const prefix = [
     `最早的要求 ${(first?.text ?? "").slice(0, 1800)}`,
     `改过的文件 ${files.slice(-1600)}`,
     `上次进度 ${latest?.state ?? ""} ${(step?.content ?? "").slice(0, 400)}`,
-    lines.slice(-7000),
     commands.join("\n"),
+  ].join("\n");
+  // Never trim the current request. Charge both metadata and messages to history.
+  const head = prefix.slice(0, lines ? Math.floor(budget / 2) : budget);
+  const left = budget - head.length - 1;
+  const history = left > 0 ? head + "\n" + lines.slice(-left) : head;
+  return [
+    "以下是历史记录，仅供参考。请以当前文件和本次请求为准。",
+    history.toWellFormed(),
     "历史记录结束。本次请求",
     text,
   ].join("\n");
@@ -80,6 +88,7 @@ export async function changeContext(ledger: Ledger, scheduler: Scheduler, c: Con
   const old = ledger.task(taskId);
   if (ledger.project(old.workDir).recoveryPending) throw new Error("recovery_pending");
   const switching = c.type === "switch_agent";
+  const disconnect = !switching && c.disconnect;
   if (!switching && (active(old.state) || old.state === "queued")) throw new Error("task_busy");
   if (switching) scheduler.factory(c.agentId);
   db.transaction(() => {
@@ -100,11 +109,17 @@ export async function changeContext(ledger: Ledger, scheduler: Scheduler, c: Con
         task.quota = { kind: "unknown" };
         task.configOptions = db.get("agents", task.agentId)?.status.configOptions ?? [];
       }
-      resetSession(ledger, task, switching ? "history" : "clear");
+      resetSession(ledger, task, switching || disconnect ? "history" : "clear");
+      if (task.reason === "session_lost" || task.reason === "account_changed")
+        task.reason = undefined;
       ledger.saveEntry({
         ...entryBase(task),
         kind: "divider",
-        divider: switching ? "agent_changed" : "context_cleared",
+        divider: switching
+          ? "agent_changed"
+          : disconnect
+            ? "session_disconnected"
+            : "context_cleared",
         permissionReset: switching && old.permission !== "ask" ? true : undefined,
         agentId: switching ? task.agentId : undefined,
         modelId: switching ? task.modelId : undefined,

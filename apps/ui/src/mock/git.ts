@@ -54,16 +54,38 @@ function scene(empty = false) {
 }
 export function gitMock(params: URLSearchParams): AppClient["git"] {
   let failRead = params.get("failure") === "git-read";
+  const large = params.has("gitLfs")
+    ? file(
+        "图片/价目表.psd",
+        undefined,
+        "version https://git-lfs.github.com/spec/v1\noid sha256:" +
+          "a".repeat(64) +
+          "\nsize 32768000\n",
+      )
+    : undefined;
   const listeners = new Set<(event: ReturnType<typeof GitApi.events.parse>) => void>();
   const repos = new Map<string, ReturnType<typeof scene>>();
   const plain = new Set<string>();
+  let pending = params.has("gitReceipt");
+  const lastUpload = () => ({
+    id: uuid(),
+    head: oid(2),
+    previous: oid(1),
+    branch: "main",
+    count: 1,
+    at: Date.now(),
+    outcome: pending ? ("unknown" as const) : ("verified" as const),
+  });
   const cancelled = new Set<string>();
   const plans = new Map<string, GitMove>();
   const changed = (workDir: string) => {
     for (const fn of listeners) fn({ type: "changed", workDir });
   };
   const repo = (workDir: string) => {
-    const data = repos.get(workDir) ?? scene();
+    const cached = repos.get(workDir);
+    if (cached) return cached;
+    const data = scene();
+    if (large) data.files.push(large);
     repos.set(workDir, data);
     return data;
   };
@@ -101,6 +123,25 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
       listeners.add(l);
       return () => void listeners.delete(l);
     },
+    async connection({ url }) {
+      const ssh = !url.startsWith("https:");
+      return {
+        ...key(),
+        host: url.includes("://")
+          ? new URL(url).host
+          : (url.split("@").at(-1)?.split(":")[0] ?? ""),
+        method: ssh ? "ssh" : "https",
+        helper: ssh ? "OpenSSH" : params.has("gitAuth") ? "Git Credential Manager" : undefined,
+        fingerprints: ssh ? ["ssh-ed25519 SHA256:mock"] : [],
+        approved: false,
+      };
+    },
+    async permissions() {
+      return { permissions: [] };
+    },
+    async revoke() {
+      return { ok: true };
+    },
     async status({ workDir }) {
       if (
         plain.has(workDir) ||
@@ -115,11 +156,13 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
         head: r.commits[0]?.oid,
         dirty: !!r.files.length,
         conflicted: false,
+        readOnly: params.has("gitReadOnly") ? "external_worktree" : undefined,
         upstream: `origin/${r.branch}`,
         main,
         ahead: r.commits.length - r.uploaded,
         behind: 0,
         checkedAt: Date.now(),
+        lastUpload: params.has("gitReceipt") ? lastUpload() : undefined,
         refreshedAt: r.refreshedAt,
       };
     },
@@ -170,6 +213,7 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
       };
     },
     async file({ path }) {
+      if (large?.change.path === path) return large;
       const found = sample.find((f) => f.change.path === path);
       if (!found) throw new ServiceError("stale_plan");
       return found;
@@ -192,17 +236,51 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
               ? "previous"
               : "task",
       }));
+      const staged = params.has("gitEol") && files.find((f) => f.path === "首页.html");
+      if (staged) {
+        staged.picked = true;
+        staged.working = false;
+        staged.keepEndings = "LF";
+      }
+      const asset = files.find((f) => f.path === large?.change.path);
+      if (asset) {
+        asset.origin = "unknown";
+        asset.filter = "lfs";
+      }
       return {
         ...key(),
         root: workDir,
         branch: r.branch,
         head: r.commits[0]?.oid,
         files,
+        lfs: asset
+          ? params.get("os") === "mac"
+            ? "/opt/homebrew/bin/git-lfs"
+            : "C:\\Program Files\\Git\\mingw64\\bin\\git-lfs.exe"
+          : undefined,
+        hooks: params.has("gitHooks")
+          ? [
+              {
+                name: "pre-commit",
+                path: `${workDir}/.husky/pre-commit`,
+                content: "pnpm lint",
+                digest: "mock",
+                approved: false,
+                dependencies: [],
+              },
+            ]
+          : [],
+        signing: params.has("gitSign"),
         author: params.has("noAuthor") ? undefined : { name: "我", email: "me@example.invalid" },
       };
     },
     async commitFile({ workDir, planId, pick }) {
       const data = await api.file({ workDir, path: pick.path, viewId: planId });
+      if (params.has("gitEol") && pick.path === "首页.html") {
+        return pick.useDiskEndings || pick.version === "picked"
+          ? { ...data, after: data.after?.replaceAll("\n", "\r\n") }
+          : data;
+      }
       return pick.version === "picked" ? { ...data, after: "价目表已更新\n" } : data;
     },
     async commit({ workDir, picks, message }) {
@@ -221,8 +299,14 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
       changed(workDir);
       return { committedOid, indexState: "synced", checkPaths: [] };
     },
+    async checkUpload({ workDir, actionId }) {
+      await transfer(actionId, "connecting");
+      pending = false;
+      changed(workDir);
+      return lastUpload();
+    },
     async pushTarget({ workDir }) {
-      return target(workDir);
+      return { ...target(workDir), unconfirmed: pending ? lastUpload() : undefined };
     },
     async pushPlan({ workDir, actionId }) {
       await transfer(actionId, "connecting");
@@ -282,8 +366,7 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
       return make(parent, name, git, true);
     },
     async clone({ parent, name, url, actionId }) {
-      if (!/^https:\/\/[a-z0-9.-]+\/[\w.-]+\/[\w.-]+$/i.test(url))
-        throw new ServiceError("invalid_url");
+      if (!/^(?:https:\/\/|ssh:\/\/|git@)[^?#]+$/i.test(url)) throw new ServiceError("invalid_url");
       await transfer(actionId, "receiving");
       return make(parent, name, true, false);
     },
@@ -296,6 +379,15 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
             copy,
             command: "pnpm install --frozen-lockfile",
             source: "t3.json",
+            shell: params.get("os") === "mac" ? "/bin/sh" : "PowerShell",
+          },
+          {
+            ...key(),
+            directory: workDir,
+            copy,
+            command: 'husky install && node "准备 项目.js"',
+            source: "package.json · setup",
+            shell: params.get("os") === "mac" ? "/bin/sh" : "cmd.exe",
           },
         ],
       };

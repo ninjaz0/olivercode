@@ -25,19 +25,23 @@ import {
   systemPreferences,
 } from "electron";
 import { authorizeProgram, type TestedCommand } from "./consent.ts";
+import { fileHandles } from "./fileHandles.ts";
 import type { Host } from "./host.ts";
 import { home } from "./pages.ts";
 import { savePaste } from "./paste.ts";
 import { fileTarget, inside, localPath, saveName, selectedFolder, webAddress } from "./policy.ts";
 import type { createPreview } from "./preview.ts";
+import { type promptInbox, windowsPrompts } from "./prompt-links.ts";
 import { atomic, type LocalLog } from "./storage.ts";
 import type { createSystem } from "./system.ts";
 import { text } from "./text.ts";
 import type { Grants } from "./transport.ts";
+import { visualHandlers } from "./visual.ts";
 import { titleBar } from "./window-state.ts";
 import { type Call, channel, errorCode, FilePath, invoke, Layer, respond } from "./wire.ts";
 
 interface Options {
+  prompts: ReturnType<typeof promptInbox>;
   win: BrowserWindow;
   dataDir: string;
   host: Host;
@@ -97,6 +101,9 @@ export function attachBridge(options: Options) {
         allowMicrophone(main, wc, home, main.getURL(), permission, request, request.mediaTypes),
     );
   });
+  const handles = fileHandles((call) => host.call(call));
+  main.on("render-process-gone", handles.reset);
+  main.on("destroyed", handles.reset);
   const recordings = new Set<string>();
   function stopRecording() {
     for (const sessionId of recordings)
@@ -153,7 +160,16 @@ export function attachBridge(options: Options) {
     return chosen;
   }
 
+  const links = windowsPrompts(app, process.platform, app.isPackaged, process.execPath);
   const handlers: Handlers<typeof ShellApi> = {
+    async prompt({ ack }) {
+      return options.prompts.read(ack);
+    },
+    async setPromptLinks({ enabled }) {
+      if (!links) throw new ServiceError("unsupported");
+      links.change(enabled);
+      return ok;
+    },
     async appearanceReady() {
       options.appearanceReady();
       return ok;
@@ -168,6 +184,7 @@ export function attachBridge(options: Options) {
         process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux";
       return {
         version: app.getVersion(),
+        ...(links && { promptLinks: links.active() }),
         platform,
         titleBar,
         homeDir: app.getPath("home"),
@@ -270,6 +287,7 @@ export function attachBridge(options: Options) {
       }
     },
     ...preview.handlers,
+    ...visualHandlers(win, save),
   };
 
   async function fromPicker(path: string, folder = false) {
@@ -363,6 +381,9 @@ export function attachBridge(options: Options) {
     try {
       const grants: Grants = {};
       const draft = await authorizeProgram(call, {
+        approvedArguments() {
+          grants.argumentsConfirmed = true;
+        },
         async impact(agentId) {
           if (!host.realAI) return [];
           const impact = SetupApi.methods.loginImpact.output.parse(
@@ -450,7 +471,10 @@ export function attachBridge(options: Options) {
       const impact = SetupApi.methods.loginImpact.output.parse(
         await host.call({ service: "setup", method: "loginImpact", input: { agentId } }),
       );
-      if (impact.tasks.length || impact.agentIds.length > 1) {
+      if (
+        impact.tasks.some((t) => t.busy) ||
+        (command.type === "logout" && (impact.tasks.length || impact.agentIds.length > 1))
+      ) {
         const list = impact.tasks.map(
           (t) => `${t.busy ? "进行中 · " : ""}${t.title || "未命名任务"}`,
         );
@@ -463,7 +487,7 @@ export function attachBridge(options: Options) {
               ? "退出登录？"
               : "更换登录？",
           detail: [
-            `可能影响 ${impact.agentIds.length} 个 AI。原来的会话不能在新账号下接着用。`,
+            `可能影响 ${impact.agentIds.length} 个 AI。下次接着用原来的对话时会先征求你的同意。`,
             ...list,
           ].join("\n"),
           buttons: busy ? [text.cancel] : [text.cancel, text.allow],
@@ -509,6 +533,11 @@ export function attachBridge(options: Options) {
     }
     if (call.service === "tools") await tools(call);
     if (!options.accepting()) throw new ServiceError("engine_unavailable");
+    if (
+      call.service === "files" &&
+      ["openPreview", "readRange", "closePreview"].includes(call.method)
+    )
+      return handles.request(call);
     const result = await host.call(call, grants);
     if (call.service === "git" && grants.folder) {
       const { projectDir } = result as { projectDir: string };
@@ -619,6 +648,7 @@ export function attachBridge(options: Options) {
   win.webContents.on("did-start-navigation", (event) => {
     if (!event.isMainFrame || event.isSameDocument) return;
     stopRecording();
+    handles.reset();
     folders.clear();
     scratch.clear();
     files.clear();

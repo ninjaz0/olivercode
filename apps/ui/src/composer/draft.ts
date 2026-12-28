@@ -34,6 +34,7 @@ export interface Content {
 }
 interface Draft extends Content {
   editing?: string;
+  link?: { model?: string; appended: boolean };
   stack: Content[];
   agentId?: string;
   settings: Settings;
@@ -66,6 +67,20 @@ function content(text = "", files: Attachment[] = []): Content {
     scroll: 0,
   };
 }
+export const stackLimit = 100;
+export function marker(part: Part) {
+  const n = /^slot-(\d+)\./.exec(part.id)?.[1];
+  return n ? words.attachmentMarker(Number(n)) : undefined;
+}
+
+export function linkText({ text, parts }: Content) {
+  for (const p of parts) {
+    const token = marker(p);
+    if (token) text = text.replaceAll(token, "");
+  }
+  return text;
+}
+
 export function message(d: Content) {
   return {
     text: [d.text.trim(), ...d.parts.flatMap((p) => ("reference" in p ? [p.reference] : []))]
@@ -94,7 +109,7 @@ function serialize(value: Draft, before?: Content) {
     };
   }
   // A setup command is approved for one launch only. Popup state belongs to the current window.
-  const { setup: _setup, startMenu: _menu, ...saved } = value;
+  const { setup: _setup, startMenu: _menu, link: _link, ...saved } = value;
   const body: Saved = {
     ...saved,
     ...pack(value),
@@ -260,7 +275,16 @@ export class DraftStore {
       "plan" in value
     )
       this.state = { ...this.state, setup: undefined };
+    if (value.text !== undefined && !value.parts) {
+      const next = value.text;
+      const parts = this.state.parts.filter((p) => {
+        const token = marker(p);
+        return !token || next.includes(token);
+      });
+      if (parts.length !== this.state.parts.length) value = { ...value, parts };
+    }
     this.state = { ...this.state, ...value };
+    if (!this.state.text || !this.state.link) delete this.state.link;
     this.save?.change();
     this.emit();
   }
@@ -283,6 +307,7 @@ export class DraftStore {
     const d = this.state;
     this.patch({
       ...content(text, files),
+      link: undefined,
       editing: undefined,
       stack: [
         ...d.stack,
@@ -291,6 +316,45 @@ export class DraftStore {
       ],
     });
     this.beforeEdit = undefined;
+    this.requestFocus();
+  }
+  attach(...files: Part[]) {
+    if (!files.length) return;
+    const { start, end, direction, parts, text } = this.state;
+    const at = direction === "backward" ? start : end;
+    let index = 1;
+    const next = files.map((part) => {
+      while (text.includes(words.attachmentMarker(index))) index++;
+      return { ...part, id: `slot-${index++}.${part.id}` };
+    });
+    const labels = next.map(marker).join("");
+    const cursor = at + labels.length;
+    this.patch({
+      text: text.slice(0, at) + labels + text.slice(at),
+      start: cursor,
+      end: cursor,
+      direction: "none",
+      parts: [...parts, ...next],
+    });
+    this.requestFocus();
+  }
+  remove(part: Part, inline = false) {
+    const d = this.state;
+    const token = marker(part);
+    const pos = token ? d.text.indexOf(token) : -1;
+    const replacement = inline && "file" in part ? (part.paste ?? "") : "";
+    const at = pos < 0 ? d.end : pos;
+    const before = d.text.slice(0, at);
+    const after =
+      pos >= 0 && token ? d.text.slice(at + token.length).replaceAll(token, "") : d.text.slice(at);
+    const cursor = at + replacement.length;
+    this.patch({
+      parts: d.parts.filter((p) => p !== part),
+      text: before + replacement + after,
+      start: cursor,
+      end: cursor,
+      direction: "none",
+    });
     this.requestFocus();
   }
   add(...parts: Part[]) {
@@ -310,16 +374,28 @@ export class DraftStore {
   }
   stash() {
     const d = this.state;
+    if (present(d) && d.stack.length >= stackLimit) return false;
+    if (d.editing) {
+      if (present(d)) this.stashEdited();
+      else this.cancelEdit();
+      return;
+    }
     if (present(d)) this.patch({ ...content(), stack: [...d.stack, snapshot(d)] });
     else this.restore();
     this.requestFocus();
   }
-  restore() {
-    const d = this.state,
-      last = d.stack.at(-1);
-    if (!last) return;
-    this.patch({ ...last, stack: [...d.stack.slice(0, -1), ...(present(d) ? [snapshot(d)] : [])] });
+  restore(item = this.state.stack.at(-1)) {
+    const d = this.state;
+    if (!item || !d.stack.includes(item) || d.editing) return;
+    this.patch({
+      ...item,
+      link: undefined,
+      stack: [...d.stack.filter((row) => row !== item), ...(present(d) ? [snapshot(d)] : [])],
+    });
     this.requestFocus();
+  }
+  removeStash(item: Content) {
+    this.patch({ stack: this.state.stack.filter((row) => row !== item) });
   }
   edit(m: QueuedMessage) {
     if (this.state.editing === m.queueId) {
@@ -328,7 +404,7 @@ export class DraftStore {
     }
     if (this.state.editing) this.stashEdited();
     this.beforeEdit = snapshot(this.state);
-    this.patch({ ...content(m.text, m.attachments), editing: m.queueId });
+    this.patch({ ...content(m.text, m.attachments), link: undefined, editing: m.queueId });
     this.requestFocus();
   }
   private stashEdited() {

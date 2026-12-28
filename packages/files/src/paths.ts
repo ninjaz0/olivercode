@@ -90,7 +90,7 @@ export function locate(root: Root, path: string) {
   return dir;
 }
 
-export async function readBytes(root: Root, path: string, limit = maxEditable) {
+export async function readBytes(root: Root, path: string, limit = maxEditable, start?: number) {
   validate(path);
   const file = locate(root, path);
   const parent = metadata(dirname(file));
@@ -114,9 +114,20 @@ export async function readBytes(root: Root, path: string, limit = maxEditable) {
     };
     await verify();
     const size = Number(before.size);
-    const bytes = Buffer.allocUnsafe(size > limit ? Math.min(limit, 256 * 1024) : size);
+    const length =
+      start === undefined
+        ? size > limit
+          ? Math.min(limit, 256 * 1024)
+          : size
+        : Math.min(limit, Math.max(0, size - start));
+    const bytes = Buffer.allocUnsafe(length);
     for (let offset = 0; offset < bytes.length; ) {
-      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      const { bytesRead } = await handle.read(
+        bytes,
+        offset,
+        bytes.length - offset,
+        (start ?? 0) + offset,
+      );
       if (!bytesRead) throw new ServiceError("file_changed");
       offset += bytesRead;
     }

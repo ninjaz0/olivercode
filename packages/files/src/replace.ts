@@ -7,6 +7,7 @@ import {
   fchmodSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   openSync,
   readFileSync,
@@ -14,9 +15,9 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename } from "node:path";
+import { basename, parse } from "node:path";
 
-const [, , target, device, inode, stamp, hash] = process.argv;
+const [, , target, device, inode, stamp, hash, mode] = process.argv;
 const temp = `.olivercode-${randomUUID()}.tmp`;
 const info = (path: string) => lstatSync(path, { bigint: true });
 const validDirectory = () => {
@@ -30,7 +31,8 @@ function version(path: string) {
 
 async function replace() {
   if (!target || basename(target) !== target || !validDirectory()) return "unsafe_path";
-  if (version(target) !== stamp) return "conflict";
+  const copy = mode === "copy";
+  if (!copy && version(target) !== stamp) return "conflict";
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const data = Buffer.concat(chunks);
@@ -40,7 +42,7 @@ async function replace() {
   try {
     try {
       writeFileSync(fd, data);
-      if (process.platform !== "win32") fchmodSync(fd, Number(info(target).mode & 0o777n));
+      if (!copy && process.platform !== "win32") fchmodSync(fd, Number(info(target).mode & 0o777n));
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -61,6 +63,20 @@ async function replace() {
       info(temp).nlink !== 1n
     )
       return "unsafe_path";
+    if (copy) {
+      // Publish complete bytes with an exclusive name. Never rename over an existing file.
+      const { name, ext } = parse(target);
+      for (let i = 1; i <= 100; i++) {
+        const path = name + (i === 1 ? "（副本）" : `（副本 ${i}）`) + ext;
+        try {
+          linkSync(temp, path);
+          return `copy:${path}`;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+        }
+      }
+      return "write_failed";
+    }
     if (version(target) !== stamp) return "conflict";
     const original = openSync(
       target,

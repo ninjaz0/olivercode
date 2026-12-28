@@ -14,7 +14,10 @@ import {
   type EngineCommand as Command,
   type DelegatesApi,
   type EngineEvent,
+  effectiveSettings,
+  limitPermission,
   type NativeEnginePort,
+  projectKey,
   type EngineQuery as Query,
   type QueuedMessage,
   type Receipt,
@@ -92,6 +95,11 @@ export interface EngineSettings
   snapshotRetentionDays?: number;
 }
 export interface EngineOptions extends EngineSettings, SeedHooks {
+  // Called in the same transaction as enqueue, including outbox, retries, goals and schedules.
+  beforeTurn?: (agentId: string) => void;
+  handoffChars?: () => number | undefined;
+  appSettings?: () => AppSettings;
+  permissionCeiling?: Task["permission"];
   copyInUse?: (workDir: string) => boolean;
   setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
   mcp?: Bridge;
@@ -238,7 +246,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     textLimits,
   );
   const suggestions = new Suggestions(ledger, jobs);
+  function allowedAgent(root: string, id: string) {
+    const groups = options.appSettings?.().projectAllowedAgents;
+    const key = projectKey(groups, root);
+    return !groups || !Object.hasOwn(groups, key) || !!groups[key]?.includes(id);
+  }
   const scheduler: Scheduler = new Scheduler(ledger, {
+    allowedAgent,
     suggestions,
     copies,
     initialBackup,
@@ -412,6 +426,14 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         // Preserve the missing after snapshot and retry when the drive is available.
       }
     }
+    if (options.permissionCeiling)
+      db.transaction(() => {
+        for (const task of db.all("tasks")) {
+          const permission = limitPermission(task.permission, options.permissionCeiling);
+          if (permission !== task.permission)
+            ledger.saveTask({ ...task, permission }, task.updatedAt);
+        }
+      });
     await ledger.seeds.recover();
     await cleanup(true);
     copies.schedule(scheduler, track);
@@ -622,15 +644,24 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (fresh && db.get("tasks", id)) throw new Error("duplicate_task");
       const projectDir = c.type === "create" ? requireValue(root) : requireValue(old).projectDir;
       const agentId = c.type === "create" ? c.agentId : requireValue(old).agentId;
+      if (!allowedAgent(projectDir, agentId)) throw new Error("agent_disabled_for_project");
+      options.beforeTurn?.(agentId);
       const modelId = c.type === "create" ? c.modelId : old?.modelId;
-      const permission =
+      const preferences = options.appSettings?.();
+      const requested =
         c.type === "create"
-          ? c.permission
+          ? (c.permission ??
+            (preferences ? effectiveSettings(preferences, projectDir, c.taskId).permission : "ask"))
           : accepting && input.permission
             ? input.permission
             : fresh
               ? "ask"
               : old?.permission;
+      const recover = c.type === "continue" && c.sessionDecision;
+      const permission = limitPermission(
+        recover ? "ask" : (requested ?? "ask"),
+        options.permissionCeiling,
+      );
       if (old?.delegate && permission !== "ask") throw new Error("unsupported");
       if (permission === "auto" && !db.get("agents", agentId)?.status.capabilities.autoReview)
         throw new Error("unsupported");
@@ -647,6 +678,26 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (c.type === "create" && c.groupId)
         requireValue(db.get("groups", c.groupId), "unknown_group");
       const prior = old && db.get("turns", old.turnId);
+      const decision = c.type === "continue" ? c.sessionDecision : undefined;
+      if (
+        decision &&
+        (!old ||
+          !prior ||
+          old.turnId !== decision.turnId ||
+          old.state !== "failed" ||
+          !(
+            (old.reason === "account_changed" && prior.plan.challenge) ||
+            (old.reason === "session_lost" && decision.action === "handoff")
+          ))
+      )
+        throw new Error("stale_request");
+      if (
+        !decision &&
+        old &&
+        (old.reason === "account_changed" || old.reason === "session_lost") &&
+        !fresh
+      )
+        throw new Error(old.reason);
       // A goal waiting for its folder has not sent anything yet. Replace it
       // in this same transaction so no stale or duplicate round can escape.
       if (input.type === "send" && old?.state === "queued" && prior?.plan.goalId) {
@@ -697,7 +748,16 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         !prior.turn.undonePaths.length
           ? prior.plan
           : undefined;
-      const text = c.text ?? retry?.text ?? "请从上次中断的地方继续，先检查已完成的工作。";
+      const previousInput =
+        decision && old
+          ? db
+              .all("entries", old.taskId)
+              .findLast((e) => e.turnId === old.turnId && e.kind === "message" && e.role === "user")
+          : undefined;
+      const text =
+        previousInput?.kind === "message"
+          ? previousInput.text
+          : (c.text ?? retry?.text ?? "请从上次中断的地方继续，先检查已完成的工作。");
       if (reservedCommand(text)) throw new Error("unsupported");
       let plan: Plan = { commandId: c.commandId, text };
       if (old) {
@@ -724,6 +784,33 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             throw new Error("invalid_transition");
           transition(old.state, "queued");
           plan = { commandId: c.commandId, ...continuation(ledger, old, text) };
+        }
+      }
+      if (old) {
+        plan.sourceSession = plan.sessionId ?? old.sessionId ?? retry?.sourceSession;
+        if (
+          !plan.sourceSession &&
+          context === "history" &&
+          db.all("entries", old.taskId).findLast((e) => e.kind === "divider")?.divider ===
+            "session_disconnected"
+        )
+          plan.sourceSession = prior?.turn.sessionId ?? prior?.plan.sourceSession;
+        if (decision && prior) {
+          plan.sourceSession = prior.plan.sourceSession ?? prior.plan.sessionId ?? old.sessionId;
+          plan.approved = prior.plan.challenge ?? prior.plan.approved;
+          if (decision.action === "reuse") {
+            plan.sessionId = prior.plan.sessionId;
+            plan.cursor = prior.plan.cursor;
+            plan.fallbackText = prior.plan.fallbackText;
+            plan.text = prior.plan.text;
+          } else {
+            const original = old.sideOf && !old.sessionId ? ledger.task(old.sideOf) : old;
+            plan.text = historyPrompt(ledger, original, text);
+            plan.sessionId = undefined;
+            plan.cursor = undefined;
+            plan.rebuilt = true;
+            resetSession(ledger, old, "history");
+          }
         }
       }
       if (input.type === "compact") {
@@ -1247,6 +1334,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         return relocate(c);
       case "switch_agent":
       case "clear_context":
+        if (c.type === "switch_agent" && !allowedAgent(ledger.task(c.taskId).projectDir, c.agentId))
+          throw new Error("agent_disabled_for_project");
         changing.add(c.taskId);
         try {
           const result = await changeContext(ledger, scheduler, c);
@@ -1369,6 +1458,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         return done;
       }
       case "set_permission": {
+        if (limitPermission(c.permission, options.permissionCeiling) !== c.permission)
+          throw new Error("permission_restricted");
         const task = ledger.task(c.taskId);
         if (
           c.permission === "auto" &&
