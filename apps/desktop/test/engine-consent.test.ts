@@ -81,6 +81,7 @@ test("每种引擎请求都登记路径来源，新类型和新增的路径字�
       "put_back_preview",
       "copies",
       "conversation",
+      "context_info",
       "output",
       "find",
       "changes",

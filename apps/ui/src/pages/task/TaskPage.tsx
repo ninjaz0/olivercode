@@ -13,7 +13,10 @@ import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessi
 import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { useKeys } from "../../shortcuts/useKeys.ts";
 import { TurnNotice } from "./Backup.tsx";
+import { ReturnConclusion } from "./Branches.tsx";
+import { ContextSheet } from "./ContextSheet.tsx";
 import { Conversation } from "./Conversation.tsx";
+import { direction } from "./direction.ts";
 import { useBusyHelpers } from "./Helpers/index.tsx";
 import { h } from "./Helpers/text.ts";
 import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
@@ -147,7 +150,8 @@ function Workspace({ task }: { task: Task }) {
         toast(t.outside);
         return;
       }
-      if (settings.openFilesIn === "dialog") setInline({ panel: target, path });
+      if (settings.openFilesIn === "dialog" && !(settings.showTabs && target === "files"))
+        setInline({ panel: target, path });
       else openPanel(taskId, target, path);
     },
     rewind: (entry: Message) => {
@@ -191,7 +195,7 @@ function Workspace({ task }: { task: Task }) {
             {visible(baseName(task.projectDir))}
           </span>
           <span className="k3 hn">/</span>
-          <b className="el" title={visible(task.title)}>
+          <b className="el" dir={direction(task.title)} title={visible(task.title)}>
             {visible(relativeLabel(task.workDir, task.title))}
           </b>
           {task.workspace.kind === "copy" && (
@@ -240,16 +244,19 @@ function Workspace({ task }: { task: Task }) {
           )}
         </div>
         {original && (
-          <button
-            className="f oc-source bl"
-            type="button"
-            onClick={() => go({ page: "task", taskId: original.taskId })}
-          >
-            <Icon name="fork" size="s" />
-            {t.branched}
-            <bdi className="el">{visible(original.title)}</bdi>
-            <Icon name="cr" size="xs" />
-          </button>
+          <div className="f oc-branch-actions">
+            <button
+              className="f oc-source bl"
+              type="button"
+              onClick={() => go({ page: "task", taskId: original.taskId })}
+            >
+              <Icon name="fork" size="s" />
+              {t.branched}
+              <bdi className="el">{visible(original.title)}</bdi>
+              <Icon name="cr" size="xs" />
+            </button>
+            <ReturnConclusion task={task} original={original} turn={turn} />
+          </div>
         )}
         <TurnNotice task={task} turn={turn} />
         <Conversation {...{ task, turn, panel, count, web, actions }} />
@@ -259,6 +266,7 @@ function Workspace({ task }: { task: Task }) {
         </div>
       </main>
       {settings.sidebar.rightOpen && <Right {...{ task, turn, summary, panel, path }} />}
+      {open === "context" && <ContextSheet key={task.turnId} task={task} />}
       {inline && <InlinePanel {...inline} task={task} close={() => setInline(undefined)} />}
       {rewind && <Rewind task={task} entry={rewind} close={() => setRewind(undefined)} />}
       {redo !== undefined && <Restore task={task} redo={redo} close={() => setRedo(undefined)} />}

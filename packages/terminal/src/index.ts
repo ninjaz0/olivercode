@@ -84,7 +84,16 @@ interface Session {
   inputs: Promise<unknown>;
 }
 
-export function createTerminals(options: TerminalOptions): Terminals {
+export function createTerminals(options: TerminalOptions): Terminals & {
+  activeActions(): {
+    kind: "action";
+    pid: number;
+    taskId?: string;
+    checkId: string;
+    title: string;
+    stop(): Promise<void>;
+  }[];
+} {
   const sessions = new Map<string, Session>();
   const tasks = new Map(options.tasks?.map((t) => [t.taskId, t]));
   const plans = new ActionPlans();
@@ -410,6 +419,36 @@ export function createTerminals(options: TerminalOptions): Terminals {
     }
   });
   return {
+    // Only a dedicated project action has a known title and lifetime.
+    // Never expose interactive or sign-in terminals to the health view.
+    activeActions() {
+      return [...sessions.values()].flatMap((session) => {
+        const { info, child } = session;
+        if (
+          !info.actionId ||
+          !info.instance ||
+          info.loginAgentId ||
+          !info.running ||
+          session.closing
+        )
+          return [];
+        return [
+          {
+            kind: "action" as const,
+            pid: child.pid,
+            taskId: info.taskId,
+            checkId: info.instance,
+            title: info.title,
+            async stop() {
+              if (get(info.terminalId, info.instance) !== session)
+                throw new ServiceError("terminal_replaced");
+              running(session);
+              await close(session);
+            },
+          },
+        ];
+      });
+    },
     handlers: {
       async stopService({ terminalId, instance, stopId }) {
         const session = get(terminalId, instance);

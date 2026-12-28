@@ -12,6 +12,7 @@ import { agentName } from "../app/agents.ts";
 import { go } from "../app/route.ts";
 import { useApp } from "../app/store.ts";
 import { Icon, Meter, Segmented, Toggle } from "../kit/basic.tsx";
+import { ContextLink } from "../pages/task/ContextSheet.tsx";
 import { participant, variant } from "./launch.ts";
 import { agentIcon, choices, percent, selected } from "./model.ts";
 import { permissions, words } from "./text.ts";
@@ -349,6 +350,7 @@ export function ContextChoices({
           <Meter percent={(100 * used) / size} />
         </div>
       )}
+      <ContextLink />
       {inactive && (
         <>
           <div className="sep" />

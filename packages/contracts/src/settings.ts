@@ -1,6 +1,7 @@
 // App settings, one JSON file. Every field has a default, so an old or partial file still opens.
 import { z } from "zod";
 import { Appearance, KeyMap, Sounds } from "./appearance.ts";
+import { HealthSettings } from "./health.ts";
 import {
   CopyCleanup,
   CopyDays,
@@ -16,6 +17,7 @@ import {
 import { id, none, type ServiceDef } from "./service.ts";
 import { SpeechLanguage } from "./speech.ts";
 import { TerminalAction } from "./terminal.ts";
+import { UsageSettings } from "./usage.ts";
 
 // ask: every edit and command. edit: edits inside the folder run, everything else asks.
 // auto: the adapter's own review decides what to ask. all: never ask.
@@ -80,6 +82,9 @@ export const AppSettings = z.object({
   language: z.enum(["zh-CN"]).default("zh-CN"),
   launchAtLogin: z.boolean().default(false),
   keepInTray: z.boolean().default(true),
+  foldBackground: z.boolean().default(true),
+  screenReader: z.enum(["off", "status", "messages", "steps"]).default("status"),
+  titleStatus: z.boolean().default(true),
   openAtLastPrompt: z.boolean().default(true),
   folderOrder: z.enum(["recent", "manual"]).default("recent"),
   confirmDelete: z.boolean().default(true),
@@ -98,6 +103,8 @@ export const AppSettings = z.object({
   mathRendering: z.boolean().default(true),
   motion: z.enum(["off", "fast", "normal"]).default("fast"),
   clock: z.enum(["24", "12", "local"]).default("24"),
+  usage: UsageSettings.prefault({}),
+  health: HealthSettings.prefault({}),
   quotaDisplay: z.enum(["left", "used"]).default("left"),
   notify: z
     .object({
@@ -179,6 +186,8 @@ export const AppSettings = z.object({
   maxFileMegabytes: z.union([z.literal(16), z.literal(100), z.literal(500)]).default(100),
   keepAwake: z.boolean().default(true),
   resumeAfterRestart: z.boolean().default(false),
+  resumeInterrupted: z.boolean().default(false),
+  idleCompaction: z.enum(["off", "halfHour", "twoHours"]).default("off"),
   // Only affects a previously queued message when reopening a full conversation.
   // If compaction cannot be confirmed, keep it paused for the user.
   compactQueueOnRestart: z.boolean().default(false),

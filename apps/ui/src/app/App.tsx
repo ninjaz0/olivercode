@@ -18,6 +18,8 @@ import { cx } from "../kit/cx.ts";
 import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
 import { useScheduleNotices } from "../pages/auto/notices.ts";
 import { ImportDialog } from "../pages/settings/ai/ImportDialog.tsx";
+import { HealthNotices } from "../pages/settings/health/Notices.tsx";
+import { Activity } from "../pages/task/Activity.tsx";
 import { SecretPasteGuard } from "../pages/task/Secret.tsx";
 import { resolveBindings } from "../shortcuts/bindings.ts";
 import { useNavigation } from "../shortcuts/navigation.ts";
@@ -39,12 +41,14 @@ import type { ShortcutId } from "./shortcuts.ts";
 import { isBusy } from "./status.ts";
 import { useApp, useStore } from "./store.ts";
 import type { SaveTool } from "./TaskMenu.tsx";
+import { useWorkspaceNavigation } from "./tabs/navigation.ts";
 import { openTaskAsTool } from "./taskTool.ts";
 import { text } from "./text.ts";
 import { UndoContext, useUndoHistory } from "./undo.ts";
 import { noticeOf, titleInsets } from "./window.ts";
 
 // One file per page, loaded when opened. Each page fills the grid cells it needs itself.
+const TabBar = lazy(() => import("./tabs/index.tsx"));
 const CopyProvider = lazy(() => import("../pages/task/CopyActions.tsx"));
 const TaskPage = lazy(() => import("../pages/task/TaskPage.tsx"));
 const NewPage = lazy(() => import("../pages/start/NewPage.tsx"));
@@ -171,6 +175,8 @@ export function App(props: Hooks) {
       <ThemeContext.Provider value={theme}>
         <KeysContext.Provider value={keys}>
           <ToastHost>
+            <HealthNotices />
+            <Activity />
             <Workspace
               {...props}
               mac={mac}
@@ -367,7 +373,8 @@ function Workspace({
     });
   }
   const keys = useKeys();
-  const navigate = useNavigation(dark);
+  const { tabs, takeOver } = useWorkspaceNavigation();
+  const navigate = useNavigation(dark, takeOver);
   const key = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented || composing(e) || hasLayer() || !ready || page === "welcome") return;
     if (e.target instanceof Element && e.target.closest(".xterm")) return;
@@ -416,6 +423,11 @@ function Workspace({
         toggleRight={() => void save({ sidebar: { ...sidebar, rightOpen: !right } })}
         returnTask={returnTask}
       />
+      {ready && taskArea && settings.showTabs && (
+        <Suspense fallback={null}>
+          <TabBar ref={tabs} mac={mac} />
+        </Suspense>
+      )}
       {ready && taskArea && (
         <Sidebar
           search={() => setSearch(true)}

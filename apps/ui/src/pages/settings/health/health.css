@@ -1,0 +1,101 @@
+.sheet.health-sheet {
+  max-height: min(80vh, 700px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.health-sheet h4 {
+  margin: 16px 0 6px;
+}
+.health-sheet ul {
+  color: var(--ink2);
+  line-height: 1.65;
+  padding-left: 18px;
+  list-style: disc;
+  user-select: text;
+}
+.health-sheet li + li {
+  margin-top: 6px;
+}
+.health-sheet .m,
+.health-sheet pre {
+  user-select: text;
+}
+.health-sheet input[type="checkbox"] {
+  accent-color: var(--blue);
+  margin-right: 8px;
+}
+.health-sheet .sr {
+  gap: 8px;
+}
+.health-sheet .sr .v {
+  flex: 1;
+  text-align: right;
+}
+.health-sheet .sr small {
+  display: block;
+  color: var(--ink2);
+}
+.health-sheet details {
+  border-bottom: 1px solid var(--line);
+}
+.health-sheet summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.health-sheet pre {
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  background: var(--bg2);
+  border-radius: 12px;
+}
+.health-sheet .srch {
+  margin: 12px 0;
+}
+.health-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.health-budget,
+.health-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.health-budget {
+  justify-content: space-between;
+  padding: 12px 14px;
+  margin: 12px 0;
+  border-radius: 14px;
+  background: var(--bg2);
+  line-height: 1.55;
+  text-align: left;
+}
+.health-budget > :last-child {
+  flex-shrink: 0;
+}
+.health-item {
+  cursor: pointer;
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--line);
+}
+.health-item > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+.health-sheet .health-item small,
+.health-item b {
+  display: block;
+}
+.health-sheet .health-item small {
+  margin-top: 3px;
+}
+@media (max-width: 740px) {
+  .health-budget {
+    flex-wrap: wrap;
+  }
+}

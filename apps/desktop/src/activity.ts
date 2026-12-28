@@ -1,5 +1,5 @@
 import type { AppSettings, Task } from "@olivercode/contracts";
-import { type NoticeKind, noticeMode } from "@olivercode/contracts";
+import { effectiveSettings, type NoticeKind, noticeMode } from "@olivercode/contracts";
 import { text } from "./text.ts";
 
 const asking = (task: Task) =>
@@ -40,6 +40,16 @@ export function noticeKind(task: Task): NoticeKind | undefined {
   if (task.state === "completed") return "finished";
   if (task.state === "failed" || task.state === "interrupted") return "failed";
   if (task.state === "quota_exhausted") return "quota";
+}
+export function allowsNotice(task: Task, settings: AppSettings, kind = noticeKind(task)) {
+  const { noticePolicy } = effectiveSettings(settings, task.projectDir, task.taskId);
+  if (!kind || noticePolicy === "off" || noticeMode(settings.notify, kind) === "off") return false;
+  return (
+    noticePolicy === "normal" ||
+    kind === "waiting" ||
+    kind === "failed" ||
+    (kind === "quota" && !settings.autoResumeQuota && !task.autoResume)
+  );
 }
 export function notice(task: Task, prefs: AppSettings["notify"]) {
   if (task.sideOf) return;

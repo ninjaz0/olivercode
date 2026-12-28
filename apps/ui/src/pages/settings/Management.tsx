@@ -5,9 +5,10 @@ import { go } from "../../app/route.ts";
 import { useStore } from "../../app/store.ts";
 import { text as appText } from "../../app/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
-import { Sheet, useToast } from "../../kit/overlay.tsx";
+import { useToast } from "../../kit/overlay.tsx";
 import { group, item, row, toggle } from "./Controls.tsx";
 import { bytes } from "./catalog.ts";
+import { Licenses } from "./health/Licenses.tsx";
 import { baseName, issue } from "./operations.ts";
 import type { Ask } from "./Preferences.tsx";
 import { shared, words as w } from "./text.ts";
@@ -28,20 +29,6 @@ function retry(label: string, onClick: () => void) {
 }
 
 const repo = "https://github.com/ninjaz0/olivercode";
-const dependencies = [
-  ["react", "MIT"],
-  ["react-dom", "MIT"],
-  ["react-markdown", "MIT"],
-  ["rehype-sanitize", "MIT"],
-  ["remark-gfm", "MIT"],
-  ["@tanstack/react-virtual", "MIT"],
-  ["@xterm/xterm", "MIT"],
-  ["@xterm/addon-fit", "MIT"],
-  ["diff", "BSD-3-Clause"],
-  ["highlight.js", "BSD-3-Clause"],
-  ["zod", "MIT"],
-] as const;
-
 export function useManagement(
   { settings: s, save }: ReturnType<typeof usePreferences>,
   ask: Ask,
@@ -148,7 +135,7 @@ export function useManagement(
     );
   });
   const open = (url: string) => void shellAction.run(() => shell.openUrl({ url }));
-  const link = (label: string, onClick: () => void, external = true) =>
+  const link = (label: string, onClick: () => void, external = true, ...keywords: string[]) =>
     item(
       label,
       <button type="button" className="sr" onClick={onClick}>
@@ -157,6 +144,7 @@ export function useManagement(
           <Icon name={external ? "ext" : "cr"} size="s" />
         </span>
       </button>,
+      ...keywords,
     );
   const exportLogs = () =>
     void shellAction.run(async () => {
@@ -165,6 +153,8 @@ export function useManagement(
     });
   return {
     busy: shellAction.busy || archive.busy,
+    platform: info.result?.platform,
+    loginAvailable: info.result?.realAI !== undefined && info.result.platform !== "linux",
     mac: info.result?.platform === "darwin",
     space,
     arc: [
@@ -183,6 +173,16 @@ export function useManagement(
           (v) => void save({ resumeAfterRestart: v }),
           w.manualResume,
         ),
+        ...(s.resumeAfterRestart
+          ? [
+              toggle(
+                w.resumeInterrupted,
+                s.resumeInterrupted,
+                (v) => void save({ resumeInterrupted: v }),
+                w.resumeInterruptedHint,
+              ),
+            ]
+          : []),
       ),
       group(w.space, row(w.database, storageValue("databaseBytes")), row(w.shots, w.unknown)),
       group(
@@ -217,33 +217,10 @@ export function useManagement(
       group(
         w.other,
         link(w.source, () => open(repo)),
-        link(w.licenses, () => setLicenses(true), false),
+        link(w.licenses, () => setLicenses(true), false, "组件 许可 原文"),
         link(w.feedback, () => open(`${repo}/issues/new`)),
       ),
     ],
-    dialog: licenses && (
-      <Sheet label={w.licenses} width={480} onClose={() => setLicenses(false)}>
-        <div className="ph">
-          <b>{w.licenses}</b>
-          <span className="sp" />
-          <IconButton icon="x" label={shared.cancel} onClick={() => setLicenses(false)} />
-        </div>
-        {dependencies.map(([name, license]) => (
-          <button
-            type="button"
-            className="sr"
-            key={name}
-            disabled={shellAction.busy}
-            onClick={() => open(`https://www.npmjs.com/package/${name}`)}
-          >
-            <span>{name}</span>
-            <span className="v">
-              {license}
-              <Icon name="ext" size="s" />
-            </span>
-          </button>
-        ))}
-      </Sheet>
-    ),
+    dialog: licenses && <Licenses open={open} onClose={() => setLicenses(false)} />,
   };
 }

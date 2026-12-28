@@ -11,6 +11,9 @@ export interface SavedDraft {
   files: [string, string][];
 }
 
+export function releaseAnswer(db: Store, taskId: string, entryId: string) {
+  db.remove("drafts", JSON.stringify([taskId, `answer/${entryId}`]));
+}
 export function imageIds(body: DraftBody) {
   const ids = new Set<string>();
   if (body.kind === "composer") {
@@ -77,6 +80,11 @@ export function draftStorage(db: Store, data: string) {
       }
       const result = db.transaction((): DraftResult => {
         if (taskId && !db.get("tasks", taskId)) throw new Error("task_deleted");
+        if (key.startsWith("answer/")) {
+          const e = db.get("entries", key.slice(7));
+          if (e?.kind !== "question" || e.taskId !== taskId || e.question.status !== "pending")
+            throw new Error("stale_request");
+        }
         const current = db.get("drafts", id)?.revision ?? 0;
         if (current !== revision) return { type: "draft", revision: current, conflict: true };
         const updatedAt = Date.now();

@@ -11,9 +11,11 @@ import { Confirm, type Confirmation } from "./Confirm.tsx";
 import { group, toggle } from "./Controls.tsx";
 import { useCopyGroups } from "./Copies.tsx";
 import { type Catalog, navigation, type SettingRow, search, sectionOf } from "./catalog.ts";
+import { useHealthGroups } from "./health/index.tsx";
 import { useManagement } from "./Management.tsx";
 import { type Ask, usePreferenceGroups } from "./Preferences.tsx";
 import { useProjectGroups } from "./Projects.tsx";
+import { projectGroups } from "./project";
 import { copySettings, sections, shared, words as w } from "./text.ts";
 import { useAction, usePreferences, useRead } from "./useAction.ts";
 import { useVoiceGroups } from "./voice";
@@ -89,12 +91,19 @@ export default function SettingsPage() {
     ask,
     agents: [...agents.values()].map((a) => a.status),
     mac: management.mac,
+    loginAvailable: management.loginAvailable,
     space: management.space,
     showSteps: key === "back" || !!query,
     trusted: projects.trusted,
   });
   const copies = useCopyGroups(preferences, ask, tasks, key === "wt" || !!query);
-  const busy = saving || management.busy || copies.busy;
+  const health = useHealthGroups(
+    preferences,
+    ask,
+    management.platform,
+    key === "health" || !!query,
+  );
+  const busy = health.busy || saving || management.busy || copies.busy;
   const mode = useAIMode(key === "ai" || !!query);
   const open = (section: string) => {
     setInput("");
@@ -104,7 +113,9 @@ export default function SettingsPage() {
     ...groups,
     wt: copies.groups,
     voice: useVoiceGroups(preferences, key === "voice" || !!query),
+    project: projectGroups(preferences, ask),
     proj: projects.proj,
+    health: health.groups,
     arc: management.arc,
     mnt: management.mnt,
     about: management.about,
@@ -257,6 +268,7 @@ export default function SettingsPage() {
       )}
       {projects.dialog}
       {management.dialog}
+      {health.dialog}
       {confirm && (
         <Confirm
           info={confirm.info}

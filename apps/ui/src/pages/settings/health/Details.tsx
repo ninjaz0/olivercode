@@ -1,0 +1,249 @@
+import type { HealthBackup, MaintenanceKind, MaintenancePlan } from "@olivercode/contracts";
+import { useCallback, useState } from "react";
+import { useClient } from "../../../app/client.tsx";
+import { Button, Empty, IconButton, Spinner } from "../../../kit/basic.tsx";
+import { Sheet } from "../../../kit/overlay.tsx";
+import { bytes } from "../catalog.ts";
+import { useAction, useRead } from "../useAction.ts";
+import ActivitySheet from "./Memory.tsx";
+import { space } from "./Notices.tsx";
+
+const privacy = [
+  [
+    "留在这台电脑上",
+    [
+      "任务、对话、没发送的草稿、附件、同意记录和用量统计保存在本机。",
+      "定时任务的设置、运行结果和工作文件夹也在本机。",
+      "草稿图片放在 draft-images，大段粘贴另存的文本放在 pasted-text。",
+      "导入的主题图片、样式和提示音保存在数据目录的 appearance 文件夹里。",
+      "开启终端文字记录后才会保存这个任务的输出，最长保留 7 天。",
+      "查看任务占用时，只查本软件启动的任务、检查和子进程的内存等数字。",
+      "备份可能保留已经删掉的内容，直到你清理备份。",
+      "手动导入旧对话时会读取你选的来源，用量预览不会读文件。",
+      "运行记录只写时间、动作和错误代号，不写对话或文件内容。",
+      "本机语音识别不保存或上传录音，识别出的文字会进入草稿。",
+      "有安全保存功能的密钥和敏感变量会用系统加密，系统不支持时只在本次运行中使用。",
+      "电脑状况和用量回顾只在本机处理，软件不会上传使用数据、崩溃报告或诊断。",
+      "系统通知可能显示任务名称和待处理的内容。",
+    ],
+  ],
+  [
+    "什么时候会联网",
+    [
+      "用 AI 时，所选程序会按它的条款处理消息和它读取的文件，也可能经过你填的代理或接口地址。",
+      "开启定时任务、闲时精简、意外退出后续接或预约继续后，软件会按设置调用 AI。",
+      "启用小活模型后，生成标题、整理口述或猜下一句时，会把相关文字交给选定的 AI。",
+      "浏览 AI 目录用的是本机清单，点开主页才会访问对应网站。",
+      "安装或更新 AI 时会从厂商、GitHub、GitLab 或谷歌的下载站取文件。",
+      "手动检查更新或开启定时提醒后，受支持的 AI 会到 npm 查询最新版本。",
+      "克隆、查看远端变化、上传或下载时，Git 会连接项目指定的服务器。",
+      "上传会发送提交内容，使用电脑上已有的登录方式需要你的同意。",
+      "下载语音模型时会连接魔搭、Hugging Face 或 GitHub 的下载站。",
+      "打开内嵌网页时会连接该网站和它引用的服务，点击外部链接会交给浏览器。",
+      "终端在本机检查预览地址，你同意执行的命令、定时检查和外接工具也可能联网。",
+      "在 Windows 打开英语拼写建议时，会从谷歌下载词典，不会把输入的字发给谷歌。",
+      "查看源码、反馈问题或打开组件主页时，浏览器会访问 GitHub 或 npm。",
+    ],
+  ],
+] as const;
+
+export const names = {
+  repair: "修复记录",
+  clean: "整理记录",
+  reclaim: "归还磁盘空间",
+  backups: "修复前的备份",
+  history: "其他程序的用量",
+  privacy: "隐私说明",
+  tasks: "任务占用",
+};
+const reasons = {
+  busy: "还有任务在进行，请稍后再试。",
+  space: "可用空间不足或无法确认，请先腾出空间。",
+  integrity: "发现数据损坏。为保护任务，已停止操作。",
+  search: "有任务可能搜不到，将重建搜索记录。",
+};
+type Close = { onClose: () => void };
+export function Details({ kind, onClose }: { kind: keyof typeof names } & Close) {
+  if (kind === "tasks") return <ActivitySheet onClose={onClose} />;
+  return (
+    <Sheet width={510} label={names[kind]} onClose={onClose} className="health-sheet">
+      <div className="f">
+        <h3>{names[kind]}</h3>
+        <span className="sp" />
+        <IconButton label="关掉" icon="x" onClick={onClose} />
+      </div>
+      {kind === "privacy" ? (
+        privacy.map(([title, lines]) => (
+          <section key={title}>
+            <h4>{title}</h4>
+            <ul>
+              {lines.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </section>
+        ))
+      ) : kind === "backups" ? (
+        <Backups onClose={onClose} />
+      ) : kind === "history" ? (
+        <History />
+      ) : (
+        <Preview kind={kind} onClose={onClose} />
+      )}
+    </Sheet>
+  );
+}
+function Missing({ retry, hint = "没能读出记录，请重试。" }: { retry: () => void; hint?: string }) {
+  return (
+    <Empty>
+      <span role="alert">{hint}</span> <Button onClick={retry}>重试</Button>
+    </Empty>
+  );
+}
+function History() {
+  const { usage } = useClient();
+  const { result, retry } = useRead(useCallback(() => usage.preview({}), [usage]));
+  const labels = {
+    time: "时间",
+    model: "模型",
+    input: "读入量",
+    read: "缓存读取量",
+    write: "缓存写入量",
+    output: "写出量",
+  };
+  if (result === null) return <Missing retry={retry} />;
+  return (
+    <>
+      <p>已关闭。这里只列出可能读取的位置，不会打开文件。以后要先得到你的同意。</p>
+      {!result ? (
+        <Spinner />
+      ) : (
+        result.map((entry) => (
+          <section key={entry.source}>
+            <h4>{entry.source === "claude" ? "Claude Code" : "Codex"}</h4>
+            {entry.folders.map((dir) => (
+              <div className="m" key={dir}>
+                {dir}
+              </div>
+            ))}
+            <p>只取{entry.fields.map((f) => labels[f]).join("、")}。</p>
+          </section>
+        ))
+      )}
+      <p>开头的 ~ 表示你的用户文件夹。不会导入对话、项目路径和登录信息。</p>
+    </>
+  );
+}
+function Backups({ onClose }: Close) {
+  const { health } = useClient();
+  const { result, retry } = useRead(useCallback(() => health.backups({}), [health]));
+  const [picked, select] = useState<HealthBackup[]>([]);
+  const [confirm, setConfirm] = useState(false);
+  const { run, busy } = useAction(health, "没能删除全部备份，请核对后重试。");
+  if (result === null) return <Missing retry={retry} />;
+  if (!result) return <Spinner />;
+  if (!result.length) return <Empty>还没有修复前的备份</Empty>;
+  return (
+    <>
+      <p>这里只列出修复前备份的数据库。删除后不能恢复，不影响现在的任务和撤回用的文件。</p>
+      {result.map((b) => (
+        <label className="sr" key={b.id}>
+          <input
+            type="checkbox"
+            disabled={busy}
+            checked={picked.includes(b)}
+            onChange={(e) => {
+              select(e.target.checked ? [...picked, b] : picked.filter((v) => v.id !== b.id));
+              setConfirm(false);
+            }}
+          />
+          {new Date(b.at).toLocaleString("zh-CN")}
+          <span className="v">{bytes(b.bytes)}</span>
+        </label>
+      ))}
+      <div className="bs">
+        <Button onClick={onClose}>取消</Button>
+        <Button
+          kind="danger"
+          disabled={!picked.length || busy}
+          onClick={() => {
+            if (!confirm) return setConfirm(true);
+            void run(() => health.removeBackups({ ids: picked.map((b) => b.id) })).then(() => {
+              select([]);
+              setConfirm(false);
+              void retry();
+            });
+          }}
+        >
+          {confirm ? "确认永久删除" : `删除选中的 ${picked.length} 份`}
+        </Button>
+      </div>
+    </>
+  );
+}
+function change(p: MaintenancePlan) {
+  switch (p.kind) {
+    case "clean":
+      return `将清理 ${p.expired} 条超过保留期的用量记录，再整理数据库。已经清理的记录不能恢复。`;
+    case "reclaim":
+      return "会重新排好数据库，把闲置空间还给电脑。实际归还大小以完成后的结果为准。";
+    case "repair":
+      return "先自动备份并校验，再重建搜索记录和索引。备份失败或检查不通过就停下。";
+  }
+}
+function Preview({ kind, onClose }: { kind: MaintenanceKind } & Close) {
+  const { health } = useClient();
+  const { result, retry } = useRead(useCallback(() => health.preview({ kind }), [health, kind]));
+  const { busy, run } = useAction(health, "记录已变化或有任务在进行，请重新预览。");
+  if (result === null)
+    return <Missing retry={retry} hint="暂时无法预览。请等任务结束，并确认磁盘可用。" />;
+  if (!result)
+    return (
+      <p role="status">
+        <Spinner /> 正在检查记录…
+      </p>
+    );
+  const blocked = result.problems.some((p) => p !== "search");
+  return (
+    <>
+      <p>{change(result)}</p>
+      <div className="gp">
+        <div className="sr">
+          现有任务<span className="v">{result.records} 个</span>
+        </div>
+        <div className="sr">
+          数据库占用<span className="v">{bytes(result.bytes)}</span>
+        </div>
+        <div className="sr">
+          其中闲置<span className="v">{bytes(result.reusable)}</span>
+        </div>
+        <div className="sr">
+          电脑可用<span className="v">{space(result.free)}</span>
+        </div>
+      </div>
+      {result.problems.map((code) => (
+        <p className="am" key={code}>
+          {reasons[code]}
+        </p>
+      ))}
+      <p>不删除任务、对话和撤回记录。可以中断，开始新任务时会自动停止。</p>
+      <div className="bs">
+        <Button onClick={onClose} disabled={busy}>
+          取消
+        </Button>
+        <Button
+          kind="primary"
+          disabled={busy || blocked}
+          onClick={() =>
+            void run(() => health.run({ planId: result.planId })).then((ok) => {
+              if (ok) onClose();
+              else void retry();
+            })
+          }
+        >
+          {kind === "repair" ? "备份并修复" : names[kind]}
+        </Button>
+      </div>
+    </>
+  );
+}

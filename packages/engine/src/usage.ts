@@ -9,6 +9,7 @@ import type {
   UsageAmount,
   UsageReport,
 } from "@olivercode/contracts";
+import { selection } from "@olivercode/usage";
 import { modelPrice, priceBand, prices, quote } from "./prices.ts";
 import { active } from "./state.ts";
 import type { Store, TurnRecord } from "./store.ts";
@@ -338,7 +339,10 @@ export function usageStore(db: DatabaseSync) {
     }
   }
 
-  return { finish, report: (query: UsageQuery) => report(db, query) };
+  return {
+    finish,
+    report: (query: UsageQuery, jobs?: UsageReport["smallJobs"]) => report(db, query, jobs),
+  };
 }
 
 // Read only the first batch's own records. A switch divider belongs to
@@ -452,16 +456,25 @@ function interval(at: number, bucket: UsageQuery["bucket"]) {
   return [start, date.setHours(0, 0, 0, 0)] as const;
 }
 
-function report(db: DatabaseSync, query: UsageQuery): UsageReport {
+function report(db: DatabaseSync, query: UsageQuery, jobs?: UsageReport["smallJobs"]): UsageReport {
   const { from, to, bucket } = query;
   const first = db.prepare("SELECT min(at) AS at FROM usage_turns WHERE at>=? AND at<?");
   const since = db.prepare("SELECT min(at) AS at FROM usage_turns").get()?.at;
+  const selected = selection(query.filter);
+  const smallJobs = jobs?.filter(
+    ({ agentId, modelId }) =>
+      !query.filter?.excludedAgents?.includes(agentId) &&
+      (!query.filter?.models ||
+        query.filter.models.some((m) => m.agentId === agentId && m.modelId === modelId)),
+  );
   const completed = db
     .prepare(
-      "SELECT count(DISTINCT task) AS n FROM usage_turns INDEXED BY usage_done WHERE done=1 AND at>=? AND at<?",
+      `SELECT count(DISTINCT t.task) AS n FROM usage_turns t INDEXED BY usage_done ${selected.complete}
+        WHERE t.done=1 AND t.at>=? AND t.at<? ${selected.sql}`,
     )
-    .get(from, to);
+    .get(from, to, ...selected.args);
   const result: UsageReport = {
+    ...(smallJobs?.length ? { smallJobs } : {}),
     total: empty(),
     models: [],
     buckets: [],
@@ -479,10 +492,10 @@ function report(db: DatabaseSync, query: UsageQuery): UsageReport {
     (p.input IS NULL OR p.output IS NULL OR p.cached IS NULL) AS incomplete`;
   const turns = db.prepare(`SELECT t.agent, p.model, p.band, p.speed, count(*) AS n, ${totals}
     FROM usage_turns t LEFT JOIN usage_parts p ON t.id=p.turn
-    WHERE t.at>=? AND t.at<? GROUP BY t.agent,p.model,p.band,p.speed,incomplete,(p.written > 0)`);
+    WHERE t.at>=? AND t.at<? ${selected.sql} GROUP BY t.agent,p.model,p.band,p.speed,incomplete,(p.written > 0)`);
   const hours =
     db.prepare(`SELECT p.agent, nullif(p.model,'') AS model, p.band, p.speed, sum(p.n) AS n, ${totals}
-    FROM usage_hours p WHERE p.at>=? AND p.at<?
+    FROM usage_hours p WHERE p.at>=? AND p.at<? ${selected.hourly ? selected.hours : ""}
     GROUP BY p.agent,p.model,p.band,p.speed,incomplete,(p.written > 0)`);
   let missingReadPrice = false;
   let cursor = from;
@@ -494,8 +507,8 @@ function report(db: DatabaseSync, query: UsageQuery): UsageReport {
     const agents = new Map<string, UsageAmount>();
     let unknown = 0;
     const stop = Math.min(end, to);
-    const rows = cursor % hour || stop % hour ? turns : hours;
-    for (const row of rows.all(cursor, stop)) {
+    const rows = cursor % hour || stop % hour || !selected.hourly ? turns : hours;
+    for (const row of rows.all(cursor, stop, ...selected.args)) {
       if (row.tokens === null) {
         unknown += Number(row.n);
         continue;
@@ -543,13 +556,14 @@ function report(db: DatabaseSync, query: UsageQuery): UsageReport {
       add(agent, amount);
       add(result.total, amount);
     }
+    cursor = end;
+    if (!agents.size && !unknown) continue;
     result.unknownTurns += unknown;
     result.buckets.push({
       at: Math.max(0, start),
       agents: Array.from(agents, ([agentId, amount]) => ({ agentId, amount })),
       ...(unknown && { unknownTurns: unknown }),
     });
-    cursor = end;
   }
   if (result.unpriced || missingReadPrice) delete result.cacheSaved;
   result.models = [...models.values()];

@@ -135,7 +135,8 @@
   .oc-toolbar .oc-model {
     max-width: 29%;
   }
-  .oc-toolbar .oc-model .k3 {
+  .oc-toolbar .oc-model .k3,
+  .oc-toolbar .oc-quota {
     display: none;
   }
 }

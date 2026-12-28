@@ -75,6 +75,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "engine",
     "files",
     "git",
+    "health",
     "schedules",
     "secrets",
     "settings",
@@ -83,6 +84,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "speech",
     "terminal",
     "tools",
+    "usage",
   ]);
   assert.equal("invoke" in client.shell, false);
   assert.deepEqual(await client.shell.pickFolder({}), { path: null });

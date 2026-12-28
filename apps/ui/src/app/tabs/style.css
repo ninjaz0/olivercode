@@ -1,0 +1,126 @@
+.win:has(> .oc-tabs) {
+  --tab-height: calc(42px * var(--scale));
+  grid-template-rows: calc(var(--title-height) + var(--tab-height)) minmax(0, 1fr) 30px;
+}
+.win:has(> .oc-tabs) > .hd {
+  grid-row: 1;
+  align-self: start;
+  height: var(--title-height);
+}
+.oc-tabs {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-self: end;
+  height: var(--tab-height);
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px 6px 0;
+  -webkit-app-region: no-drag;
+}
+.oc-tab-strip {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.oc-tab-strip::-webkit-scrollbar {
+  display: none;
+}
+.oc-tab {
+  display: flex;
+  align-items: center;
+  flex: 0 0 clamp(156px, 14.5vw, 222px);
+  border-radius: 10px;
+  min-width: 0;
+  padding: 0 4px 0 1px;
+  height: calc(var(--tab-height) - 7px);
+  color: var(--ink2);
+  background: color-mix(in srgb, var(--bg) 43%, transparent);
+}
+.oc-tab:hover {
+  background: var(--bg2);
+}
+.oc-tab.chosen:not(.on) {
+  background: var(--bluebg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--blue) 40%, transparent);
+}
+.oc-tab.on {
+  background: var(--raise);
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--edge);
+}
+.oc-tab-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 4px 0 9px;
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  border-radius: 9px;
+}
+.oc-tab .ib {
+  color: var(--ink3);
+}
+.oc-tab.on .oc-tab-name > .i,
+.oc-tab.preview .ib:not(.oc-tab-close) {
+  color: var(--blueink);
+}
+.oc-tab-title {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.21;
+  gap: 1px;
+}
+.oc-tab-title bdi + bdi {
+  font-size: calc(10px * var(--scale));
+  color: var(--ink3);
+}
+.oc-tab-title bdi:first-child {
+  font-size: calc(12px * var(--scale));
+}
+.oc-tab.on .oc-tab-title bdi:first-child {
+  font-weight: 600;
+}
+.oc-tab.preview .oc-tab-title bdi:first-child {
+  font-style: italic;
+}
+.oc-tab:not(:hover, :focus-within, .on) .oc-tab-close {
+  opacity: 0.55;
+}
+.oc-tab-empty,
+.oc-tab-menu small {
+  padding: 5px 10px;
+  display: block;
+  font-size: calc(12px * var(--scale));
+}
+.oc-tab-menu .gh {
+  display: block;
+  padding: 6px 10px;
+}
+.oc-tab-menu .mi:disabled {
+  color: var(--ink3);
+  opacity: 0.6;
+}
+.oc-tab-muted {
+  position: relative;
+  display: flex;
+  color: var(--ink3);
+}
+.oc-tab-muted::after {
+  content: "";
+  position: absolute;
+  height: 1px;
+  width: 100%;
+  background: currentColor;
+  top: 50%;
+  transform: rotate(45deg);
+}
+.oc-tabs :is(button, .ib):focus-visible {
+  outline-offset: -2px;
+}

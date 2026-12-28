@@ -9,6 +9,7 @@ import type {
   Task,
   ToolsApi,
 } from "@olivercode/contracts";
+import { target } from "./queue.ts";
 import type { Active, RecordData } from "./storage.ts";
 import type { Clock } from "./timing.ts";
 
@@ -18,6 +19,14 @@ export interface Options {
   engine: EnginePort;
   tools: Pick<Handlers<typeof ToolsApi>, "prepare" | "list"> & {
     releaseSeed?(id: string): Promise<void>;
+  };
+  condition?: {
+    folderId(dir: string): Promise<string>;
+    run(
+      dir: string,
+      command: string,
+      signal: AbortSignal,
+    ): Promise<"passed" | "unmet" | "timeout" | "overflow" | "interrupted" | "failed">;
   };
   agentAvailable(id: string): boolean | "login_required";
 }
@@ -75,6 +84,7 @@ export function isProblem(reason: string | undefined): reason is Problem {
     reason === "agent_missing" ||
     reason === "tool_missing" ||
     reason === "folder_missing" ||
+    reason === "target_archived" ||
     reason === "untrusted"
   );
 }
@@ -90,7 +100,11 @@ export function busy(task: Task) {
   );
 }
 
-function matches(job: Schedule, task: Task) {
+export function fixed(job: Schedule) {
+  return job.mode === "fresh" || !!job.targetTaskId;
+}
+
+export function matches(job: Schedule, task: Task) {
   return (
     task.projectDir === job.projectDir &&
     task.workDir === job.projectDir &&
@@ -107,8 +121,14 @@ export async function prepare(
   job: Schedule,
   runId: string,
   task?: Task,
+  queuing = false,
 ): Promise<Active | string> {
-  if (task && busy(task)) return "task_busy";
+  if (fixed(job) && job.taskId) {
+    if (!task) return "task_deleted";
+    if (task.box === "archived") return "target_archived";
+    if (!matches(job, task)) return "task_changed";
+  }
+  if (!queuing && task && busy(task)) return "task_busy";
   const reason = await check(options, job);
   if (reason) return reason;
   const reuse = task && matches(job, task);
@@ -130,7 +150,11 @@ export async function prepare(
     }
   } else text = job.work.text;
   if (reuse)
-    return { runId, taskId: task.taskId, pending: { kind: "send", text, previous: task.turnId } };
+    return {
+      runId,
+      taskId: task.taskId,
+      pending: { kind: "send", text, previous: task.turnId, scheduled: target(job, runId) },
+    };
   return { runId, taskId: randomUUID(), pending: { kind: "create", text, seedId } };
 }
 
@@ -209,7 +233,7 @@ function accepted(
   const started: RecordData = {
     ...data,
     active: { runId: active.runId, taskId: active.taskId },
-    schedule: { ...job, taskId: job.mode === "same" ? active.taskId : undefined },
+    schedule: { ...job, taskId: job.mode !== "new" ? active.taskId : undefined },
   };
   if (task) return track(started, task, now);
   if (receipt?.status === "done") return outcome(started, active, "done", now);
@@ -252,6 +276,7 @@ export async function dispatch(
     if (pending.kind === "send") {
       const task = current();
       if (!task) return fail("task_deleted");
+      if (fixed(job) && task.box === "archived") return fail("target_archived");
       if (!matches(job, task)) return fail("task_changed");
       // A new turn might have come from the user. Re-present the same command
       // to the engine, which checks its receipt before testing for a busy task.
@@ -312,7 +337,7 @@ export async function dispatch(
             seedId: pending.seedId,
             scheduleId: job.scheduleId,
           }
-        : { ...common, type: "send" },
+        : { ...common, type: "send", ...(pending.scheduled && { scheduled: pending.scheduled }) },
     );
     if (reply.status === "accepted" || reply.status === "done")
       return accepted(data, active, current(), clock.now(), reply);
@@ -326,6 +351,9 @@ export async function dispatch(
     const problem = problemFor(reason);
     if (problem) return fail(problem);
     switch (reason) {
+      case "permission_changed":
+      case "task_changed":
+        return fail(reason);
       case "task_busy":
       case "invalid_transition":
         return fail("task_busy");

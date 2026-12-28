@@ -18,7 +18,7 @@ const hook = registerHooks({
       export const protocol={},dialog={};
       export const session={fromPartition:()=>Object.assign(new EventEmitter(),{
         webRequest:{onBeforeRequest(){}}, setPermissionCheckHandler(){},setPermissionRequestHandler(){},
-        setDevicePermissionHandler(){},setDisplayMediaRequestHandler(){}
+        setDevicePermissionHandler(){},setDisplayMediaRequestHandler(){},setSpellCheckerEnabled(){}
       })};
       export class WebContentsView{
         constructor(options){this.webContents.session=options.webPreferences.session;Object.defineProperty(this.webContents,"zoom",{get:()=>this.webContents.session.zoom})}

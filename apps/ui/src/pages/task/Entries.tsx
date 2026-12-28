@@ -1,5 +1,5 @@
 import type { SnapshotProgress, Task, Turn } from "@olivercode/contracts";
-import { useContext, useState } from "react";
+import { type ReactNode, useContext, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { useCopyPrompt } from "../../app/prompts.ts";
 import type { Panel } from "../../app/route.ts";
@@ -19,6 +19,7 @@ import { backupWarning } from "./Backup.tsx";
 import { CopyControl, canPut } from "./CopyActions.tsx";
 import { CopyAnswer } from "./CopyAnswer.tsx";
 import { copySelection } from "./clipboard.ts";
+import { direction } from "./direction.ts";
 import { openPanel } from "./integrations.tsx";
 import { FindText, LongText } from "./LongText.tsx";
 import { responseLabel, stepLabel } from "./label.ts";
@@ -26,6 +27,7 @@ import { MarkdownText, useCopy } from "./MarkdownText.tsx";
 import { Output } from "./Output.tsx";
 import { Tally } from "./Overview.tsx";
 import { PathLabel } from "./PathLabel.tsx";
+import { PlanBody } from "./PlanBody.tsx";
 import { projectPath, relativeLabel } from "./path.ts";
 import { useReadAloud } from "./ReadAloud.tsx";
 import { Details, ResponseDetails } from "./Requests.tsx";
@@ -61,9 +63,20 @@ function Prompt({
   const model = useApp((s) => s.tasks.get(entry.taskId)?.modelId);
   const attachments = entry.attachments?.map((file, i) => ({ file, key: `${entry.entryId}-${i}` }));
   return (
-    <div className="me">
+    <div
+      className="me"
+      data-source={entry.entryId}
+      data-task={entry.taskId}
+      data-turn={entry.turnId}
+    >
       <div>
-        {entry.text.length > 32768 ? <LongText text={entry.text} /> : entry.text}
+        {entry.text.length > 32768 ? (
+          <LongText text={entry.text} />
+        ) : (
+          <span dir={direction(entry.text)} className="oc-say">
+            {entry.text}
+          </span>
+        )}
         {!!attachments?.length && (
           <span className="oc-attachments">
             {attachments.map(({ file, key }) =>
@@ -258,31 +271,13 @@ function Writing({ entry, actions }: { entry: Tool; actions: EntryActions }) {
     </>
   );
 }
-function PlanBody({ markdown }: { markdown: string }) {
-  const copy = useCopy();
-  const count = markdown.match(/^\s*\d+[.)]\s+/gm)?.length;
-  return (
-    <div className="box oc-plan">
-      <div className="dh">
-        <span className="bl">
-          <Icon name="list" size="s" />
-        </span>
-        <b>{t.plan}</b>
-        {count && <span className="k3 n">{t.planCount(count)}</span>}
-        <span className="sp" />
-        <Button size="sm" onClick={() => void copy(markdown)}>
-          {t.copy}
-        </Button>
-      </div>
-      <MarkdownText text={markdown} />
-    </div>
-  );
-}
 function ReplyActions({
   taskId,
   entryId,
   text,
   messageId,
+  sourceId,
+  turnId,
   visual,
   save,
 }: {
@@ -290,6 +285,8 @@ function ReplyActions({
   entryId: string;
   text: string;
   messageId?: string;
+  sourceId: string;
+  turnId: string;
   visual?: boolean;
   save?: () => void;
 }) {
@@ -328,7 +325,9 @@ function ReplyActions({
             className="oc-key-quote"
             label={t.quote}
             icon="quote"
-            onClick={() => quote(client, taskId, text)}
+            onClick={() =>
+              quote(client, taskId, text, t.quote, { taskId, entryId: sourceId, turnId })
+            }
           />
         )}
       </div>
@@ -336,6 +335,30 @@ function ReplyActions({
     </>
   );
 }
+function FoldedMessage({
+  title,
+  reveal,
+  children,
+}: {
+  title: string;
+  reveal: boolean;
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details
+      className="oc-thought"
+      open={reveal || expanded}
+      onToggle={(event) => {
+        if (!reveal) setExpanded(event.currentTarget.open);
+      }}
+    >
+      <summary>{title}</summary>
+      {children}
+    </details>
+  );
+}
+
 export function EntryRow({
   row,
   actions,
@@ -347,6 +370,7 @@ export function EntryRow({
   actions: EntryActions;
   searching: boolean;
 }) {
+  const { settings } = useSettings();
   const match = useContext(FindText);
   switch (row.kind) {
     case "message": {
@@ -354,13 +378,19 @@ export function EntryRow({
         return <Prompt entry={row.entry} actions={actions} canRewind={row.canRewind} />;
       if (row.entry.role === "thought")
         return (
-          <details className="oc-thought" open={searching || undefined}>
-            <summary>{t.thought}</summary>
+          <FoldedMessage title={t.thought} reveal={searching}>
             <MarkdownText text={row.text} />
-          </details>
+          </FoldedMessage>
         );
-      return (
-        <div className="oc-answer" data-reply={row.lastId} onCopy={copySelection}>
+      const answer = (
+        <div
+          className="oc-answer"
+          data-reply={row.lastId}
+          data-source={row.key}
+          data-task={row.entry.taskId}
+          data-turn={row.turnId}
+          onCopy={copySelection}
+        >
           {row.entry.visual ? (
             <VisualCard visual={row.entry.visual} text={row.text} reveal={!!match} />
           ) : (
@@ -370,12 +400,21 @@ export function EntryRow({
             <ReplyActions
               taskId={row.entry.taskId}
               entryId={row.lastId}
+              sourceId={row.key}
+              turnId={row.turnId}
               messageId={row.entry.messageId}
               visual={!!row.entry.visual}
               text={row.text}
             />
           )}
         </div>
+      );
+      return row.entry.background && settings.foldBackground ? (
+        <FoldedMessage title={t.backgroundProgress} reveal={searching}>
+          {answer}
+        </FoldedMessage>
+      ) : (
+        answer
       );
     }
     case "file":
@@ -390,7 +429,17 @@ export function EntryRow({
     case "writing":
       return <Writing entry={row.entry} actions={actions} />;
     case "plan":
-      if (row.markdown?.trim()) return <PlanBody markdown={row.markdown} />;
+      if (row.markdown?.trim())
+        return (
+          <div
+            data-source={row.key}
+            data-turn={row.turnId}
+            data-task={row.taskId}
+            onCopy={copySelection}
+          >
+            <PlanBody markdown={row.markdown} workDir={actions.workDir} reveal={searching} />
+          </div>
+        );
       return (
         <div className="box oc-plan">
           <div className="dh">
@@ -546,6 +595,8 @@ export function End({
         <ReplyActions
           taskId={task.taskId}
           entryId={answer.lastId}
+          sourceId={answer.key}
+          turnId={answer.turnId}
           messageId={answer.entry.messageId}
           visual={!!answer.entry.visual}
           text={answer.text}

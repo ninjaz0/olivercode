@@ -1,6 +1,7 @@
-import type { AppClient, Task } from "@olivercode/contracts";
+import type { AppClient, Citation, Task } from "@olivercode/contracts";
 import { go } from "../../app/route.ts";
 import { draftFor } from "../../composer/draft.ts";
+import { quoted } from "./citations.ts";
 import { t } from "./shared/text.ts";
 
 export function workspaceReady(task: Task) {
@@ -31,7 +32,17 @@ export function closeSide(client: AppClient, parentId: string) {
   if (!blank.text && !blank.parts.length) selection.patch({ sideId: undefined });
 }
 
-export function quote(client: AppClient, taskId: string, text: string, label = t.quote) {
+export function quote(
+  client: AppClient,
+  taskId: string,
+  text: string,
+  label = t.quote,
+  source?: Pick<Citation, "taskId" | "turnId" | "entryId">,
+) {
+  if (source)
+    return draftFor(client, taskId).add(
+      quoted({ ...source, text, whole: true, start: 0, before: "", after: "" }, label),
+    );
   draftFor(client, taskId).add({
     id: crypto.randomUUID(),
     label,
@@ -42,10 +53,11 @@ export function askAbout(
   client: AppClient,
   task: Task,
   sides: ReadonlyMap<string, Task>,
-  text?: string,
+  text?: string | Citation,
 ) {
   const { draft } = sideThread(client, task, sides);
-  if (text) draft.add({ id: crypto.randomUUID(), label: t.quote, reference: text });
+  if (typeof text === "object") draft.add(quoted(text));
+  else if (text) draft.add({ id: crypto.randomUUID(), label: t.quote, reference: text });
   go({ page: "task", taskId: task.taskId, panel: "side" });
   draft.requestFocus();
 }

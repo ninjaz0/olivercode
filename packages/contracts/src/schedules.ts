@@ -49,6 +49,19 @@ export const ScheduleRun = z.object({
   reason: z.string().optional(),
 });
 export type ScheduleRun = z.infer<typeof ScheduleRun>;
+// Retained on queued messages so delivery can recheck the exact target.
+export const ScheduledDelivery = z.strictObject({
+  scheduleId: id,
+  runId: id,
+  projectDir: id,
+  agentId: id,
+  modelId: id.optional(),
+  permission: PermissionMode,
+  fresh: z.boolean(),
+  quiet: z.boolean(),
+});
+export type ScheduledDelivery = z.infer<typeof ScheduledDelivery>;
+export const ConditionCommand = text.max(2048).refine((s) => !/[\p{Cc}\p{Bidi_Control}]/u.test(s));
 const draft = {
   title: text.max(80).optional(),
   work: ScheduleWork,
@@ -58,8 +71,11 @@ const draft = {
   settings: z.record(id, z.union([id, z.boolean()])).default({}),
   permission: PermissionMode.default("ask"),
   cadence: Cadence,
-  // new: a new task each time. same: keep adding to one task.
-  mode: z.enum(["new", "same"]).default("new"),
+  // fresh: keep the task and its history, start a new AI session each time.
+  mode: z.enum(["new", "same", "fresh"]).default("new"),
+  targetTaskId: id.optional(),
+  busyPolicy: z.enum(["skip", "next_turn", "next_step"]).default("skip"),
+  condition: ConditionCommand.optional(),
   // "没什么事就不提醒"
   quiet: z.boolean().default(false),
   // Make up a missed time once when OliverCode opens again.
@@ -81,7 +97,9 @@ export const Schedule = z.object({
   // It cannot run until the user fixes this. Shown on the row.
   // Stable for the duration of one problem, including across restarts.
   problemId: id.optional(),
-  problem: z.enum(["untrusted", "folder_missing", "agent_missing", "tool_missing"]).optional(),
+  problem: z
+    .enum(["untrusted", "folder_missing", "agent_missing", "tool_missing", "target_archived"])
+    .optional(),
 });
 export type Schedule = z.infer<typeof Schedule>;
 const one = z.strictObject({ scheduleId: id });

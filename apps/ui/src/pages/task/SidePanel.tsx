@@ -1,7 +1,9 @@
 import type { Task } from "@olivercode/contracts";
+import { effectiveSettings } from "@olivercode/contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useClient } from "../../app/client.tsx";
 import { useRoute } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
 import { isBusy } from "../../app/status.ts";
 import { useApp, useStore } from "../../app/store.ts";
 import { useAction } from "../../composer/actions.ts";
@@ -11,12 +13,18 @@ import { draftWarning, lostImage, words } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
+import { SideBranch } from "./Branches.tsx";
 import { CopyAnswer } from "./CopyAnswer.tsx";
 import { copySelection } from "./clipboard.ts";
+import { direction } from "./direction.ts";
+import { QuotePage } from "./LongText.tsx";
 import { MarkdownText } from "./MarkdownText.tsx";
+import { QuotePart } from "./QuotePart.tsx";
 import { closeSide, quote, sideThread } from "./side.ts";
 import { t } from "./text.ts";
 import { timeline } from "./timeline.ts";
+import { useCitation } from "./useCitation.ts";
+import { visibleResponses } from "./visibility.ts";
 
 function Discussion({ side, parent }: { side: Task; parent: string }) {
   const store = useStore();
@@ -24,12 +32,18 @@ function Discussion({ side, parent }: { side: Task; parent: string }) {
   const { taskId } = side;
   const detail = useApp((s) => s.details.get(taskId));
   const failed = useApp((s) => s.detailErrors?.has(taskId));
+  const { settings } = useSettings();
+  const turnMode = effectiveSettings(settings, side.projectDir, taskId).responseMode === "turn";
   const messages = useMemo(
     () =>
       detail
-        ? timeline(detail.entries, detail.turns, "result").filter((r) => r.kind === "message")
+        ? timeline(
+            visibleResponses(detail.entries, detail.turns, turnMode, false),
+            detail.turns,
+            "result",
+          ).filter((r) => r.kind === "message")
         : [],
-    [detail],
+    [detail, turnMode],
   );
   const view = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -40,6 +54,10 @@ function Discussion({ side, parent }: { side: Task; parent: string }) {
     if (view.current && following.current && messages.length)
       view.current.scrollTop = view.current.scrollHeight;
   }, [messages]);
+  const route = useRoute();
+  const citation =
+    route.page === "task" && route.citation?.taskId === taskId ? route.citation : undefined;
+  useCitation(citation, messages, detail?.turns ?? [], !detail);
   if (failed)
     return (
       <Empty>
@@ -67,18 +85,37 @@ function Discussion({ side, parent }: { side: Task; parent: string }) {
     >
       {messages.map((m) =>
         m.entry.role === "assistant" ? (
-          <div key={m.key} data-reply={m.lastId} onCopy={copySelection}>
-            <MarkdownText text={m.text} />
+          <div
+            key={m.key}
+            data-reply={m.lastId}
+            data-source={m.key}
+            data-task={taskId}
+            data-turn={m.turnId}
+            onCopy={copySelection}
+          >
+            <QuotePage value={citation?.entryId === m.key ? citation.chunk : undefined}>
+              <MarkdownText text={m.text} />
+            </QuotePage>
             <div className="acts">
               <CopyAnswer taskId={taskId} entryId={m.lastId} text={m.text} />
-              <Button size="sm" onClick={() => quote(client, parent, m.text, t.sideReply)}>
+              <SideBranch side={side} entryId={m.lastId} />
+              <Button
+                size="sm"
+                onClick={() =>
+                  quote(client, parent, m.text, t.sideReply, {
+                    taskId,
+                    turnId: m.turnId,
+                    entryId: m.key,
+                  })
+                }
+              >
                 {t.sideReturn}
               </Button>
             </div>
           </div>
         ) : (
           <div key={m.key} className="me">
-            <div>{m.text}</div>
+            <div dir={direction(m.text)}>{m.text}</div>
           </div>
         ),
       )}
@@ -225,23 +262,28 @@ export function SidePanel({ task }: { task: Task }) {
         )}
         {!!state.parts.length && (
           <div className="atts">
-            {state.parts.map((p) => (
-              <span key={p.id} className="att" title={"reference" in p ? p.reference : p.label}>
-                <Icon name="quote" size="s" />
-                <span className="el">{"reference" in p ? p.reference : p.label}</span>
-                <IconButton
-                  icon="x"
-                  size="sm"
-                  label={words.remove + t.quote}
-                  onClick={() => draft.patch({ parts: state.parts.filter((x) => x !== p) })}
-                />
-              </span>
-            ))}
+            {state.parts.map((p) =>
+              "reference" in p && p.source ? (
+                <QuotePart key={p.id} part={p} draft={draft} />
+              ) : (
+                <span key={p.id} className="att" title={"reference" in p ? p.reference : p.label}>
+                  <Icon name="quote" size="s" />
+                  <span className="el">{"reference" in p ? p.reference : p.label}</span>
+                  <IconButton
+                    icon="x"
+                    size="sm"
+                    label={words.remove + t.quote}
+                    onClick={() => draft.patch({ parts: state.parts.filter((x) => x !== p) })}
+                  />
+                </span>
+              ),
+            )}
           </div>
         )}
         <div className="dsp">
           <textarea
             ref={input}
+            dir={direction(state.text)}
             key={thread ?? ""}
             rows={1}
             value={state.text}

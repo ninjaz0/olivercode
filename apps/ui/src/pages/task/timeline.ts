@@ -15,7 +15,7 @@ export type Row = Base &
     | { kind: "message"; entry: Message; lastId: string; canRewind: boolean }
     | { kind: "tools"; tools: Tool[]; folded: boolean }
     | { kind: "writing"; entry: Tool }
-    | { kind: "plan"; steps: Step[]; markdown?: string }
+    | { kind: "plan"; taskId: string; steps: Step[]; markdown?: string }
     | { kind: "divider" }
     | { kind: "file"; path: string }
     | { kind: "approval"; entry: ApprovalEntry }
@@ -206,6 +206,7 @@ export function timeline(
     const base = { key: e.entryId, turnId: e.turnId };
     switch (e.kind) {
       case "message": {
+        if (e.role === "thought" && !e.text) break;
         if (
           selected &&
           (e.role === "thought" || (e.role === "assistant" && !selected.has(e.entryId)))
@@ -217,6 +218,7 @@ export function timeline(
           !e.visual &&
           !prev.entry.visual &&
           prev.entry.role === e.role &&
+          prev.entry.background === e.background &&
           prev.entry.messageId === e.messageId &&
           prev.turnId === e.turnId &&
           !e.attachments?.length &&
@@ -277,6 +279,7 @@ export function timeline(
           rows.push({
             ...base,
             kind: "plan",
+            taskId: e.taskId,
             steps: e.steps,
             markdown: e.markdown,
             text: e.markdown ?? e.steps.map((s) => s.content).join("\n"),

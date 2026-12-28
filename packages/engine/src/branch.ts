@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type EngineCommand as Command, type Entry, Task, Turn } from "@olivercode/contracts";
+import { branchSource } from "./branch-source.ts";
 import { type Copies, CopyError } from "./copies.ts";
 import type { Ledger } from "./ledger.ts";
 import { pathKey } from "./paths.ts";
@@ -109,20 +110,18 @@ export async function moveTask(
 }
 
 export function branch(ledger: Ledger, copies: Copies, c: Branch) {
-  return copyHistory(ledger, copies, c, ledger.task(c.taskId).projectDir);
+  return copyHistory(ledger, copies, c, c.sideProject ?? ledger.task(c.taskId).projectDir);
 }
 
 async function copyHistory(ledger: Ledger, copies: Copies, c: Branch | Move, root: string) {
   const moving = c.type === "move_task";
   const copyOption = moving ? undefined : c.copy;
-  const entryId = moving ? undefined : c.entryId;
   const { db } = ledger;
   const taskId = c.newTaskId;
   if (db.get("tasks", taskId)) throw new Error("duplicate_task");
   const source = ledger.task(c.taskId);
   const all = db.all("entries", source.taskId);
-  const end = entryId ? all.findIndex((e) => e.entryId === entryId) : all.length - 1;
-  if (entryId && end < 0) throw new Error("unknown_message");
+  const end = moving ? all.length - 1 : branchSource(ledger, source, all, c);
   const undone = new Set(
     moving
       ? db
@@ -134,7 +133,7 @@ async function copyHistory(ledger: Ledger, copies: Copies, c: Branch | Move, roo
   const kept = all
     .slice(0, end + 1)
     .filter((e) => copyable(e) && (e.kind === "divider" || !undone.has(e.turnId)));
-  const point = moving ? undefined : forkPoint(ledger, source, all, kept);
+  const point = moving || source.sideOf ? undefined : forkPoint(ledger, source, all, kept);
   const turns = new Map<string, Turn>();
   const entries = kept.map((entry) => {
     let turn = turns.get(entry.turnId);
@@ -163,8 +162,8 @@ async function copyHistory(ledger: Ledger, copies: Copies, c: Branch | Move, roo
     title: source.title,
     agentId: source.agentId,
     modelId: source.modelId,
-    settings: moving ? {} : source.settings,
-    configOptions: moving ? [] : source.configOptions,
+    settings: moving || source.sideOf ? {} : source.settings,
+    configOptions: moving || source.sideOf ? [] : source.configOptions,
     ...(moving
       ? {
           pinned: source.pinned,
@@ -178,14 +177,14 @@ async function copyHistory(ledger: Ledger, copies: Copies, c: Branch | Move, roo
     groupId: source.groupId,
     projectDir: root,
     workDir: root,
-    folderMissing: moving ? false : source.folderMissing,
+    folderMissing: moving || source.sideOf ? false : source.folderMissing,
     createdAt: now,
     updatedAt: now,
     quota: { kind: "unknown" },
-    forkedFrom: source.taskId,
+    forkedFrom: source.sideOf ?? source.taskId,
   });
   const receipt = db.transaction(() => {
-    if (moving || copyOption) copies.assign(task, copyOption);
+    if (moving || source.sideOf || copyOption) copies.assign(task, copyOption);
     else copies.share(task, source);
     if (moving) {
       source.box = "archived";

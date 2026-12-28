@@ -1,4 +1,5 @@
 import type { Task, Turn } from "@olivercode/contracts";
+import { effectiveSettings } from "@olivercode/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   useCallback,
@@ -21,11 +22,13 @@ import { End, type EntryActions, EntryRow, type FinishActions, Progress } from "
 import { useFind } from "./find.ts";
 import { Helpers } from "./Helpers/index.tsx";
 import { type Anchor, useHistory, visibleAnchor } from "./history.ts";
-import { FindText } from "./LongText.tsx";
+import { FindText, QuotePage } from "./LongText.tsx";
 import { relativeLabel } from "./path.ts";
 import { SelectionBar } from "./SelectionBar.tsx";
 import { t } from "./text.ts";
 import { atBottom, locate, type Match, proposal, timeline } from "./timeline.ts";
+import { useCitation } from "./useCitation.ts";
+import { visibleResponses } from "./visibility.ts";
 import "./conversation.css";
 
 type Target = { entryId?: string; find?: boolean };
@@ -81,12 +84,35 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
   const history = useHistory(taskId);
   const { entries, turns, progress, page, load, saved, reset, destination } = history;
   const { sidebar } = settings;
-  const toolCalls = open && settings.toolCalls !== "folded" ? "all" : settings.toolCalls;
+  const targetQuote =
+    route.page === "task" && route.citation?.taskId === taskId ? route.citation : undefined;
+  const [dismissed, dismiss] = useState<typeof targetQuote>();
+  const citation = targetQuote !== dismissed ? targetQuote : undefined;
+  const [loadedQuote, setLoadedQuote] = useState<typeof citation>();
+  const turnMode = effectiveSettings(settings, task.projectDir, taskId).responseMode === "turn";
+  const revealAll = open || !!citation;
+  const toolCalls =
+    (open || citation) && settings.toolCalls !== "folded" ? "all" : settings.toolCalls;
   const rows = useMemo(() => {
-    const rows = timeline(entries, turns, toolCalls, !sidebar.rightOpen, task.workDir);
+    const rows = timeline(
+      visibleResponses(entries, turns, turnMode, revealAll),
+      turns,
+      toolCalls,
+      revealAll || !sidebar.rightOpen,
+      task.workDir,
+    );
     if (page?.newer && rows.at(-1)?.kind === "end") rows.pop();
     return rows;
-  }, [entries, turns, toolCalls, sidebar.rightOpen, task.workDir, page?.newer]);
+  }, [
+    entries,
+    turns,
+    toolCalls,
+    sidebar.rightOpen,
+    task.workDir,
+    page?.newer,
+    revealAll,
+    turnMode,
+  ]);
   const [away, setAway] = useState(false);
   const following = useRef(true);
   const lastTop = useRef(0);
@@ -207,6 +233,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     }
   });
   function latest() {
+    if (citation) dismiss(citation);
     goingLatest.current = true;
     reset();
     if (!history.detached) {
@@ -225,6 +252,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     if (initial.current || !rows.length) return;
     initial.current = true;
     const anchor = saved.get(taskId);
+    if (citation) return;
     if (anchor && !open) {
       following.current = false;
       if (!place(anchor)) void load("around", anchor.id, anchor);
@@ -237,6 +265,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     } else bottom();
   }, [
     settings.openAtLastPrompt,
+    citation,
     task.pending,
     jump,
     rows.length,
@@ -266,6 +295,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     return () => observer.disconnect();
   }, [bottom, open, page?.newer, saved, taskId, place, large]);
   function previous(next = false) {
+    if (citation) dismiss(citation);
     const anchor = visibleAnchor(scroller.current, rows);
     if (!anchor) return;
     const at = locate(rows, entries, anchor.id);
@@ -276,6 +306,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     } else if (next ? page?.newer : page?.older) void load(next ? "next" : "previous", anchor.id);
   }
   const showFind = useEffectEvent(() => {
+    if (citation) dismiss(citation);
     if (!open)
       previousFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -295,6 +326,31 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     if (previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
     else scroller.current?.focus({ preventScroll: true });
   }
+  useCitation(citation, rows, turns, !!citation && citation !== loadedQuote);
+  const jumpToQuote = useEffectEvent(async (source: NonNullable<typeof citation>) => {
+    following.current = false;
+    setFind(undefined);
+    const i = rows.findIndex((r) => r.key === source.entryId);
+    if (i < 0) {
+      if (!(await load("around", source.entryId))) return;
+    } else {
+      history.cancel();
+      jump(i, "center");
+    }
+    setLoadedQuote(source);
+  });
+  useEffect(() => {
+    if (!citation) return;
+    void jumpToQuote(citation);
+    // Keep the source open while selecting from it. The next action outside
+    // the text restores the reader's normal display and folding preferences.
+    const leave = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest(".oc-say")) return;
+      dismiss(citation);
+    };
+    document.addEventListener("click", leave, true);
+    return () => document.removeEventListener("click", leave, true);
+  }, [citation]);
   const jumpToEntry = useEffectEvent((entryId: string) => {
     const i = locate(rows, entries, entryId);
     if (i < 0) void load("around", entryId);
@@ -365,6 +421,9 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
       if (e.key === "Escape" && open) {
         e.preventDefault();
         close();
+      } else if (e.key === "Escape" && citation) {
+        e.preventDefault();
+        dismiss(citation);
       } else if (
         e.key === "Escape" &&
         panel &&
@@ -399,7 +458,14 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
           hit === i && find && occurrence !== undefined ? { term: find, occurrence } : undefined
         }
       >
-        <EntryRow showActions={!beforeEnd} row={row} actions={actions} searching={open} />
+        <QuotePage value={row.key === citation?.entryId ? (citation.chunk ?? 0) : undefined}>
+          <EntryRow
+            showActions={!beforeEnd}
+            row={row}
+            actions={actions}
+            searching={open || (row.kind === "message" && row.key === citation?.entryId)}
+          />
+        </QuotePage>
       </FindText>
     );
   }

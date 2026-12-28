@@ -7,6 +7,7 @@ import {
   type EngineRequest,
   type Handlers,
   type Response,
+  SchedulesApi,
   ServiceError,
   type SetupAgent,
   SetupApi,
@@ -236,6 +237,11 @@ export function attachBridge(options: Options) {
       for (const path of result.filePaths) paths.push(await grantFile(path, true));
       return { paths, sizes: await Promise.all(paths.map(async (p) => (await lstat(p)).size)) };
     },
+    async exportPlan({ markdown }) {
+      const path = await save(text.markdownPlan, "md");
+      if (path) await atomic(path, markdown);
+      return { path };
+    },
     async pickSave({ name, extension }) {
       const path = await save(name, extension);
       if (path) saves.add(path);
@@ -455,6 +461,32 @@ export function attachBridge(options: Options) {
       }
     }
     const grants: Grants = {};
+    if (call.service === "schedules" && call.method === "save") {
+      const {
+        schedule: { condition, projectDir },
+      } = SchedulesApi.methods.save.input.parse(call.input);
+      if (condition) {
+        if (/[\p{Cc}\p{Bidi_Control}]/u.test(projectDir)) throw new ServiceError("invalid_project");
+        const page = navigation;
+        const answer = await dialog.showMessageBox(win, {
+          type: "warning",
+          message: "允许每次开始前运行这条命令？",
+          detail: [
+            "命令可以修改文件。只有返回 0，才会让 AI 开始做。最多运行 60 秒。",
+            "所在文件夹",
+            projectDir,
+            "条件命令",
+            condition,
+          ].join("\n\n"),
+          buttons: [text.cancel, text.allow],
+          cancelId: 0,
+          defaultId: 0,
+          noLink: true,
+        });
+        if (answer.response !== 1 || page !== navigation) throw new ServiceError("cancelled");
+        grants.condition = { command: condition, projectDir };
+      }
+    }
     if (call.service === "git" && (call.method === "clone" || call.method === "create")) {
       const { parent } = call.input as { parent: string };
       if (!folders.has(parent)) throw new ServiceError("folder_not_selected");

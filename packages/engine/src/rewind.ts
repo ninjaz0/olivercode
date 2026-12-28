@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Command } from "@olivercode/contracts";
 import type { SnapshotRange } from "@olivercode/snapshots";
 import { resetSession } from "./context.ts";
+import { releaseAnswer } from "./drafts.ts";
 import { type Ledger, requireValue } from "./ledger.ts";
 import { pathKey } from "./paths.ts";
 import { active } from "./state.ts";
@@ -38,7 +39,10 @@ export function range(rows: TurnRecord[], strict: boolean): SnapshotRange[] {
 export function truncate(ledger: Ledger, c: Rewind) {
   const { db } = ledger;
   const { task, entries, turns, last } = selection(ledger, c);
-  for (const entry of entries) db.remove("entries", entry.entryId);
+  for (const entry of entries) {
+    if (entry.kind === "question") releaseAnswer(db, entry.taskId, entry.entryId);
+    db.remove("entries", entry.entryId);
+  }
   for (const row of turns) db.remove("turns", row.turn.turnId);
   db.publish({
     type: "entries_removed",

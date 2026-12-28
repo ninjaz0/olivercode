@@ -280,6 +280,26 @@ test("监视合并通知，重复订阅分别释放，撤信提示手动刷新",
   await assert.rejects(api.read(at), { code: "closed" });
 });
 
+test("方案只在工作目录内新建，保留 Markdown 和换行，冲突时不替换", async (t) => {
+  const { projectDir, api, trust } = await setup(t);
+  const data = {
+    projectDir,
+    path: "方案.md",
+    text: "# 标题\r\n\r\n- **第一步**\r\n",
+    baseHash: null,
+    encoding: "utf8",
+    eol: "crlf",
+  } as const;
+  const saved = await api.write(data);
+  assert.equal(saved.status, "saved");
+  assert.equal((await api.write({ ...data, text: "不同的方案" })).status, "conflict");
+  assert.equal(await readFile(join(projectDir, data.path), "utf8"), data.text);
+  await assert.rejects(api.write({ ...data, path: "../外部.md" }));
+  await assert.rejects(api.write({ ...data, path: "运行.cmd" }));
+  trust.check = async () => false;
+  await assert.rejects(api.write({ ...data, path: "新方案.md" }));
+});
+
 test("分段读绑定根目录、文件和版本，替换、撤信和关闭会作废", async (t) => {
   const { at, file, trust, api } = await setup(t);
   const bytes = Buffer.alloc(1048599, 6);

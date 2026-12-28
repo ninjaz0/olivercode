@@ -52,7 +52,13 @@ function HistoryRow({ run, now, clock }: Time & { run: ScheduleRun }) {
   const exists = useApp((s) => !!taskId && s.tasks.has(taskId));
   const skipped = state === "missed" || state === "skipped";
   const canOpen =
-    taskId && exists && !skipped && run.startedAt !== undefined && run.reason !== "confirming";
+    taskId &&
+    exists &&
+    !skipped &&
+    (run.startedAt !== undefined ||
+      run.reason?.startsWith("queue_") ||
+      run.reason === "enqueued") &&
+    run.reason !== "confirming";
   const at = run.startedAt ?? run.dueAt;
   const when = historyDate(at, now, clock);
   const line = label(historyLine(run));

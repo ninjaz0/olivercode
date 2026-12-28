@@ -88,7 +88,8 @@ export const FilesApi = {
         encoding: TextEncoding,
         eol: z.enum(["lf", "crlf"]),
         // Hash from read. Saving fails with "conflict" when the file has changed since.
-        baseHash: id,
+        // null means create a Markdown document in the root only if still absent.
+        baseHash: id.nullable(),
       }),
       output: z.discriminatedUnion("status", [
         z.object({ status: z.literal("saved"), hash: id }),

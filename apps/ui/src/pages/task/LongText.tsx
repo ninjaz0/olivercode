@@ -1,7 +1,16 @@
-import { createContext, type ReactNode, useContext, useMemo, useState } from "react";
+import {
+  createContext,
+  type ReactNode,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from "react";
+import { direction } from "./direction.ts";
 import { t } from "./text.ts";
 
 export const FindText = createContext<{ term: string; occurrence: number } | undefined>(undefined);
+export const QuotePage = createContext<number | undefined>(undefined);
 const size = 16384;
 export function LongText({
   text,
@@ -24,6 +33,10 @@ export function LongText({
     }
     return pos;
   }, [target, text]);
+  const useChunk = useContext(QuotePage);
+  useLayoutEffect(() => {
+    if (useChunk !== undefined) setPage(useChunk);
+  }, [useChunk]);
   const at = position >= 0 ? Math.floor(position / size) : Math.min(pages - 1, page);
   function start(index: number) {
     const i = index * size;
@@ -45,7 +58,11 @@ export function LongText({
           {t.next}
         </button>
       </div>
-      <div style={{ whiteSpace: "pre-wrap" }}>
+      <div
+        dir={direction(text.slice(start(at), start(at + 1)))}
+        data-chunk={at}
+        style={{ whiteSpace: "pre-wrap" }}
+      >
         {position >= 0 && target ? (
           <>
             {text.slice(start(at), position)}

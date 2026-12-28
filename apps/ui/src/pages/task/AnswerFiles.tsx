@@ -1,17 +1,28 @@
 import type { Question } from "@olivercode/contracts";
-import { type ClipboardEvent, useRef, useState } from "react";
+import { type ClipboardEvent, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../../app/client.tsx";
 import { useSettings } from "../../app/settings.tsx";
 import { imagePart, pathPart } from "../../composer/attachments.ts";
-import type { Part } from "../../composer/draft.ts";
+import type { DraftStore } from "../../composer/draft.ts";
 import { problem } from "../../composer/limits.ts";
-import { errorText, words } from "../../composer/text.ts";
+import { draftWarning, errorText, lostImage, words } from "../../composer/text.ts";
 import { Button, IconButton } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { t } from "./text.ts";
-export function useAnswerFiles(accepts: Question["accepts"]) {
+export function useAnswerFiles(accepts: Question["accepts"], draft: DraftStore) {
   const picker = useRef<HTMLInputElement>(null);
-  const [parts, setParts] = useState<Part[]>([]);
+  const { parts } = useSyncExternalStore(draft.subscribe, draft.get);
+  const [loading, setLoading] = useState(!!accepts);
+  useEffect(() => {
+    let active = true;
+    void draft.ready.then(() => {
+      if (active) setLoading(false);
+    });
+    return () => {
+      active = false;
+      void draft.flush();
+    };
+  }, [draft]);
   const [reading, preparing] = useState(false);
   const { shell } = useClient();
   const { settings } = useSettings();
@@ -33,7 +44,7 @@ export function useAnswerFiles(accepts: Question["accepts"]) {
       }
       const issue = problem(next);
       if (issue) toast(issue);
-      else setParts(next);
+      else draft.patch({ parts: next });
     } catch (e) {
       toast(errorText(e, words.attachmentError));
     } finally {
@@ -49,10 +60,15 @@ export function useAnswerFiles(accepts: Question["accepts"]) {
   }
   return {
     parts,
-    reading,
+    reading: reading || loading,
     paste,
     controls: accepts && (
-      <div className="f oc-answer-files">
+      <fieldset className="f oc-answer-files" disabled={reading || loading}>
+        {(draft.failed || draft.missing) && (
+          <span className="rd" role="alert">
+            {draft.failed ? draftWarning : lostImage}
+          </span>
+        )}
         {accepts.files && (
           <Button size="sm" onClick={() => void add()}>
             {t.answerFile}
@@ -84,11 +100,11 @@ export function useAnswerFiles(accepts: Question["accepts"]) {
               size="sm"
               label={`${words.remove} ${p.label}`}
               icon="x"
-              onClick={() => setParts(parts.filter((x) => x !== p))}
+              onClick={() => draft.patch({ parts: parts.filter((x) => x !== p) })}
             />
           </span>
         ))}
-      </div>
+      </fieldset>
     ),
   };
 }

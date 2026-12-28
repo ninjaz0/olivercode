@@ -2,6 +2,7 @@ import {
   type AppClient,
   type AppSettings,
   type Attachment,
+  type Citation,
   copyPreferences,
   type DraftBody,
   type DraftResult,
@@ -16,7 +17,7 @@ import { words } from "./text.ts";
 
 export type Part =
   | { id: string; label: string; file: Attachment; bytes?: number; paste?: string; original?: File }
-  | { id: string; label: string; reference: string };
+  | { id: string; label: string; reference: string; source?: Citation; comment?: string };
 export function attachment(file: Attachment, label?: string): Part {
   return {
     id: crypto.randomUUID(),
@@ -39,6 +40,7 @@ interface Draft extends Content {
   agentId?: string;
   settings: Settings;
   permission?: PermissionMode;
+  permissionDir?: string;
   plan?: boolean;
   sideId?: string | null;
   multi?: string[];
@@ -186,15 +188,22 @@ export class DraftStore {
   }
   failed = false;
   missing = false;
-  constructor(client?: AppClient, slot?: string, side = false) {
+  retired = false;
+  retire() {
+    this.retired = true;
+    this.save?.cancel();
+    this.state = { ...content(), stack: [], settings: {} };
+  }
+  constructor(client?: AppClient, slot?: string, side = false, question?: string) {
     if (!client) return;
     const taskId = side && slot ? JSON.parse(slot)[0] : slot;
     this.save = new Autosave(
       client.engine,
       taskId,
-      side ? `side${slot}` : "main",
+      question ? `answer/${question}` : side ? `side${slot}` : "main",
       () => serialize(this.state, this.beforeEdit),
       (r, edited) => {
+        if (this.retired) return;
         const { state, before, missing } = deserialize(r);
         this.missing = missing;
         if (edited) {
@@ -263,6 +272,7 @@ export class DraftStore {
     else if (onMount) this.focusOnMount = true;
   }
   patch(value: Partial<Draft>) {
+    if (this.retired) return;
     const empty = value.text !== undefined && !value.text.trim();
     if (empty || value.editing || value.existingCopy || value.base || value.place === "folder")
       this.prepared?.cancel();
@@ -448,6 +458,8 @@ export class DraftStore {
         ...content(),
         plan: undefined,
         setup: undefined,
+        permission: undefined,
+        permissionDir: undefined,
         existingCopy: undefined,
         place: undefined,
         placeDir: undefined,

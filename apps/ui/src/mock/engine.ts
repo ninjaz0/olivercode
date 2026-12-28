@@ -1,3 +1,4 @@
+import { contextInfo } from "@olivercode/contracts";
 // Browser-only fixtures. Commands change this in-memory projection, never the host.
 
 import {
@@ -37,7 +38,7 @@ import { exampleAnswer, sales } from "../render/sample.ts";
 import { helperScenes } from "./delegates.ts";
 import { mockDrafts } from "./drafts.ts";
 import { mockPage } from "./pages.ts";
-import { usageMock } from "./usage.ts";
+import { quotaCheckMock, usageMock } from "./usage.ts";
 
 type Distribute<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = Distribute<EngineEvent>;
@@ -117,6 +118,7 @@ function agent(agentId: string, names: string[], left?: number, weekly?: number)
       ? { kind: "unknown" }
       : {
           kind: "known",
+          plan: agentId === "codex" ? "Plus" : "Pro",
           pools: [
             {
               poolId: "main",
@@ -360,7 +362,8 @@ export class MockEngine implements EnginePort {
       (failure === "timeout" || failure === "startup_timeout" || failure === "not_installed")
     )
       this.loginError = failure;
-    const limited = scene === "limit" || scene === "popswap";
+    const check = quotaCheckMock(scene);
+    const limited = scene === "limit" || scene === "popswap" || !!check;
     for (const a of [
       agent("codex", ["GPT-6.3 Astra", "GPT-6.1 Sol"], limited ? 0 : 62, 81),
       agent("claude", ["Opus 5.6", "Sonnet 5.5", "Haiku 5.5"], 28, 70),
@@ -637,7 +640,8 @@ export class MockEngine implements EnginePort {
             }
           : {}),
         folderMissing: scene === "lost",
-        resetsAt: limited ? new Date(now + 150 * minute).toISOString() : undefined,
+        resetsAt: limited ? new Date(now + (check ? -2 : 150) * minute).toISOString() : undefined,
+        ...check,
       },
       backup ? 2 : 38,
     );
@@ -1490,6 +1494,10 @@ export class MockEngine implements EnginePort {
   private query(q: Query): Response {
     const { type } = q;
     switch (type) {
+      case "context_info": {
+        const c = this.conversation(q.taskId);
+        return contextInfo(c.entries, c.turns, [], q.offset, q.entryId);
+      }
       case "reply": {
         const { entries } = this.conversation(q.taskId);
         const e = entries.find((x) => x.entryId === q.entryId);
@@ -2471,13 +2479,28 @@ export class MockEngine implements EnginePort {
   }
   private branch(c: Conversation, cmd: Extract<Command, { type: "branch" }>) {
     const { task: t } = c;
-    if (t.sideOf) throw new Error("unsupported");
-    if (!cmd.copy) this.checkWorkspace(t);
+    if (!!t.sideOf !== !!cmd.sideProject) throw new Error("unsupported");
+    if (
+      cmd.sideProject &&
+      (!this.project(cmd.sideProject).trusted ||
+        t.state !== "completed" ||
+        !cmd.entryId ||
+        cmd.copy)
+    )
+      throw new Error("untrusted_project");
+    if (!cmd.copy && !t.sideOf) this.checkWorkspace(t);
     if (this.conversations.has(cmd.newTaskId)) throw new Error("invalid_transition");
     const end = cmd.entryId
       ? c.entries.findIndex((e) => e.entryId === cmd.entryId)
-      : c.entries.length - 1;
-    if (end < 0 && cmd.entryId) throw new Error("not_found");
+      : cmd.completedOnly
+        ? c.entries.findLastIndex(
+            (e) =>
+              e.kind === "message" &&
+              e.role === "assistant" &&
+              c.turns.some((r) => r.turnId === e.turnId && r.state === "completed" && !r.undone),
+          )
+        : c.entries.length - 1;
+    if (end < 0 && (cmd.entryId || cmd.completedOnly)) throw new Error("not_found");
     const now = Date.now();
     const task = Task.parse({
       taskId: cmd.newTaskId,
@@ -2491,10 +2514,10 @@ export class MockEngine implements EnginePort {
       configOptions: t.configOptions,
       quota: t.quota,
       title: `${t.title}（另一份）`,
-      forkedFrom: t.taskId,
-      projectDir: t.projectDir,
-      workDir: t.workDir,
-      workspace: t.workspace,
+      forkedFrom: t.sideOf ?? t.taskId,
+      projectDir: cmd.sideProject ?? t.projectDir,
+      workDir: cmd.sideProject ?? t.workDir,
+      workspace: cmd.sideProject ? { kind: "folder" } : t.workspace,
       ...(cmd.copy ? this.copy(t.projectDir, cmd.copy, "ready") : {}),
     });
     const entries = c.entries

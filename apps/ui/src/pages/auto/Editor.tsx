@@ -5,6 +5,7 @@ import type {
   ScheduleDraft,
   Tool,
 } from "@olivercode/contracts";
+import { ConditionCommand, effectiveSettings, limitPermission } from "@olivercode/contracts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
@@ -54,7 +55,7 @@ export function Editor({
   const { job, route, toolId } = editing;
   const client = useClient();
   const toast = useToast();
-  const { settings } = useSettings();
+  const { settings, permissionCeiling } = useSettings();
   const projects = useApp((s) => s.projects);
   const agents = useApp((s) => s.agents);
   const candidates = [...agents.values()].map((a) => a.status).filter(usable);
@@ -70,14 +71,35 @@ export function Editor({
       recent.find((p) => p.trusted)?.projectDir ??
       "",
   );
+  const defaults = effectiveSettings(settings, projectDir);
   const [agentId, setAgent] = useState(
-    () => job?.agentId ?? from?.agentId ?? settings.newTask.agentId ?? candidates[0]?.agentId ?? "",
+    () => job?.agentId ?? from?.agentId ?? defaults.agentId ?? candidates[0]?.agentId ?? "",
   );
-  const [permission, setPermission] = useState<PermissionMode>(job?.permission ?? "ask");
+  const [requested, setPermission] = useState<PermissionMode>(job?.permission ?? "ask");
+  const permission = limitPermission(requested, permissionCeiling);
   const [prompt, setPrompt] = useState(job?.work.kind === "text" ? job.work.text : "");
   const [name, setName] = useState(titleOf(job) ?? "");
   const [when, setWhen] = useState(() => timeFields(job?.cadence, now));
   const [mode, setMode] = useState<Schedule["mode"]>(job?.mode ?? "new");
+  const [target, setTarget] = useState(job?.targetTaskId ?? "");
+  const [policy, setPolicy] = useState<Schedule["busyPolicy"]>(job?.busyPolicy ?? "skip");
+  const [condition, setCondition] = useState(job?.condition);
+  const tasks = useApp((s) => s.tasks);
+  const targets = useMemo(
+    () =>
+      [...tasks.values()].filter(
+        (t) =>
+          t.projectDir === projectDir &&
+          t.workDir === projectDir &&
+          t.agentId === agentId &&
+          !t.sideOf &&
+          t.workspace.kind === "folder" &&
+          t.box !== "archived" &&
+          (!t.scheduleId || t.scheduleId === job?.scheduleId),
+      ),
+    [tasks, projectDir, agentId, job?.scheduleId],
+  );
+  const selected = targets.find((t) => t.taskId === target);
   const [quiet, setQuiet] = useState(job?.quiet ?? false);
   const [catchUp, setCatchUp] = useState(job?.catchUp ?? true);
   const [tool, setTool] = useState<Tool>();
@@ -175,6 +197,9 @@ export function Editor({
       }, appText.pickFailed);
   }
   function save(confirmed = false) {
+    if (condition !== undefined && !ConditionCommand.safeParse(condition).success)
+      return setError(text.conditionEmpty);
+    if (mode !== "new" && target && !selected) return setError(text.targetGone);
     if (!projectDir) return setError(text.folder);
     if (!agent) return setError(text.noAgent);
     if (typeof cadence === "string") return setError(cadence);
@@ -194,9 +219,20 @@ export function Editor({
       permission,
       cadence,
       mode,
+      busyPolicy:
+        mode === "new" ? "skip" : mode === "fresh" && policy === "next_step" ? "next_turn" : policy,
+      targetTaskId: mode !== "new" && target ? target : undefined,
+      condition,
       quiet,
       catchUp,
-      modelId: job?.agentId === agentId ? job.modelId : undefined,
+      modelId:
+        mode !== "new" && selected
+          ? selected.modelId
+          : job?.agentId === agentId
+            ? job.modelId
+            : defaults.agentId === agentId
+              ? defaults.modelId
+              : undefined,
       settings: job?.agentId === agentId ? job.settings : {},
     };
     setTrust(false);
@@ -364,6 +400,7 @@ export function Editor({
                   onChange={(e) => change(() => setPermission(e.target.value as PermissionMode))}
                 >
                   {options(permissions)
+                    .filter((p) => limitPermission(p.value, permissionCeiling) === p.value)
                     .filter(
                       (p) =>
                         p.value !== "auto" ||
@@ -391,6 +428,85 @@ export function Editor({
               />
             </div>
           </div>
+          {mode !== "new" && (
+            <>
+              <div className="sr auto-where">
+                <span>
+                  {text.binding}
+                  <small>{mode === "fresh" ? text.freshHint : target ? text.fixedHint : ""}</small>
+                </span>
+                <div className="v">
+                  <label className="btn sm">
+                    <span className="el">
+                      <bdi>
+                        {target
+                          ? selected
+                            ? label(selected.title)
+                            : text.targetGone
+                          : text.firstTask}
+                      </bdi>
+                    </span>
+                    <Icon name="cd" size="xs" />
+                    <select
+                      aria-label={text.binding}
+                      value={target}
+                      onChange={(e) => change(() => setTarget(e.target.value))}
+                    >
+                      <option value="">{text.firstTask}</option>
+                      {target && !selected && (
+                        <option value={target} disabled>
+                          {text.targetGone}
+                        </option>
+                      )}
+                      {targets.map((t) => (
+                        <option key={t.taskId} value={t.taskId}>
+                          {label(t.title)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+              </div>
+              <div className="sr">
+                {text.busy}
+                <div className="v">
+                  <Segmented
+                    size="sm"
+                    label={text.busy}
+                    options={options(text.policies).filter(
+                      (p) => mode !== "fresh" || p.value !== "next_step",
+                    )}
+                    value={mode === "fresh" && policy === "next_step" ? "next_turn" : policy}
+                    onChange={(v) => change(() => setPolicy(v))}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+          <div className="sr">
+            {text.condition}
+            <div className="v">
+              <Toggle
+                label={text.condition}
+                checked={condition !== undefined}
+                onChange={(v) => change(() => setCondition(v ? "" : undefined))}
+              />
+            </div>
+          </div>
+          {condition !== undefined && (
+            <div className="sr auto-condition">
+              <input
+                className="fld m"
+                value={condition}
+                maxLength={2048}
+                spellCheck={false}
+                aria-label={text.conditionHint}
+                placeholder={text.conditionHint}
+                onChange={(e) => change(() => setCondition(e.target.value))}
+              />
+              <small>{text.askBefore}</small>
+            </div>
+          )}
           <div className="sr">
             {text.quiet}
             <div className="v">

@@ -11,7 +11,7 @@ export const kindNames = {
   every: "每隔",
   once: "一次",
 } satisfies Record<Cadence["kind"], string>;
-export const modes = { new: "每次新开一个", same: "接着同一个任务" };
+export const modes = { new: "每次新开一个", same: "接着同一个任务", fresh: "固定任务，每次新会话" };
 export const states = {
   running: "在做",
   waiting: "等你",
@@ -22,6 +22,17 @@ export const states = {
 } satisfies Record<ScheduleRun["state"], string>;
 const reasons: Record<string, string> = {
   ...problems,
+  condition_unmet: "条件没通过，这次没做",
+  condition_changed: "文件夹或命令变了，请重新确认",
+  condition_timeout: "检查条件超过 60 秒，已停止",
+  condition_overflow: "检查条件时输出太多，已停止",
+  condition_interrupted: "检查条件时中断了，请核对后再试",
+  condition_failed: "条件命令没能运行，请检查命令和文件夹",
+  checking: "正在检查条件",
+  enqueued: "已排队，等任务有空再发",
+  queue_paused: "排队已暂停，请到任务里确认发送",
+  queue_uncertain: "不确定消息是否送达，请到任务里核对",
+  queue_removed: "已从队列移除，这次没做",
   task_busy: "上一次还没做完，这次跳过了",
   login_required: "请先在设置里登录这个 AI",
   quota_exhausted: "额度用完了，恢复后可以再试",
@@ -77,6 +88,20 @@ export const text = {
   time: "时间",
   where: "在哪做",
   mode: "做的时候",
+  binding: "固定到",
+  firstTask: "第一次做时新建",
+  targetGone: "目标不可用，请重新选择",
+  bound: "这个任务已有定时安排，请换一个",
+  busy: "任务正忙时",
+  policies: { skip: "跳过", next_turn: "排队", next_step: "下一步插话" },
+  condition: "先检查条件",
+  conditionHint: "填一行命令，返回 0 才做",
+  conditionEmpty: "请输入一行不含隐藏字符的命令",
+  conditionDenied: "没有同意运行命令，定时任务还没保存。",
+  freshHint: "保留历史，每次从新会话开始。删除任务会一并删除定时安排。",
+  fixedHint: "删除固定的任务会一并删除定时安排。",
+  askBefore: "保存时要确认命令和文件夹。每次最多 60 秒，输出最多 64 KB。",
+
   quiet: "没什么事就不提醒",
   catchUp: "错过了就补做最近一次",
   soon: "接下来",
@@ -137,6 +162,10 @@ export function reasonLabel(run: ScheduleRun) {
 }
 export function errorLabel(error: unknown, fallback: string) {
   const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  if (code === "cancelled" || code === "access_denied") return text.conditionDenied;
+  if (code === "target_bound") return text.bound;
+  if (code === "task_changed") return text.targetGone;
+  if (code === "target_archived") return problems.target_archived;
   if (code === "past_time") return text.future;
   if (code === "schedule_pending") return text.pending;
   if (code === "not_found") return text.noJob;

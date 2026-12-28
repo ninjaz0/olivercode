@@ -110,7 +110,8 @@ test("仅报告实际可连接的回环网址，跨片段和颜色标记识别",
 });
 
 async function until(condition: () => boolean | Promise<boolean>) {
-  for (let i = 0; i < 200; i++) {
+  // A busy Windows machine can take several seconds just to open PowerShell.
+  for (let i = 0; i < 800; i++) {
     if (await condition()) return;
     await delay(25);
   }

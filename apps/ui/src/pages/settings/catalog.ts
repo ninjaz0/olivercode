@@ -22,6 +22,7 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
       ["wt", "fork"],
       ["back", "undo"],
       ["diff", "diff"],
+      ["project", "folder"],
       ["proj", "folder"],
     ],
   },
@@ -36,6 +37,7 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
     group: w.other,
     items: [
       ["arc", "box"],
+      ["health", "shield"],
       ["mnt", "tool"],
       ["about", "info"],
     ],

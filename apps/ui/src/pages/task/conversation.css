@@ -244,6 +244,20 @@
 .oc-quote .btn {
   background: transparent;
 }
+.oc-branch-actions {
+  justify-content: space-between;
+  min-width: 0;
+  flex: none;
+}
+.oc-branch-actions > .oc-source {
+  min-width: 0;
+  flex: 1;
+  justify-content: flex-start;
+}
+.oc-branch-actions > .btn {
+  margin-inline-end: 12px;
+  flex: none;
+}
 .oc-quote .btn:hover {
   background: var(--bg2);
 }
@@ -304,4 +318,100 @@
 }
 .oc-trimmed .n {
   flex: none;
+}
+.oc-side-project {
+  gap: 12px;
+  margin-block-start: 12px;
+}
+.oc-side-project > select {
+  flex: 1;
+  min-width: 0;
+}
+.oc-citation {
+  gap: 6px;
+  max-width: min(100%, 420px);
+  min-width: 0;
+}
+.att .oc-citation .btn,
+.att.oc-citation .btn {
+  max-width: 38%;
+  min-width: 56px;
+}
+.oc-opinion {
+  padding: 12px;
+}
+.oc-opinion blockquote {
+  margin: 0 0 10px;
+  border-inline-start: 3px solid var(--line);
+  padding-inline-start: 10px;
+  max-height: 160px;
+  white-space: pre-wrap;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.oc-opinion textarea {
+  width: 100%;
+  resize: vertical;
+}
+::highlight(quote) {
+  background: Highlight;
+  color: HighlightText;
+}
+.sheet.oc-context-info {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: 80vh;
+  overflow: auto;
+  padding: 20px;
+}
+.oc-context-info > * {
+  flex-shrink: 0;
+}
+.oc-context-info > .f {
+  gap: 6px;
+}
+.oc-context-info .n {
+  gap: 12px;
+}
+.oc-context-info .n span:last-child {
+  min-width: 82px;
+  text-align: end;
+}
+.oc-excerpt {
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 32vh;
+  overflow: auto;
+}
+.oc-say [dir] {
+  text-align: start;
+  unicode-bidi: isolate;
+}
+.oc-say :is(pre, code),
+.oc-say .oc-link[title] {
+  unicode-bidi: isolate;
+}
+.oc-say blockquote:is(.oc-alert-note, .oc-alert-warning) {
+  border-radius: 8px;
+  padding: 8px 12px;
+  border-left: 0;
+  border-inline-start: 3px solid currentColor;
+}
+.oc-say blockquote.oc-alert-warning {
+  color: var(--amberink);
+  background: var(--amberbg);
+}
+.oc-say blockquote.oc-alert-note {
+  color: var(--blueink);
+  background: var(--bluebg);
+}
+.oc-scroll .me .oc-say {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+.oc-plan > .dh {
+  flex-wrap: wrap;
+  height: auto;
+  min-height: 36px;
 }

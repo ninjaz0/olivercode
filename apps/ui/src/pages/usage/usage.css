@@ -1,3 +1,49 @@
+.sheet.usage-year {
+  padding: 0;
+  overflow: auto;
+}
+.usage-wrap {
+  padding: 26px 24px 22px;
+  color: var(--on-btn);
+  background: var(--btn);
+  display: grid;
+  gap: 2px;
+}
+.usage-wrap > b {
+  font-size: 64px;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 20px;
+}
+.usage-grid span {
+  background: color-mix(in srgb, var(--on-btn) 14%, transparent);
+  border-radius: 12px;
+  padding: 9px 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.usage-grid b {
+  display: block;
+  font-size: 17px;
+}
+.usage-ranking {
+  padding: 16px 22px 6px;
+  display: grid;
+  gap: 8px;
+}
+.usage-ranking .f {
+  gap: 10px;
+}
+.usage-year .bs {
+  margin: 0;
+  padding: 14px 16px 16px;
+  align-items: center;
+}
 .usage-page .pb {
   padding: 16px 20px 26px;
 }
@@ -20,6 +66,11 @@
 }
 .usage-quotas .gp {
   padding: 14px 16px;
+  min-width: 0;
+}
+.usage-check .bl {
+  max-width: 100%;
+  text-align: left;
 }
 .usage-quotas .f {
   gap: 10px;
@@ -116,4 +167,24 @@
 }
 .usage-explain {
   margin-top: 8px;
+}
+.usage-page .ph {
+  flex-wrap: wrap;
+  gap: 8px;
+  height: auto;
+  min-height: 46px;
+  padding-block: 8px;
+}
+.usage-choices {
+  max-height: 48vh;
+  overflow: auto;
+}
+.usage-choices label {
+  gap: 9px;
+  padding: 9px 4px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.usage-choices input {
+  accent-color: var(--blue);
 }

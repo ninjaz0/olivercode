@@ -115,6 +115,7 @@ export function useHistory(taskId: string) {
       } finally {
         if (token === seq.current) busy.current = false;
       }
+      return token === seq.current;
     },
     [engine, taskId, view],
   );

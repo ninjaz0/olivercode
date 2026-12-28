@@ -22,7 +22,13 @@ export type AgentEvent =
   | { type: "suggestion"; text?: string }
   | { type: "child_updated"; child: NativeHelper }
   | { type: "commands"; commands: AgentCommand[] }
-  | { type: "message"; role: "assistant" | "thought"; text: string; messageId?: string }
+  | {
+      type: "message";
+      role: "assistant" | "thought";
+      text: string;
+      messageId?: string;
+      background?: boolean;
+    }
   | (ToolDetails & {
       type: "tool";
       toolCallId: string;
@@ -56,6 +62,7 @@ export type ToolBinding = () => Promise<
   | undefined
 >;
 export interface Agent {
+  readonly processId?: number;
   accountDigest?(): string | undefined;
   checkSession?(sessionId: string, approval?: string): string | undefined;
   bindTools?(binding: ToolBinding): void;

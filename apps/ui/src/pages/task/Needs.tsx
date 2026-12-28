@@ -497,15 +497,21 @@ function Status({ task }: { task: Task }) {
             {(action === "switch" || action === "continueOrSwitch") && switchAgent}
             {(action === "continue" || action === "continueOrSwitch") && resume}
             {action === "context" && (
-              <Button
-                kind="primary"
-                disabled={pending}
-                onClick={() =>
-                  compact ? send({ type: "compact", taskId }) : go({ page: "new", projectDir })
-                }
-              >
-                {compact ? t.compact : t.newChat}
-              </Button>
+              <>
+                {compact && (
+                  <Button disabled={pending} onClick={() => send({ type: "compact", taskId })}>
+                    {t.compact}
+                  </Button>
+                )}
+                <Button
+                  kind="primary"
+                  disabled={pending}
+                  title={t.rebuildHint}
+                  onClick={() => send({ type: "continue", taskId })}
+                >
+                  {t.rebuild}
+                </Button>
+              </>
             )}
             {action === "rephrase" && (
               <Button kind="primary" disabled={pending} onClick={rephrase}>
@@ -640,7 +646,12 @@ export function Needs({ task }: { task: Task }) {
         <ApprovalCard key={entry.entryId} task={task} approval={entry.approval} />
       )}
       {entry?.kind === "question" && (
-        <QuestionCard key={entry.entryId} task={task} question={entry.question} />
+        <QuestionCard
+          key={entry.entryId}
+          entryId={entry.entryId}
+          task={task}
+          question={entry.question}
+        />
       )}
       {queue?.map((m) => (
         <QueueItem key={m.queueId} message={m} />

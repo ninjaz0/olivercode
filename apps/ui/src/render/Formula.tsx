@@ -161,7 +161,13 @@ export function useFormatted(text: string) {
         typeof children === "string" && Object.hasOwn(terms, children)
           ? terms[children]
           : undefined;
-      return term ? <Formula term={term} /> : <code className="m">{children}</code>;
+      return term ? (
+        <Formula term={term} />
+      ) : (
+        <code className="m" dir="ltr">
+          {children}
+        </code>
+      );
     }
     function page(start: number, end: number) {
       return expressionPage(text, terms, start, end).map((item) =>

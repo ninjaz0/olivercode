@@ -54,6 +54,10 @@ async function receive(data: unknown) {
   }
   const backend = await opening;
   if (!backend) throw new Error("not_initialized");
+  if (message.type === "power") {
+    backend.power(message.power);
+    return;
+  }
   const grants = message.type === "secret" ? {} : message.grants;
   const run = respond(message.call, (call) => backend.dispatch(call, grants)).then((reply) =>
     send({ type: "reply", id: message.id, reply }),

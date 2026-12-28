@@ -3,10 +3,12 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useClient } from "../../app/client.tsx";
 import { useApp, useStore } from "../../app/store.ts";
+import { draftFor } from "../../composer/draft.ts";
 import { Button, Icon } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
-import { askAbout, quote, workspaceReady } from "./side.ts";
+import { citeRange, pasteQuote, quoted } from "./citations.ts";
+import { askAbout, sideThread, workspaceReady } from "./side.ts";
 import { t } from "./text.ts";
 
 function selected(view: HTMLElement) {
@@ -15,13 +17,17 @@ function selected(view: HTMLElement) {
   const range = selection.getRangeAt(0);
   const first = range.startContainer;
   const body = (first instanceof Element ? first : first.parentElement)?.closest(
-    ".oc-answer .oc-say",
+    "[data-source] .oc-say",
   );
-  if (!body?.contains(range.endContainer) || !view.contains(body)) return;
-  const text = selection.toString().trim();
+  if (
+    !body?.contains(range.endContainer) ||
+    (!view.contains(body) && !body.closest(".oc-side-log"))
+  )
+    return;
+  const text = citeRange(body, range);
   if (!text) return;
   const rect = range.getBoundingClientRect();
-  const history = view.getBoundingClientRect();
+  const history = (body.closest(".oc-side-log") ?? view).getBoundingClientRect();
   const answer = body.getBoundingClientRect();
   if (!rect.height || rect.bottom < history.top || rect.top > history.bottom) return;
   // Leave every line of the answer readable, including when the selection spans the viewport.
@@ -33,6 +39,7 @@ function selected(view: HTMLElement) {
         : Math.max(4, history.top - 43);
   return {
     text,
+    side: !!body.closest(".oc-side-log"),
     top,
     left: Math.max(6, Math.min(rect.left, history.right - 196, innerWidth - 196)),
   };
@@ -71,7 +78,9 @@ export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLE
         e.stopImmediatePropagation();
         close();
         window.getSelection()?.removeAllRanges();
-        quote(client, task.taskId, selection.text);
+        draftFor(client, task.taskId).add(
+          quoted(selection.text, selection.side ? t.sideReply : t.quote),
+        );
       } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
@@ -82,6 +91,14 @@ export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLE
         bar.querySelector("button")?.focus({ preventScroll: true });
       }
     }
+    function paste(e: ClipboardEvent) {
+      if (!(e.target instanceof HTMLTextAreaElement)) return;
+      if (e.target.closest(".oc-composer")) pasteQuote(e, draftFor(client, task.taskId));
+      if (e.target.closest(".oc-side-input"))
+        pasteQuote(e, sideThread(client, task, store.get().sides).draft);
+      if (e.defaultPrevented) e.stopPropagation();
+    }
+    document.addEventListener("paste", paste, true);
     document.addEventListener("selectionchange", update);
     document.addEventListener("pointerdown", down, true);
     window.addEventListener("keydown", key, true);
@@ -89,20 +106,21 @@ export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLE
     el.addEventListener("scroll", close);
     return () => {
       cancelAnimationFrame(frame);
+      document.removeEventListener("paste", paste, true);
       document.removeEventListener("selectionchange", update);
       document.removeEventListener("pointerdown", down, true);
       window.removeEventListener("keydown", key, true);
       window.removeEventListener("resize", close);
       el.removeEventListener("scroll", close);
     };
-  }, [enabled, view, keys, client, task.taskId]);
+  }, [enabled, view, keys, client, store, task]);
   if (!value || !enabled) return null;
   function applySelection(toSide: boolean) {
     if (!value) return;
     setValue(undefined);
     window.getSelection()?.removeAllRanges();
     if (toSide) askAbout(client, task, store.get().sides, value.text);
-    else quote(client, task.taskId, value.text);
+    else draftFor(client, task.taskId).add(quoted(value.text, value.side ? t.sideReply : t.quote));
   }
   return createPortal(
     <div className="ly">
@@ -123,7 +141,7 @@ export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLE
           <Icon name="quote" size="s" />
           {t.quote}
         </Button>
-        {side && (
+        {side && !value.side && (
           <Button
             size="sm"
             onMouseDown={(e) => e.preventDefault()}

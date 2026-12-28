@@ -15,9 +15,12 @@ import { toolIcon } from "../app/Search.tsx";
 import { useApp } from "../app/store.ts";
 import { Icon } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
+import { openContext } from "../pages/task/ContextSheet.tsx";
 import { attachment, type DraftStore } from "./draft.ts";
+import { localCommand } from "./local.ts";
 import { agentIcon, baseName, triggerAt } from "./model.ts";
 import { words } from "./text.ts";
+import { useLocalCommand } from "./useLocalCommand.ts";
 
 interface Item {
   id: string;
@@ -61,6 +64,7 @@ export function useSuggestions({
   logout,
   dismiss,
 }: Args) {
+  const command = useLocalCommand({ task, draft, plan, side, dismiss });
   const id = useId();
   const client = useClient();
   const state = draft.get();
@@ -183,9 +187,9 @@ export function useSuggestions({
         info: words.goalHint,
         choose: () => draft.insert(`/${words.goal} `),
       });
-    if (side && match(words.side))
+    if (side && match(`${words.side} side btw`))
       extra.push({ id: "side", name: words.side, icon: "msg", info: words.sideHint, choose: side });
-    if (plan && match(words.plan))
+    if (plan && match(`${words.plan} plan`))
       extra.push({
         id: "plan",
         name: words.plan,
@@ -193,7 +197,7 @@ export function useSuggestions({
         info: words.planHint,
         choose: plan,
       });
-    if (branch && match(words.branch))
+    if (branch && match(`${words.branch} fork`))
       extra.push({
         id: "branch",
         name: words.branch,
@@ -219,7 +223,7 @@ export function useSuggestions({
       });
     for (const c of task?.commands ?? []) {
       const name = `/${c.name.replace(/^\//, "")}`;
-      if (/^\/(?:goal|目标|clear|logout|restart)$/i.test(name)) continue;
+      if (/^\/(?:goal|目标|clear|context|side|btw|plan|fork|logout|restart)$/i.test(name)) continue;
       if (match(name + c.description))
         extra.push({
           id: `command-${name}`,
@@ -229,6 +233,14 @@ export function useSuggestions({
           choose: () => draft.insert(`${name} `),
         });
     }
+    if (task && match(`${words.context} context`))
+      extra.unshift({
+        id: "context",
+        name: words.context,
+        icon: "box",
+        info: "/context",
+        choose: () => openContext(task.taskId),
+      });
     if (task && compact && match(words.compact))
       extra.push({
         id: "compact",
@@ -253,6 +265,14 @@ export function useSuggestions({
   if (symbol === "/" && query.toLowerCase() === "clear" && clear) {
     const reset = extra.find((item) => item.id === "reset");
     if (reset) items.splice(0, items.length, reset);
+  }
+  const builtin = symbol === "/" && !state.editing && localCommand(state.text);
+  if (builtin && query) {
+    const exact = extra.find(
+      (x) => x.id === (builtin.action === "fork" ? "branch" : builtin.action),
+    );
+    if (exact) items.splice(0, items.length, { ...exact, choose: command });
+    else items.length = 0;
   }
   const index = Math.min(active, items.length - 1);
   const open = !!trigger;
@@ -285,6 +305,10 @@ export function useSuggestions({
   function pick(i: number) {
     const item = items[i];
     if (!trigger || !item) return;
+    if (item.choose === command) {
+      command();
+      return;
+    }
     dismiss();
     draft.insert("", trigger.from, trigger.to);
     item.choose();
@@ -302,6 +326,7 @@ export function useSuggestions({
   }
   return {
     onKey,
+    command,
     open,
     activeId: open && index >= 0 ? id + index : undefined,
     body:

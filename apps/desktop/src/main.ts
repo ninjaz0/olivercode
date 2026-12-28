@@ -1,9 +1,17 @@
 import { join, resolve } from "node:path";
 import { isRescue, palette, preset } from "@olivercode/appearance";
-import { AppSettings, EngineEvent, SettingsApi, type ShellApi } from "@olivercode/contracts";
+import {
+  AppSettings,
+  EngineEvent,
+  SettingsApi,
+  type ShellApi,
+  safeTitle,
+} from "@olivercode/contracts";
+import { mailbox } from "@olivercode/health/desktop";
 import {
   app,
   BrowserWindow,
+  clipboard,
   dialog,
   Menu,
   nativeTheme,
@@ -43,7 +51,7 @@ app.commandLine.appendSwitch("use-mock-keychain");
 app.commandLine.appendSwitch("password-store", "basic");
 app.enableSandbox();
 declareScheme();
-const log = new LocalLog(dataDir);
+const log = new LocalLog(dataDir, 90);
 const mainWindow = Promise.withResolvers<(route?: ShellEvent) => void>();
 const prompts = promptInbox();
 let closing = false;
@@ -275,6 +283,8 @@ async function start() {
   const host = new Host(config(false), {
     ready(snapshot) {
       settings = snapshot.settings;
+      applyLocal();
+      reportPower();
       system.load(snapshot.tasks);
       applyTheme();
       void log.write("engine_ready");
@@ -282,6 +292,8 @@ async function start() {
     push(push) {
       if (push.service === "settings") {
         settings = SettingsApi.events.parse(push.event).settings;
+        applyLocal();
+        if (!settings.titleStatus && !win.isDestroyed()) win.setTitle(text.app);
         system.refresh();
         applyTheme();
       } else if (push.service === "engine") system.update(EngineEvent.parse(push.event));
@@ -298,6 +310,42 @@ async function start() {
       system.pause();
       recovery.crashed();
     },
+  });
+  let locked = powerMonitor.getSystemIdleState(60) === "locked";
+  function reportPower() {
+    host.power({ locked, battery: powerMonitor.isOnBatteryPower() });
+  }
+  powerMonitor.on("lock-screen", () => {
+    locked = true;
+    reportPower();
+  });
+  powerMonitor.on("unlock-screen", () => {
+    locked = false;
+    reportPower();
+  });
+  powerMonitor.on("on-ac", reportPower);
+  powerMonitor.on("on-battery", reportPower);
+  powerMonitor.on("resume", reportPower);
+  const nativeSession = win.webContents.session;
+  const windows = process.platform === "win32";
+  function applyLocal() {
+    log.retain(settings.health.logDays);
+    const on = (mac || windows) && (settings.health.spellcheck ?? mac);
+    if (nativeSession.isSpellCheckerEnabled() === on) return;
+    nativeSession.setSpellCheckerEnabled(on);
+    if (windows && on) nativeSession.setSpellCheckerLanguages(["en-US"]);
+  }
+  nativeSession.on("spellcheck-dictionary-download-failure", () => {
+    if (!windows || !nativeSession.isSpellCheckerEnabled()) return;
+    nativeSession.setSpellCheckerEnabled(false);
+    void host
+      .call({
+        service: "settings",
+        method: "set",
+        input: { health: { ...settings.health, spellcheck: false } },
+      })
+      .catch(() => {});
+    shell({ type: "spelling_unavailable" });
   });
   const recovery = createRecovery({
     start: () => host.start(),
@@ -435,21 +483,39 @@ async function start() {
   screen.on("display-removed", reposition);
   screen.on("display-metrics-changed", reposition);
   nativeTheme.on("updated", applyTheme);
-  win.webContents.on("page-title-updated", (event) => event.preventDefault());
-  // The page cannot read the clipboard. The system menu pastes on the user's own click.
-  win.webContents.on("context-menu", (_event, { isEditable, editFlags, selectionText }) => {
-    if (!isEditable && !selectionText.trim()) return;
-    const items: Electron.MenuItemConstructorOptions[] = isEditable
-      ? [
-          { role: "cut", label: text.cut, enabled: editFlags.canCut },
-          { role: "copy", label: text.copy, enabled: editFlags.canCopy },
-          { role: "paste", label: text.paste, enabled: editFlags.canPaste },
-          { type: "separator" },
-          { role: "selectAll", label: text.selectAll, enabled: editFlags.canSelectAll },
-        ]
-      : [{ role: "copy", label: text.copy, enabled: editFlags.canCopy }];
-    Menu.buildFromTemplate(items).popup({ window: win });
+  win.webContents.on("page-title-updated", (event, title) => {
+    event.preventDefault();
+    if (!win.isDestroyed() && win.webContents.getURL() === home)
+      win.setTitle(safeTitle(title, settings.titleStatus));
   });
+  // The page cannot read the clipboard. The system menu pastes on the user's own click.
+  win.webContents.on(
+    "context-menu",
+    (_event, { isEditable, editFlags, selectionText, linkURL, dictionarySuggestions }) => {
+      const address = mailbox(linkURL, selectionText);
+      if (!isEditable && !selectionText.trim() && !address) return;
+      const items: Electron.MenuItemConstructorOptions[] = isEditable
+        ? [
+            { role: "cut", label: text.cut, enabled: editFlags.canCut },
+            { role: "copy", label: text.copy, enabled: editFlags.canCopy },
+            { role: "paste", label: text.paste, enabled: editFlags.canPaste },
+            { type: "separator" },
+            { role: "selectAll", label: text.selectAll, enabled: editFlags.canSelectAll },
+          ]
+        : [{ role: "copy", label: text.copy, enabled: editFlags.canCopy }];
+      if (address)
+        items.unshift({ label: text.copyAddress, click: () => clipboard.writeText(address) });
+      if (isEditable && nativeSession.isSpellCheckerEnabled() && dictionarySuggestions.length)
+        items.unshift(
+          ...dictionarySuggestions.slice(0, 5).map((word) => ({
+            label: word.replaceAll("&", "&&"),
+            click: () => win.webContents.replaceMisspelling(word),
+          })),
+          { type: "separator" },
+        );
+      Menu.buildFromTemplate(items).popup({ window: win });
+    },
+  );
   win.webContents.on("render-process-gone", () => {
     void log.write("renderer_failed");
     preview.close();

@@ -8,12 +8,14 @@ import { helpersMock } from "./delegates.ts";
 import { MockEngine } from "./engine.ts";
 import { filesMock } from "./files.ts";
 import { gitMock } from "./git.ts";
+import { healthMock } from "./health.ts";
 import { schedulesMock } from "./schedules.ts";
 import { setupMock } from "./setup.ts";
 import { shellMock } from "./shell.ts";
 import { speechMock } from "./speech.ts";
 import { terminalMock } from "./terminal.ts";
 import { toolsMock } from "./tools.ts";
+import { usageService } from "./usage.ts";
 
 export function sceneRoute(scene: string, mac = false): Route | undefined {
   if (scene === "math") return { page: "task", taskId: "math" };
@@ -111,6 +113,7 @@ export function sceneRoute(scene: string, mac = false): Route | undefined {
     return { page: "new" };
   if (["board", "board3", "boardnew", "boardempty"].includes(scene)) return { page: "board" };
   if (scene === "auto" || scene === "jobed") return { page: "auto" };
+  if (scene === "wrap") return { page: "usage", review: true };
   if (scene === "use" || scene === "uset" || scene === "usel")
     return {
       page: "usage",
@@ -193,6 +196,8 @@ export function createMockClient(): AppClient {
     git: gitMock(params),
     ...helpersMock(engine.finishSecret.bind(engine)),
     files: filesMock(),
+    usage: usageService(params),
+    health: healthMock(params),
     terminal,
     tools: toolsMock(),
     setup: setupMock(engine),

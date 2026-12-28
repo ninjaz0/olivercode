@@ -24,8 +24,11 @@ import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
 import { ProjectActions } from "../pages/git/Projects.tsx";
 import { loginsFor } from "../pages/settings/ai/login.ts";
+import { direction } from "../pages/task/direction.ts";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
+import { QuotePart } from "../pages/task/QuotePart.tsx";
 import { textAnswer } from "../pages/task/schema.ts";
+import { ComposerUsage } from "../pages/usage/Extra.tsx";
 import { configShortcut } from "../shortcuts/config.ts";
 import { formatShortcuts } from "../shortcuts/table.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
@@ -141,7 +144,7 @@ function TaskComposer({
   const turn = useApp((s) =>
     taskId ? s.details.get(taskId)?.turns.findLast((t) => t.turnId === task?.turnId) : undefined,
   );
-  const usage = turn?.usage;
+  const usage = turn?.sessionId && turn.sessionId !== task?.sessionId ? undefined : turn?.usage;
   const request = useApp((s) => {
     if (!task || !["awaiting_answer", "awaiting_approval"].includes(task.state)) return;
     const e = s.details
@@ -185,7 +188,9 @@ function TaskComposer({
   const config =
     task?.settings ??
     validSettings(options, {
-      ...(agentId === settings.newTask.agentId ? settings.newTask.options : {}),
+      ...(agentId === settings.newTask.agentId && effective.sources.modelId === "global"
+        ? settings.newTask.options
+        : {}),
       ...state.settings,
     });
   const model = options.find((o) => o.category === "model" && o.type === "select");
@@ -195,7 +200,9 @@ function TaskComposer({
   const label = agentId ? modelLabel(options, config, agentId) : undefined;
   const caps = agent?.status.capabilities;
   const mode = limitPermission(
-    task?.permission ?? state.permission ?? effective.permission,
+    task?.permission ??
+      (state.permissionDir === (dir ?? "") ? state.permission : undefined) ??
+      effective.permission,
     permissionCeiling,
   );
   const multi = taskId ? undefined : state.multi;
@@ -543,8 +550,13 @@ function TaskComposer({
       draft.patch({
         agentId: id,
         settings: {},
+        permissionDir: dir ?? "",
         permission:
-          mode === "auto" && !agents.get(id)?.status.capabilities.autoReview ? "ask" : mode,
+          mode === "auto" && !agents.get(id)?.status.capabilities.autoReview
+            ? "ask"
+            : state.permissionDir === (dir ?? "")
+              ? state.permission
+              : undefined,
       });
       onAgentChange?.(id);
     }
@@ -557,12 +569,13 @@ function TaskComposer({
   function permit(next: PermissionMode) {
     close();
     if (taskId) void run(() => issue(engine, { type: "set_permission", taskId, permission: next }));
-    else draft.patch({ permission: next });
+    else draft.patch({ permission: next, permissionDir: dir ?? "" });
   }
   async function send(background: boolean, trustedDir?: string, reverse = false) {
     if (locked || reading || ime.current || pending) return;
     if (voice.active) return voice.finishAndSend(background);
     if (!ready) return;
+    if (suggestions.command()) return;
     if (multi && multi.length < 2) return toast(words.tooFew);
     if (planning && !canPlan)
       return toast(!supports("plan") ? words.planUnsupported : words.planBusy);
@@ -800,7 +813,12 @@ function TaskComposer({
         return;
       }
       const id = crypto.randomUUID();
-      const modelId = model?.type === "select" ? selected(model, config)?.value : undefined;
+      const modelId =
+        model?.type === "select"
+          ? selected(model, config)?.value
+          : agentId === effective.agentId
+            ? effective.modelId
+            : undefined;
       await issue(engine, {
         type: "create",
         taskId: id,
@@ -1000,6 +1018,8 @@ function TaskComposer({
                 {marker(p) && <span className="k3 n">{marker(p)}</span>}
                 {"file" in p && p.file.type === "file" && p.paste === undefined ? (
                   <PathLabel path={p.file.path} cwd={task?.workDir ?? dir ?? undefined} />
+                ) : "reference" in p && p.source ? (
+                  <QuotePart part={p} draft={draft} inline />
                 ) : (
                   <span className="el">{p.label}</span>
                 )}
@@ -1034,8 +1054,8 @@ function TaskComposer({
         )}
         {settings.richComposer && <Formatting text={state.text} change={format} />}
         <textarea
-          dir="auto"
           ref={input}
+          dir={direction(state.text)}
           aria-label={ph}
           placeholder={nextPrompt.text ?? ph}
           onFocus={() => nextPrompt.focused(true)}
@@ -1181,6 +1201,9 @@ function TaskComposer({
                 <Icon name="box" size="s" />
                 {words.restore} {state.stack.length}
               </button>
+            )}
+            {agentId && !multi && !state.editing && (
+              <ComposerUsage key={agentId} agentId={agentId} modelId={suggestedModel} />
             )}
             {contextLabel || (task?.sessionId && inactive) ? (
               <button

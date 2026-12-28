@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { test } from "node:test";
 import { trace } from "@olivercode/testing-agent";
 import { fixture } from "./fixture.ts";
@@ -102,4 +104,55 @@ test("a partial message cannot fork the rest, attachments and undo stay with the
   );
   assert.ok(!answer.text.includes("不要带上") && !answer.text.includes("不传递"));
   assert.ok(!trace(f.agentDir).some((l) => l.startsWith("fork ")));
+});
+
+test("只取已完成的回答，旁问另开仅允许受信项目，不复制会话、权限和附件", async (t) => {
+  const f = await fixture(t, {
+    turns: [
+      [{ op: "text", text: "第一轮" }],
+      [{ op: "text", text: "还在回答" }, { op: "question" }],
+      [{ op: "text", text: "旁问结论" }],
+      [{ op: "echo" }],
+    ],
+  });
+  await f.trust();
+  await f.create();
+  await f.wait("completed");
+  await f.send({ type: "send", taskId: "t", commandId: "second", text: "继续" });
+  await f.wait("awaiting_answer");
+  await f.send({ ...branch, completedOnly: true });
+  const first = await f.conversation("b");
+  assert.ok(first.entries.some((e) => e.kind === "message" && e.text === "第一轮"));
+  assert.ok(!first.entries.some((e) => e.kind === "message" && e.text === "还在回答"));
+  await f.send({ type: "ask_side", taskId: "t", commandId: "side", newTaskId: "s", text: "旁问" });
+  const side = await f.wait("completed", "s");
+  const entryId = side.entries.at(-1)?.entryId;
+  assert.ok(entryId);
+  const another = join(await realpath(f.root), "other");
+  await mkdir(another);
+  const cmd = {
+    ...branch,
+    taskId: "s",
+    newTaskId: "other",
+    commandId: "branch-new",
+    sideProject: another,
+    entryId,
+  };
+  await assert.rejects(f.send(cmd), /untrusted_project/);
+  await f.trust(another);
+  await f.send(cmd);
+  const other = await f.conversation("other");
+  assert.equal(other.task.workDir, another);
+  assert.equal(other.task.permission, "ask");
+  assert.equal(other.task.sessionId, undefined);
+  assert.equal(other.task.sideOf, undefined);
+  assert.equal(other.task.forkedFrom, "t");
+  assert.equal((await f.conversation("s")).task.state, "completed");
+  await f.send({ ...follow, taskId: "other" });
+  const next = await f.wait("completed", "other");
+  assert.ok(
+    next.entries.some(
+      (e) => e.kind === "message" && e.text.includes("旁问结论") && e.text.endsWith("继续"),
+    ),
+  );
 });

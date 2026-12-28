@@ -1,16 +1,17 @@
-import type { UsageReport } from "@olivercode/contracts";
-import { useEffect, useRef, useState } from "react";
+import type { UsageFilter, UsageModel, UsageReport } from "@olivercode/contracts";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
-import { meters } from "../../app/quota.ts";
 import { go, useRoute } from "../../app/route.ts";
-import { resetTime } from "../../app/StatusBar.tsx";
 import { useSettings } from "../../app/settings.tsx";
 import { Avatar, agentIcon, agentName } from "../../app/shared.tsx";
 import { useApp } from "../../app/store.ts";
-import { text as common } from "../../app/text.ts";
 import { Button, Empty, Icon, Meter, Segmented, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
+import { ModelPicker, QuotaCard, YearReview } from "./Extra.tsx";
+
+export { ComposerUsage } from "./Extra.tsx";
+
 import { Chart } from "./Chart.tsx";
 import {
   cacheHit,
@@ -33,36 +34,12 @@ const periods = ranges.map((value) => ({
 
 function Quotas() {
   const agents = useApp((s) => s.agents);
-  const { settings } = useSettings();
-  const left = settings.quotaDisplay === "left";
   if (!agents.size) return <Empty>{text.unknownQuota}</Empty>;
   return (
     <div className="usage-quotas">
-      {Array.from(agents, ([id, { quota }]) => {
-        const list = meters(quota, settings.quotaDisplay).filter((m) => m.value !== common.unknown);
-        return (
-          <section className="gp" key={id}>
-            <div className="f">
-              <Avatar icon={agentIcon(id)} />
-              <b className="el">{agentName(id)}</b>
-            </div>
-            {list.length === 0 && <div className="k3">{text.unknownQuota}</div>}
-            {list.map((m) => (
-              <div className="usage-meter" key={m.key}>
-                <div className="f n">
-                  <span className="el k2" title={m.title}>
-                    {m.title}
-                  </span>
-                  <span className="sp" />
-                  <b>{left ? text.remaining(m.value) : text.used(m.value)}</b>
-                  {m.reset && <span className="k3 t12">{resetTime(m.reset, settings.clock)}</span>}
-                </div>
-                {m.percent !== undefined && <Meter percent={m.percent} low={m.low} />}
-              </div>
-            ))}
-          </section>
-        );
-      })}
+      {Array.from(agents, ([id, { quota }]) => (
+        <QuotaCard key={id} id={id} quota={quota} checks />
+      ))}
     </div>
   );
 }
@@ -226,8 +203,18 @@ function Report({
   );
 }
 
-function History({ range, tokens, extend }: { range: Range; tokens: boolean; extend: () => void }) {
-  const { engine } = useClient();
+function History({
+  range,
+  tokens,
+  extend,
+  filter,
+}: {
+  filter: UsageFilter;
+  range: Range;
+  tokens: boolean;
+  extend: () => void;
+}) {
+  const { engine, usage } = useClient();
   const [data, setData] = useState<Data>();
   const [failed, setFailed] = useState(false);
   const retry = useRef<() => void>(undefined);
@@ -236,7 +223,7 @@ function History({ range, tokens, extend }: { range: Range; tokens: boolean; ext
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function refresh() {
       const current = ++generation;
-      const query = queryFor(range);
+      const query = { ...queryFor(range), filter };
       try {
         const report = await engine.request(query);
         if (current !== generation) return;
@@ -256,6 +243,7 @@ function History({ range, tokens, extend }: { range: Range; tokens: boolean; ext
     const off = engine.subscribe((e) => {
       if (e.type === "turn" && e.turn.endedAt !== undefined) schedule();
     });
+    const updated = usage.subscribe(schedule);
     retry.current = refresh;
     // A mount immediately torn down by StrictMode shouldn't issue a second database query.
     queueMicrotask(() => {
@@ -266,11 +254,12 @@ function History({ range, tokens, extend }: { range: Range; tokens: boolean; ext
     return () => {
       generation++;
       off();
+      updated();
       clearTimeout(timer);
       clearInterval(clock);
       window.removeEventListener("focus", schedule);
     };
-  }, [engine, range]);
+  }, [engine, range, filter, usage]);
   if (failed)
     return (
       <Empty>
@@ -301,6 +290,15 @@ function History({ range, tokens, extend }: { range: Range; tokens: boolean; ext
 export default function UsagePage() {
   const keys = useKeys();
   const route = useRoute();
+  const {
+    settings: {
+      usage: { excludedAgents },
+    },
+  } = useSettings();
+  const [models, select] = useState<UsageModel[]>();
+  const [picker, setPicker] = useState(false);
+  const [year, setYear] = useState(() => route.page === "usage" && !!route.review);
+  const filter = useMemo(() => ({ models, excludedAgents }), [models, excludedAgents]);
   const tab = route.page === "usage" ? (route.tab ?? "cost") : "cost";
   const [range, setRange] = useState<Range>(tab === "tokens" ? 30 : 14);
   useEffect(() => {
@@ -331,7 +329,15 @@ export default function UsagePage() {
           value={tab}
           onChange={(tab) => go({ page: "usage", tab })}
         />
+        <Button size="sm" onClick={() => setYear(true)}>
+          {text.review}
+        </Button>
         <span className="sp" />
+        {tab !== "quota" && (
+          <Button size="sm" onClick={() => setPicker(true)}>
+            {models ? text.selected(models.length) : text.allModels}
+          </Button>
+        )}
         {tab !== "quota" && (
           <Segmented
             size="sm"
@@ -346,9 +352,26 @@ export default function UsagePage() {
         {tab === "quota" ? (
           <Quotas />
         ) : (
-          <History range={range} tokens={tab === "tokens"} extend={() => setRange(90)} />
+          <History
+            key={JSON.stringify(filter)}
+            filter={filter}
+            range={range}
+            tokens={tab === "tokens"}
+            extend={() => setRange(90)}
+          />
         )}
       </div>
+      {picker && (
+        <ModelPicker
+          filter={filter}
+          save={(value) => {
+            select(value);
+            setPicker(false);
+          }}
+          onClose={() => setPicker(false)}
+        />
+      )}
+      {year && <YearReview onClose={() => setYear(false)} />}
     </main>
   );
 }

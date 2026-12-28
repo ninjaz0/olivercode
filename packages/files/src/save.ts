@@ -2,8 +2,18 @@ import { fork } from "node:child_process";
 import { basename, dirname, join, posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { type FilesApi, type Handlers, ServiceError } from "@olivercode/contracts";
-import { bom, content, digest, encode } from "./content.ts";
-import { code, locate, metadata, type Root, readBytes, same, stamp, unsafe } from "./paths.ts";
+import { bom, content, digest, encode, maxEditable } from "./content.ts";
+import {
+  code,
+  locate,
+  metadata,
+  type Root,
+  readBytes,
+  same,
+  stamp,
+  unsafe,
+  validName,
+} from "./paths.ts";
 
 type Write = Handlers<typeof FilesApi>["write"];
 type Target = Awaited<ReturnType<typeof readBytes>>;
@@ -11,7 +21,7 @@ type Base = Pick<Target, "parent"> & { bytes: Buffer };
 
 async function replace(
   target: Pick<Target, "file" | "parent"> & Partial<Pick<Target, "before">>,
-  hash: string,
+  hash: string | null,
   data: Buffer,
   verify: () => Promise<void>,
 ) {
@@ -25,8 +35,8 @@ async function replace(
       String(parent.dev),
       String(parent.ino),
       target.before ? stamp(target.before) : "-",
-      hash,
-      target.before ? "replace" : "copy",
+      hash ?? "-",
+      target.before ? "replace" : hash === null ? "create" : "copy",
     ],
     {
       cwd,
@@ -91,6 +101,23 @@ export async function save(
 ): ReturnType<Write> {
   const { path, baseHash, text, encoding, eol } = input;
   const { current, target } = await read(root, path);
+  if (baseHash === null) {
+    if (!validName(path) || !path.toLowerCase().endsWith(".md") || encoding !== "utf8") unsafe();
+    if (current.kind !== "missing") return { status: "conflict", current };
+    const data = Buffer.from(text, "utf8");
+    if (data.length > maxEditable || text.includes("\0") || !text.isWellFormed())
+      throw new ServiceError("not_editable");
+    const result = await replace(
+      { file: join(root.dir, path), parent: root.id },
+      null,
+      data,
+      verify,
+    );
+    if (result === "saved") return { status: "saved", hash: digest(data) };
+    if (result === "conflict")
+      return { status: "conflict", current: (await read(root, path)).current };
+    throw new ServiceError(result);
+  }
   if (!target || current.hash !== baseHash) return { status: "conflict", current };
   if (current.kind !== "text" || current.truncated) throw new ServiceError("not_editable");
   // Autosave can temporarily leave a GB18030 document entirely ASCII, or remove
@@ -140,7 +167,11 @@ export function copyBases() {
     issued.set(id, { parent: target.parent, prefix: Buffer.from(target.bytes.subarray(0, 3)) });
     if (issued.size > 1024) issued.delete(issued.keys().next().value ?? "");
   }
-  async function copy(root: Root, input: Parameters<Write>[0], verify: () => Promise<Root>) {
+  async function copy(
+    root: Root,
+    input: Parameters<Handlers<typeof FilesApi>["saveCopy"]>[0],
+    verify: () => Promise<Root>,
+  ) {
     const { path, baseHash, encoding, eol, text } = input;
     const grant = issued.get(key(root, path, baseHash));
     if (!grant) throw new ServiceError("not_editable");

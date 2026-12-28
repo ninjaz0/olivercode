@@ -170,8 +170,19 @@ export class LocalLog {
   private readonly dir: string;
   private queue = Promise.resolve();
   private date = "";
-  constructor(root: string) {
+  private days: number;
+  constructor(root: string, days = 7) {
+    this.days = days;
     this.dir = join(root, "logs");
+  }
+  retain(days: AppSettings["health"]["logDays"]) {
+    if (days === this.days) return;
+    this.days = days;
+    this.queue = this.queue
+      .then(async () => {
+        await this.files(Date.now());
+      })
+      .catch(() => {});
   }
   private async files(now: number) {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
@@ -179,7 +190,8 @@ export class LocalLog {
     for (const entry of await readdir(this.dir, { withFileTypes: true })) {
       if (!entry.isFile() || !logName.test(entry.name)) continue;
       const path = join(this.dir, entry.name);
-      if (entry.name < day(now - 6 * 86400000) || entry.name > `${day(now)}.log`) await rm(path);
+      if (entry.name < day(now - (this.days - 1) * 86400000) || entry.name > `${day(now)}.log`)
+        await rm(path);
       else if ((await lstat(path)).nlink === 1) files.push(path);
     }
     return files.sort();

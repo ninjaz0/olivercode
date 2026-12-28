@@ -1,10 +1,20 @@
 import assert from "node:assert/strict";
 import { readFile, rename, symlink, truncate } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { SetupApi } from "@olivercode/contracts";
 import type { ImportedConversation } from "../src/index.ts";
-import { fixture, put } from "./fixture.ts";
+import { fixture as base, put } from "./fixture.ts";
+
+const windows = process.platform === "win32";
+// Imports skip folders under AppData, which is also where Windows keeps temporary
+// files. The scan never opens the project, so its path can be an ordinary one.
+async function fixture(t: TestContext) {
+  const f = await base(t);
+  if (!windows) return f;
+  f.options.system.platform = "win32";
+  return { ...f, task: "C:\\work\\任务" };
+}
 
 const asLines = (...rows: unknown[]) => rows.map((r) => JSON.stringify(r)).join("\r\n");
 const sample = (id: string, cwd: string, text: string) =>
@@ -40,7 +50,6 @@ const conversation = (cwd: string, sessionId: string) =>
 
 test("history is opt-in, skips bad rows and huge files, decodes BOMs and imports only selected plain text", async (t) => {
   const { homeDir, task, start, options } = await fixture(t);
-  if (process.platform === "win32") options.system.platform = "win32";
   const sessions = join(homeDir, ".codex", "sessions", "2026", "01", "12");
   const projects = join(homeDir, ".claude", "projects", "folder");
   const saved: ImportedConversation[] = [];
@@ -162,7 +171,6 @@ test("Windows grouping, stale selections and replacement of an entire directory 
 
 test("no sink or a failed write cannot be reported as a successful import", async (t) => {
   const { homeDir, task, options, start } = await fixture(t);
-  if (process.platform === "win32") options.system.platform = "win32";
   await put(join(homeDir, ".codex", "sessions", "file.jsonl"), sample("s", task, "text"));
   for (const code of ["import_unavailable", "import_failed"]) {
     const api = start().handlers;
@@ -178,8 +186,7 @@ test("no sink or a failed write cannot be reported as a successful import", asyn
 });
 
 test("导入按项目最近对话预选，90 天内勾选，更早的保留可选", async (t) => {
-  const { homeDir, options, task, start } = await fixture(t);
-  if (process.platform === "win32") options.system.platform = "win32";
+  const { homeDir, task, start } = await fixture(t);
   const sessions = join(homeDir, ".codex", "sessions");
   const now = Date.now();
   for (const [i, days] of [120, 89, 91].entries()) {
@@ -251,7 +258,7 @@ test("不推荐系统、依赖目录和整个主目录，超长历史保留首�
     homeDir,
     join(task, ".git", "cache"),
     join(task, "node_modules", "app"),
-    "/",
+    windows ? "C:\\" : "/",
   ].entries())
     await put(join(dir, "excluded" + i + ".jsonl"), sample(String(i), folder, "跳过"));
   await put(

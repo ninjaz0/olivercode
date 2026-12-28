@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
+import { dictionaries, dictionaryRequest } from "@olivercode/health/desktop";
 import { protocol, type Session, session, type WebContents } from "electron";
 
 const scheme = "olivercode";
@@ -69,6 +70,8 @@ const mime: Record<string, string> = {
 
 export async function serveUI(dir: string, canvas?: () => string) {
   const main = session.defaultSession;
+  main.setSpellCheckerEnabled(process.platform === "darwin");
+  if (process.platform === "win32") main.setSpellCheckerDictionaryDownloadURL(dictionaries);
   lockSession(main);
   main.on("will-download", (event) => event.preventDefault());
   const assets = new Map([[home, { path: join(dir, "index.html"), type: "text/html" }]]);
@@ -80,7 +83,17 @@ export async function serveUI(dir: string, canvas?: () => string) {
       type,
     });
   }
-  main.webRequest.onBeforeRequest((request, done) => done({ cancel: !assets.has(request.url) }));
+  main.webRequest.onBeforeRequest((request, done) =>
+    done({
+      cancel:
+        !assets.has(request.url) &&
+        !(
+          process.platform === "win32" &&
+          main.isSpellCheckerEnabled() &&
+          dictionaryRequest(request)
+        ),
+    }),
+  );
   main.protocol.handle(scheme, async (request) => {
     const resource = assets.get(request.url);
     if (request.method !== "GET" || !resource) return new Response(null, { status: 404 });

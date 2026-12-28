@@ -18,6 +18,7 @@ import { Button, Icon, Key, Meter, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
 import { PreparationButton, ProjectActions } from "../git/Projects.tsx";
+import { LaunchBudget } from "../settings/health/Memory.tsx";
 import { checkProject, scratch } from "./NewProject.ts";
 
 function useProjectAdvice(dir?: string) {
@@ -234,6 +235,7 @@ export default function NewPage() {
               if (currentRoute().page === "new") go({ page: "task", taskId });
             }}
           />
+          <LaunchBudget />
           <div className="f oc-project">
             <button
               type="button"

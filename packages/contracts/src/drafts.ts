@@ -3,6 +3,18 @@ import { PermissionMode } from "./settings.ts";
 
 const id = z.string().min(1);
 const position = z.int().nonnegative();
+export const Citation = z.strictObject({
+  taskId: id,
+  turnId: id,
+  entryId: id,
+  start: position,
+  text: id,
+  before: z.string().max(32),
+  after: z.string().max(32),
+  chunk: position.optional(),
+  whole: z.boolean().optional(),
+});
+export type Citation = z.infer<typeof Citation>;
 const part = { id, label: z.string() };
 const content = z.strictObject({
   text: z.string(),
@@ -12,7 +24,12 @@ const content = z.strictObject({
   scroll: z.number(),
   parts: z.array(
     z.union([
-      z.strictObject({ ...part, reference: z.string() }),
+      z.strictObject({
+        ...part,
+        reference: z.string(),
+        source: Citation.optional(),
+        comment: z.string().optional(),
+      }),
       z.strictObject({
         ...part,
         path: id,
@@ -42,6 +59,7 @@ export const DraftBody = z.discriminatedUnion("kind", [
     agentId: id.optional(),
     settings: z.record(id, z.union([id, z.boolean()])),
     permission: PermissionMode.optional(),
+    permissionDir: z.string().optional(),
     plan: z.boolean().optional(),
     sideId: id.nullish(),
     multi: z.array(id).optional(),

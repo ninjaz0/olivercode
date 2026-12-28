@@ -21,6 +21,7 @@ import {
   saveCopyProject,
   trackSettlement,
 } from "./copies.ts";
+import { releaseAnswer } from "./drafts.ts";
 import { finishGoal, pauseGoal } from "./goals.ts";
 import { OutputTails } from "./output.ts";
 import { pathKey } from "./paths.ts";
@@ -29,6 +30,7 @@ import { wake } from "./reminders.ts";
 import { type SeedHooks, SeedStorage } from "./seeds.ts";
 import type { Outcome } from "./signals.ts";
 import { active, transition } from "./state.ts";
+import { storedTool } from "./steps.ts";
 import type { Status, Store, TurnRecord } from "./store.ts";
 import { observeTokens, observeUsage } from "./usage.ts";
 
@@ -219,6 +221,9 @@ export class Ledger {
     this.db.publish({ type: "turn", turn: row.turn });
   }
   saveEntry(entry: Entry) {
+    if (entry.kind === "tool") entry = storedTool(entry);
+    if (entry.kind === "question" && entry.question.status !== "pending")
+      releaseAnswer(this.db, entry.taskId, entry.entryId);
     if (entry.kind === "message" && entry.role === "steering") this.db.helpers.reset(entry.taskId);
     this.db.put("entries", entry.entryId, Entry.parse(entry), entry.taskId);
     this.db.publish({ type: "entry", entry });
@@ -370,7 +375,21 @@ export class Ledger {
       task.nothingToReport = true;
       row.turn.nothingToReport = true;
     }
-    task.unread = !task.sideOf && !task.nothingToReport && task.goal?.state !== "active";
+    if (task.nothingToReport && task.scheduleId) {
+      // The previous unread result still needs a visible home. A user can
+      // also explicitly mark it read while this quiet turn is in progress.
+      if (
+        !task.unread &&
+        !task.pinned &&
+        !task.neverSettle &&
+        !task.goal &&
+        task.box === "active" &&
+        !this.queue(task.taskId).length
+      ) {
+        task.box = "settled";
+        task.settledAt = Date.now();
+      }
+    } else task.unread = !task.sideOf && !task.nothingToReport && task.goal?.state !== "active";
     task.reason = reason;
     task.resetsAt = resetsAt;
     task.endedAt = row.turn.agentEndedAt ?? Date.now();
@@ -505,6 +524,7 @@ export class Ledger {
             role: event.role,
             text: event.text,
             messageId: event.messageId,
+            ...(event.background ? { background: true } : {}),
           });
           break;
         case "file":

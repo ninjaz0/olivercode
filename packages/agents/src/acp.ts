@@ -62,6 +62,7 @@ function quotaOf(data: unknown): Quota {
   const parsed = Quota.safeParse({
     kind: "known",
     pools: z.object({ pools: z.array(z.unknown()) }).safeParse(data).data?.pools,
+    plan: z.object({ plan: z.string().trim().min(1).max(100) }).safeParse(data).data?.plan,
   });
   return parsed.success ? parsed.data : unknown;
 }
@@ -139,6 +140,11 @@ export function acpFactory(config: Launch): AgentFactory {
 // session id. No session replay is forwarded as new assistant output.
 class AcpAgent implements Agent {
   private readonly child;
+  get processId() {
+    return this.child.exitCode === null && this.child.signalCode === null
+      ? this.child.pid
+      : undefined;
+  }
   private readonly connection: ClientConnection;
   private readonly config: Launch;
   private readonly cwd: string;
@@ -426,6 +432,7 @@ class AcpAgent implements Agent {
             role: u.sessionUpdate === "agent_thought_chunk" ? "thought" : "assistant",
             text: u.content.text,
             messageId: u.messageId ?? undefined,
+            ...(u._meta?.["olivercode/background"] === true ? { background: true } : {}),
           });
         break;
       case "tool_call":

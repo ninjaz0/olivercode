@@ -6,6 +6,7 @@ import { z } from "zod";
 
 const ceiling = z.enum(["ask", "edit", "auto", "all"]);
 export const Runtime = z.strictObject({
+  initialLaunch: z.boolean().optional(),
   permissionCeiling: ceiling.optional(),
   dataDir: z.string().refine(isAbsolute),
   gitPath: z.string().refine(isAbsolute),

@@ -52,6 +52,7 @@ export function toggle(
 }
 
 interface Option<T> {
+  key?: string;
   label: string;
   value: T;
   hint?: string;
@@ -92,7 +93,7 @@ export function Select<T>({
             <button
               type="button"
               className="mi settings-option"
-              key={o.label}
+              key={o.key ?? o.label}
               onClick={() => {
                 setAnchor(undefined);
                 onChange(o.value);
@@ -120,6 +121,7 @@ export function choice<T extends string | number>(
   value: T,
   choices: [T, string][],
   onChange: (next: T) => void,
+  hint = "",
 ) {
   const options = choices.map(([value, label]) => ({ value, label }));
   const labels = options.map((o) => o.label);
@@ -139,7 +141,7 @@ export function choice<T extends string | number>(
         }}
       />
     ),
-    "",
+    hint,
     ...labels,
   );
 }

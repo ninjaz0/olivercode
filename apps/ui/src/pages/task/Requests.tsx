@@ -1,11 +1,4 @@
-import type {
-  Answer,
-  AppClient,
-  Approval,
-  Question,
-  Task,
-  ToolDetails,
-} from "@olivercode/contracts";
+import type { Answer, Approval, Question, Task, ToolDetails } from "@olivercode/contracts";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
@@ -19,6 +12,7 @@ import { scopeText } from "./Helpers/Grants.tsx";
 import { h } from "./Helpers/text.ts";
 import { PathLabel } from "./PathLabel.tsx";
 import { relativeLabel } from "./path.ts";
+import { answerDraft } from "./questionDrafts.ts";
 import { type Field, fields, initialValues, primaryOption, validate, visible } from "./schema.ts";
 import { t } from "./text.ts";
 import type { ResponseEntry } from "./timeline.ts";
@@ -194,7 +188,7 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
     </section>
   );
 }
-const saved = new WeakMap<AppClient, Map<string, Answer>>();
+
 function QuestionField({
   field: f,
   value,
@@ -294,16 +288,23 @@ function QuestionField({
     </fieldset>
   );
 }
-export function QuestionCard({ task, question: q }: { task: Task; question: Question }) {
+export function QuestionCard({
+  task,
+  entryId,
+  question: q,
+}: {
+  task: Task;
+  entryId: string;
+  question: Question;
+}) {
   const client = useClient();
   const { submit, pending: responding } = useRespond(task.taskId, q.requestId);
-  const { parts, reading, paste, controls } = useAnswerFiles(q.accepts);
+  const item = answerDraft(client, task.taskId, entryId);
+  const { parts, reading, paste, controls } = useAnswerFiles(q.accepts, item.draft);
   const pending = responding || reading;
   const inputs = useMemo(() => fields(q.schema), [q.schema]);
-  const key = JSON.stringify([task.taskId, task.turnId, q.requestId]);
-  const [values, setValues] = useState(
-    () => saved.get(client)?.get(key) ?? initialValues(inputs ?? []),
-  );
+
+  const [values, setValues] = useState(() => item.values ?? initialValues(inputs ?? []));
   const [invalid, setInvalid] = useState<string>();
   function change(name: string, value: Answer[string] | undefined) {
     const next = { ...values };
@@ -317,9 +318,7 @@ export function QuestionCard({ task, question: q }: { task: Task; question: Ques
       });
     setInvalid(undefined);
     setValues(next);
-    const drafts = saved.get(client) ?? new Map<string, Answer>();
-    drafts.set(key, next);
-    saved.set(client, drafts);
+    item.values = next;
   }
   function answer(data: Answer | null) {
     if (!pending)

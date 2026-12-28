@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -23,6 +24,7 @@ import {
   type Receipt,
   EngineRequest as Request,
   Response,
+  recommendedTasks,
   type SecretsApi,
   type Service,
   Task,
@@ -51,11 +53,13 @@ import {
   pauseGoal,
   saveGoal,
 } from "./goals.ts";
+import { inspectContext, portable } from "./handoff.ts";
 import { type ImportedConversation, saveHistory } from "./history.ts";
+import { idleCompaction } from "./idle.ts";
 import { checkMessage } from "./input.ts";
 import { answerEntry, entryBase, Ledger, outstanding, requireValue, summarize } from "./ledger.ts";
 import { reorder } from "./order.ts";
-import { Outbox } from "./outbox.ts";
+import { checkDelivery, Outbox } from "./outbox.ts";
 import { missingPath, overlaps, pathKey } from "./paths.ts";
 import { requirePlan } from "./plans.ts";
 import { promptHistory } from "./prompts.ts";
@@ -91,9 +95,13 @@ export interface EngineSettings
     >
   > {
   agents?: ReadonlyMap<string, AgentFactory>;
+  // A desktop task budget includes side questions, unlike the writer-only
+  // concurrency option on headless clients.
+  taskLimit?: number;
   maxFileBytes?: number;
   snapshotRetentionDays?: number;
 }
+export { rebuildSearch } from "./store.ts";
 export interface EngineOptions extends EngineSettings, SeedHooks {
   // Called in the same transaction as enqueue, including outbox, retries, goals and schedules.
   beforeTurn?: (agentId: string) => void;
@@ -115,10 +123,16 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   eventLimit?: number;
   autoResumeQuota?: boolean | (() => boolean);
   // Read when the engine opens and again when it closes.
-  resumeAfterRestart?: () => boolean;
+  idleCompaction?: () => AppSettings["idleCompaction"];
+  resumeAfterRestart?: (task: Task) => boolean;
+  resumeInterrupted?: () => boolean;
   compactQueueOnRestart?: () => boolean;
 }
 export interface Engine extends NativeEnginePort {
+  activeProcesses(): ReturnType<Scheduler["activeProcesses"]>;
+  activeChecks(): ReturnType<Scheduler["activeChecks"]>;
+  cancelQuotaForAccount(agentId: string): void;
+  releaseMemory(): void;
   git: {
     exclusive<T>(root: string, work: () => Promise<T>, creating?: boolean): Promise<T>;
     snapshots(
@@ -157,8 +171,8 @@ function limits(patch: EngineSettings, current = { bytes: 16 * 1024 * 1024, days
 }
 
 export async function openEngine(options: EngineOptions): Promise<Engine> {
-  const limit = options.concurrency ?? 3;
-  const probeLimit = options.probeConcurrency ?? 2;
+  const limit = options.taskLimit ?? options.concurrency ?? recommendedTasks(totalmem());
+  const probeLimit = options.probeConcurrency ?? (options.taskLimit === 1 ? 1 : 2);
   const idleTimeoutMs = options.idleTimeoutMs ?? 0;
   const eventLimit = options.eventLimit ?? 10000;
   let backups = limits(options);
@@ -183,12 +197,20 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     idleTimeoutMs > 2147483647
   )
     throw new Error("invalid_engine_options");
-  if (!Number.isInteger(limit) || limit < 1) throw new Error("invalid_concurrency");
+  if (!Number.isInteger(limit) || limit < 1 || (options.taskLimit !== undefined && limit > 6))
+    throw new Error("invalid_concurrency");
   const data = await prepareDataDir(options.dataDir);
   const listeners = new Set<(event: EngineEvent) => void>();
   const db = sqlite(
     join(data, "engine.sqlite"),
     (event) => {
+      if (
+        event.type === "entries_removed" ||
+        (event.type === "entry" &&
+          event.entry.kind === "question" &&
+          event.entry.question.status !== "pending")
+      )
+        void drafts.cleanup().catch(() => {});
       if (event.type === "task" || event.type === "task_deleted" || event.type === "project")
         reminders.schedule();
       for (const listener of listeners)
@@ -261,6 +283,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     resolveSeed: options.resolveSeed,
     snapshots,
     limit,
+    sharedLimit: options.taskLimit !== undefined,
     data,
     probeLimit,
     idleTimeoutMs,
@@ -292,6 +315,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         commandId: randomUUID(),
         taskId: message.taskId,
         text: message.text,
+        scheduled: message.scheduled,
+        report: message.scheduled?.quiet ? "if_needed" : undefined,
         attachments: message.attachments,
       },
       { queueId: message.queueId, restartAction: restarted ? "delivery" : undefined },
@@ -303,16 +328,21 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   const resumes = new Resumes(
     ledger,
     scheduler,
-    (taskId, compact) =>
+    (taskId, compact, interrupted) =>
       compact
         ? enqueue(
             { type: "compact", taskId, commandId: randomUUID() },
             { restartAction: "compact" },
           )
-        : enqueue({ type: "continue", taskId, commandId: randomUUID() }),
+        : enqueue(
+            { type: "continue", taskId, commandId: randomUUID() },
+            interrupted ? { restartAction: "resume" } : {},
+          ),
     (message) => launchQueued(message, true),
-    () => !!options.resumeAfterRestart?.() && !!options.compactQueueOnRestart?.(),
+    (task) => !!options.resumeAfterRestart?.(task) && !!options.compactQueueOnRestart?.(),
+    (task) => !!options.resumeAfterRestart?.(task) && !!options.resumeInterrupted?.(),
   );
+  let cancelIdle: (() => void) | undefined;
   let closed = false;
   const requests = new Set<Promise<unknown>>();
   const inFlight = new Map<
@@ -399,6 +429,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     if (failed && !startup) throw new Error("cleanup_failed");
   }
   try {
+    if (options.resumeInterrupted?.()) resumes.beforeInterrupt();
     ledger.interrupt();
     db.transaction(() => ledger.cleanModes(scheduler.agents));
     for (const project of db.all("projects")) await scheduler.checkFolder(project.projectDir);
@@ -438,11 +469,16 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     await cleanup(true);
     copies.schedule(scheduler, track);
     reminders.start();
-    resumes.open(options.resumeAfterRestart?.() === true);
+    resumes.open(options.resumeAfterRestart);
     steps.start();
+    if (options.idleCompaction)
+      cancelIdle = idleCompaction(ledger, options.idleCompaction, (taskId, commandId) =>
+        enqueue({ type: "compact", taskId, commandId }),
+      );
     settlements.start(options.autoSettleDays ?? 0);
   } catch (e) {
     closed = true;
+    cancelIdle?.();
     steps.close();
     await reminders.close();
     db.close();
@@ -469,6 +505,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         return steps.estimate(q.requestId, q.days);
       case "cancel_step_estimate":
         return { type: q.type, requestId: q.requestId, cancelled: steps.cancel(q.requestId) };
+      case "context_info":
+        return inspectContext(ledger, q.taskId, q.offset, q.entryId);
       case "snooze_times":
         return { type: q.type, times: snoozeTimes(presets) };
       case "settlement_preview":
@@ -490,8 +528,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         return { type: q.type, requestId: q.requestId, ...result };
       }
       case "usage": {
-        const smallJobs = jobs.usage(q.from, q.to);
-        return { type: q.type, ...db.usage.report(q), ...(smallJobs.length ? { smallJobs } : {}) };
+        return { type: q.type, ...db.usage.report(q, jobs.usage(q.from, q.to)) };
       }
       case "reply":
         return { type: q.type, text: db.reply(q.taskId, q.entryId) };
@@ -642,6 +679,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
                 }
               : input;
       if (fresh && db.get("tasks", id)) throw new Error("duplicate_task");
+      const delivery = c.type === "send" ? c.scheduled : undefined;
+      if (delivery && old) checkDelivery(old, delivery);
       const projectDir = c.type === "create" ? requireValue(root) : requireValue(old).projectDir;
       const agentId = c.type === "create" ? c.agentId : requireValue(old).agentId;
       if (!allowedAgent(projectDir, agentId)) throw new Error("agent_disabled_for_project");
@@ -657,7 +696,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             : fresh
               ? "ask"
               : old?.permission;
-      const recover = c.type === "continue" && c.sessionDecision;
+      const recover =
+        (c.type === "continue" && c.sessionDecision) ||
+        (old?.reason === "context_exhausted" && input.type !== "compact");
       const permission = limitPermission(
         recover ? "ask" : (requested ?? "ask"),
         options.permissionCeiling,
@@ -736,6 +777,19 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       }
       // Only retry the original message when no session was ever established.
       // An undo also clears task.sessionId, but must never replay discarded work.
+      const rebuild =
+        old?.reason === "context_exhausted" &&
+        !side &&
+        !fresh &&
+        !automatic &&
+        !queueId &&
+        !round &&
+        (input.type === "send" || input.type === "continue");
+      const previousSession = rebuild ? old?.sessionId : undefined;
+      if (rebuild && old) {
+        resetSession(ledger, old, "history");
+        old.permission = "ask";
+      }
       const context = old && db.get("contexts", old.taskId);
       const retry =
         !context &&
@@ -783,11 +837,26 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           if (c.type === "continue" && old.state === "completed" && !context)
             throw new Error("invalid_transition");
           transition(old.state, "queued");
-          plan = { commandId: c.commandId, ...continuation(ledger, old, text) };
+          if (delivery?.fresh) {
+            // The reset and the message belong to the same command receipt.
+            db.remove("branches", id);
+            db.put("contexts", id, "clear", id);
+            ledger.saveEntry({ ...entryBase(old), kind: "divider", divider: "context_cleared" });
+          } else
+            plan = {
+              commandId: c.commandId,
+              ...continuation(
+                ledger,
+                old,
+                text,
+                "attachments" in c ? c.attachments : retry?.attachments,
+              ),
+            };
         }
       }
       if (old) {
-        plan.sourceSession = plan.sessionId ?? old.sessionId ?? retry?.sourceSession;
+        plan.sourceSession =
+          plan.sessionId ?? old.sessionId ?? previousSession ?? retry?.sourceSession;
         if (
           !plan.sourceSession &&
           context === "history" &&
@@ -802,10 +871,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             plan.sessionId = prior.plan.sessionId;
             plan.cursor = prior.plan.cursor;
             plan.fallbackText = prior.plan.fallbackText;
+            plan.omitted = prior.plan.omitted;
             plan.text = prior.plan.text;
           } else {
             const original = old.sideOf && !old.sessionId ? ledger.task(old.sideOf) : old;
-            plan.text = historyPrompt(ledger, original, text);
+            const history = portable(ledger, original, text, prior.plan.attachments);
+            plan.text = history.text;
+            plan.omitted = original === old ? history.omitted : undefined;
             plan.sessionId = undefined;
             plan.cursor = undefined;
             plan.rebuilt = true;
@@ -813,6 +885,15 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           }
         }
       }
+      if (
+        restartAction === "resume" &&
+        (!old?.sessionId ||
+          plan.sessionId !== old.sessionId ||
+          plan.cursor ||
+          plan.fallbackText ||
+          permission !== "ask")
+      )
+        throw new Error("unsupported");
       if (input.type === "compact") {
         if (
           !old?.sessionId ||
@@ -860,13 +941,21 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         delegate: fresh ? delegate : old?.delegate,
         sideOf: input.type === "ask_side" ? input.taskId : old?.sideOf,
         batchId: c.type === "create" ? c.batchId : fresh ? undefined : old?.batchId,
-        scheduleId: c.type === "create" ? c.scheduleId : fresh ? undefined : old?.scheduleId,
+        scheduleId:
+          c.type === "create"
+            ? c.scheduleId
+            : fresh
+              ? undefined
+              : (delivery?.scheduleId ?? old?.scheduleId),
         forkedFrom: fresh && !side ? old?.taskId : fresh ? undefined : old?.forkedFrom,
         planReady: undefined,
         nothingToReport: undefined,
         // Reconfirm compact support from this connection before sending the command.
         commands: !fresh && plan.sessionId && restartAction !== "compact" ? old?.commands : [],
-        autoResume: automatic ? false : !fresh && old?.autoResume,
+        quotaRetry: undefined,
+        quotaNotice: undefined,
+        autoResume:
+          automatic || old?.state === "quota_exhausted" ? false : !fresh && old?.autoResume,
         box: "active",
         settledBy: undefined,
         settledAt: undefined,
@@ -879,7 +968,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             : automatic
               ? old?.wakeReason
               : undefined,
-        unread: false,
+        unread: !fresh && report === "if_needed" && !!old?.unread,
         pending: undefined,
         pendingUnclear: undefined,
         backingUp: undefined,
@@ -908,7 +997,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         updatedAt: now,
         state: "queued",
         quota: { kind: "unknown" },
-        sessionId: fresh ? undefined : old?.sessionId,
+        sessionId: fresh || delivery?.fresh ? undefined : old?.sessionId,
       });
       if (round) saveGoal(ledger, task, round);
       if (c.type === "create" && c.goal)
@@ -972,6 +1061,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           ...entryBase(task),
           kind: "message",
           role: plan.assignment ? "assistant" : "user",
+          scheduleRunId: delivery?.runId,
           text: delegate ? plan.text : text,
           attachments: plan.attachments,
         });
@@ -1284,6 +1374,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     if (
       "taskId" in c &&
       db.get("tasks", c.taskId)?.sideOf &&
+      !(c.type === "branch" && c.sideProject) &&
       !["send", "continue", "approve", "answer", "stop", "delete", "set_box", "rename"].includes(
         c.type,
       )
@@ -1313,6 +1404,11 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "pause_goal":
         return goalCommand(c);
       case "branch":
+        if (c.sideProject) {
+          await scheduler.trusted(c.sideProject);
+          if (!allowedAgent(c.sideProject, ledger.task(c.taskId).agentId))
+            throw new Error("agent_disabled_for_project");
+        }
         return branch(ledger, copies, c);
       case "move_task": {
         const root = await canonical(c.projectDir);
@@ -1390,7 +1486,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "send_queued":
         if (c.type === "enqueue" || c.type === "send_queued")
           copies.checkTask(ledger.task(c.taskId));
-        return outbox.command(c);
+        {
+          const result = outbox.command(c);
+          if (c.type !== "send_queued" && ledger.task(c.taskId).state === "quota_exhausted")
+            reminders.cancel((t) => t.taskId === c.taskId);
+          return result;
+        }
       case "move_group":
       case "move_tasks":
         return reorder(ledger, changing, c);
@@ -1454,7 +1555,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           ledger.saveProject(project);
           return ledger.receipt(c, "done");
         });
-        if (c.type === "untrust") await copies.discardProject(scheduler, dir);
+        if (c.type === "untrust") {
+          reminders.cancel((task) => overlaps(task.projectDir, dir));
+          await copies.discardProject(scheduler, dir);
+        }
         return done;
       }
       case "set_permission": {
@@ -1552,6 +1656,14 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           }
           if (c.type === "set_auto_resume" && task.state === "quota_exhausted") {
             const row = ledger.turn(task.taskId, task.turnId);
+            if (!c.enabled) {
+              task.quotaRetry = undefined;
+              row.plan.quotaProbe = undefined;
+            } else if (row.plan.quotaCancelled || task.quotaNotice) {
+              row.plan.quotaChecked = false;
+              task.quotaRetry = undefined;
+              task.quotaNotice = undefined;
+            }
             row.plan.quotaCancelled = !c.enabled;
             db.put("turns", task.turnId, row, task.taskId);
           }
@@ -1656,7 +1768,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         const root = c.projectDir ? await canonical(c.projectDir) : undefined;
         if (root) await scheduler.trusted(root);
         const factory = scheduler.factory(c.agentId);
-        if (c.type === "login" || c.type === "logout") delegates.agentChanged(c.agentId);
+        if (c.type === "login" || c.type === "logout") {
+          reminders.cancel((task) => task.agentId === c.agentId);
+          delegates.agentChanged(c.agentId);
+        }
         try {
           db.transaction(() => ledger.receipt(c, "accepted"));
           const { quota } = await scheduler.inspect(c, root, loginSignal);
@@ -1700,6 +1815,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             row.plan.quotaCancelled = true;
             db.put("turns", task.turnId, row, task.taskId);
             task.autoResume = false;
+            task.quotaRetry = undefined;
+            task.wakeOnQuota = false;
             ledger.pause(task.taskId);
             ledger.saveTask(task);
             return ledger.receipt(c, "done");
@@ -1802,6 +1919,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   async function updateSettings(patch: EngineSettings) {
     if (closed) throw new Error("engine_closed");
     const next = limits(patch, backups);
+    if (patch.taskLimit !== undefined) scheduler.setTaskLimit(patch.taskLimit);
     if (patch.agents || patch.textModels) suggestions.clear();
     jobs.configure(patch.textModels, !!patch.agents, patch.textLimits);
     if (patch.snoozePresets !== undefined)
@@ -1811,6 +1929,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     if (patch.agents)
       for (const [id, factory] of scheduler.agents)
         if (patch.agents.get(id) !== factory) delegates.agentChanged(id);
+    const agents = patch.agents;
+    if (agents && [...scheduler.agents].some(([id, factory]) => agents.get(id) !== factory))
+      reminders.cancel(
+        (t) =>
+          scheduler.agents.has(t.agentId) &&
+          scheduler.agents.get(t.agentId) !== agents.get(t.agentId),
+      );
     const replacing = patch.agents ? scheduler.replaceAgents(new Map(patch.agents)) : undefined;
     // A running turn keeps its store, so both captures use the same limit.
     if (next.bytes !== backups.bytes) stores.clear();
@@ -1819,6 +1944,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       patch.keepStepsDays !== undefined ? steps.configure(patch.keepStepsDays) : undefined;
     await Promise.all([replacing, trimming]);
     if (replacing && !closed) {
+      reminders.schedule();
       delegates.grants.clearStale();
       resumes.run();
     }
@@ -1830,6 +1956,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     return result;
   }
   return {
+    activeProcesses: () => scheduler.activeProcesses(),
+    activeChecks: () => scheduler.activeChecks(),
+    releaseMemory: () => db.releaseMemory(),
+    cancelQuotaForAccount: (agentId) => reminders.cancel((t) => t.agentId === agentId),
     git: {
       async exclusive(root, work, creating = false) {
         if (closed) throw new Error("engine_closed");
@@ -1906,7 +2036,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     async close() {
       if (closed) return;
       closed = true;
-      const cut = options.resumeAfterRestart?.() ? resumes.collect() : [];
+      const cut = options.resumeAfterRestart ? resumes.collect(options.resumeAfterRestart) : [];
+      cancelIdle?.();
       steps.close();
       suggestions.clear();
       // Disarm callbacks synchronously, before waiting for any in-flight I/O.

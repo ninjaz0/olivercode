@@ -56,6 +56,10 @@ export const ShellApi = {
       input: z.strictObject({ multiple: z.boolean(), imagesOnly: z.boolean().optional() }),
       output: z.object({ paths: z.array(id), sizes: z.array(time).optional() }),
     },
+    exportPlan: {
+      input: z.strictObject({ markdown: id.max(16 * 1024 * 1024) }),
+      output: z.object({ path: id.nullable() }),
+    },
     pickSave: {
       input: z.strictObject({ name: id, extension: id }),
       output: z.object({ path: id.nullable() }),
@@ -113,6 +117,7 @@ export const ShellApi = {
       to: z.enum(["task", "new", "board", "tools", "settings", "auto", "usage"]),
       taskId: id.optional(),
     }),
+    z.object({ type: z.literal("spelling_unavailable") }),
     z.object({ type: z.literal("sound"), event: SoundEvent, at: time }),
     z.object({ type: z.literal("notice"), taskId: id, title: z.string(), body: z.string() }),
     z.object({ type: z.literal("quit_requested") }),

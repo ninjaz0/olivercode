@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { delimiter, join, win32 } from "node:path";
 import type { GitPreparation } from "@olivercode/contracts";
 import { validPath } from "@olivercode/snapshots";
+import { shellEnvironment } from "../../launcher/environment.ts";
 import { digest, fail, identity, regular, run, windows } from "./process.ts";
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -105,16 +106,11 @@ export async function candidates(directory: string, copy: boolean) {
     for (const name of ["setup", "prepare"]) await add(`package.json · ${name}`, scripts[name]);
   return list;
 }
-const inherited =
-  /^(?:path|pathext|systemroot|systemdrive|windir|comspec|psmodulepath|programdata|allusersprofile|public|program(?:files|w6432)(?:\(x86\))?|commonprogram(?:files|w6432)(?:\(x86\))?|localappdata|appdata|home|homedrive|homepath|userprofile|username|userdomain|user|logname|computername|os|number_of_processors|processor_[a-z0-9_]+|temp|tmp|tmpdir|lang|lc_[a-z]+|shell)$/i;
 export async function prepare(plan: GitPreparation, root: string, signal: AbortSignal) {
   const match = (await candidates(root, plan.copy)).find((p) => p.version === plan.version);
   if (!match || match.command !== plan.command || match.shell !== plan.shell) fail("stale_plan");
   const { exe, args, windowsVerbatimArguments } = preparationCommand(match.source, match.command);
-  // PowerShell takes half a minute to start when the standard Windows variables
-  // are missing, and build tools look for their system folders there.
-  const env: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(process.env)) if (inherited.test(key)) env[key] = value;
+  const env = shellEnvironment();
   // Do not inject the directory into the command line. Reject a path that
   // would add more than the single project bin directory to PATH.
   if (root.includes(delimiter)) fail("unsafe_path");

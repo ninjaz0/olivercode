@@ -1,4 +1,4 @@
-import type { UsageAmount, UsageReport } from "@olivercode/contracts";
+import type { Task, UsageAmount, UsageReport } from "@olivercode/contracts";
 import { times, type UsageQuery } from "../pages/usage/series.ts";
 
 const empty = (): UsageAmount => ({ input: 0, output: 0, cached: 0 });
@@ -15,6 +15,14 @@ function add(total: UsageAmount, amount: UsageAmount) {
   total.cached += amount.cached;
   total.output += amount.output;
   if (amount.cost !== undefined) total.cost = (total.cost ?? 0) + amount.cost;
+}
+
+export function quotaCheckMock(scene: string): Partial<Task> | undefined {
+  if (scene !== "usel") return;
+  const scenario = new URLSearchParams(globalThis.location?.search).get("usage");
+  if (scenario === "retry")
+    return { autoResume: true, quotaRetry: { attempt: 2, at: Date.now() + 5 * 60000 } };
+  if (scenario === "insufficient") return { quotaNotice: "insufficient" };
 }
 
 export function usageMock(
@@ -43,8 +51,13 @@ export function usageMock(
     return result;
   }
   const partial = state === "partial";
-  const list = state === "unpriced" ? models.slice(-1) : models.slice(0, partial ? 5 : 4);
-  result.unpriced = partial || state === "unpriced";
+  const list = (state === "unpriced" ? models.slice(-1) : models.slice(0, partial ? 5 : 4)).filter(
+    ([id, model]) =>
+      !q.filter?.excludedAgents?.includes(id) &&
+      (!q.filter?.models || q.filter.models.some((m) => m.agentId === id && m.modelId === model)),
+  );
+  if (!list.length) return result;
+  result.unpriced = list.some((m) => m[3] === undefined);
   result.models = list.map(([agentId, modelId, name]) => ({
     agentId,
     modelId,
@@ -86,4 +99,40 @@ export function usageMock(
     result.unknownTurns = 2;
   }
   return result;
+}
+
+export function usageService(
+  params: URLSearchParams,
+): import("@olivercode/contracts").AppClient["usage"] {
+  return {
+    async catalog() {
+      if (params.get("usage") === "error") throw new Error("mock_usage_failed");
+      if (params.get("usage") === "first") return { models: [] };
+      return {
+        models: models
+          .slice(0, params.get("usage") === "partial" ? 5 : 4)
+          .map(([agentId, modelId]) => ({ agentId, modelId })),
+        since: +new Date(new Date().getFullYear() - 1, 5, 10),
+      };
+    },
+    async preview() {
+      return [
+        {
+          source: "codex",
+          enabled: false,
+          folders: ["~/.codex/sessions", "~/.codex/archived_sessions"],
+          fields: ["time", "model", "input", "read", "write", "output"],
+        },
+        {
+          source: "claude",
+          enabled: false,
+          folders: ["~/.claude/projects"],
+          fields: ["time", "model", "input", "read", "write", "output"],
+        },
+      ];
+    },
+    subscribe() {
+      return () => {};
+    },
+  };
 }

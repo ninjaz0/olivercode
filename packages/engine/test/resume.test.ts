@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { type Script, testingAgent } from "@olivercode/testing-agent";
+import { type Script, testingAgent, trace } from "@olivercode/testing-agent";
 import { fixture, gitPath, temporary } from "./fixture.ts";
 
 const on = { resumeAfterRestart: () => true };
@@ -155,14 +155,52 @@ test("a task the user already moved on with is left alone", async (t) => {
   await later.engine.updateSettings({ agents });
   assert.equal(await prompts(later), 1);
 });
-function crash(t: TestContext) {
+function crash(t: TestContext, stage: "approval" | "reply" = "approval") {
   const workspace = temporary(t);
   mkdirSync(join(workspace.root, "project"), { recursive: true });
   const result = spawnSync(
     process.execPath,
-    [fileURLToPath(new URL("./crash.ts", import.meta.url)), workspace.root, gitPath, "approval"],
+    [fileURLToPath(new URL("./crash.ts", import.meta.url)), workspace.root, gitPath, stage],
     { encoding: "utf8", timeout: 15000 },
   );
-  assert.equal(result.status, 73, result.stderr);
+  assert.equal(result.status, stage === "reply" ? 75 : 73, result.stderr);
   return workspace;
+}
+
+test("单独允许后只续接一次已收到回答的原会话，不重放请求", async (t) => {
+  const workspace = crash(t, "reply");
+  const f = await fixture(t, { turns: [[], [{ op: "echo" }]] }, 3, workspace, {
+    ...on,
+    resumeInterrupted: () => true,
+  });
+  const { turns, entries } = await f.wait("completed");
+  assert.equal(turns.length, 2);
+  assert.ok(turns[0]?.sessionId && turns[0].sessionId === turns[1]?.sessionId);
+  assert.ok(
+    entries.some(
+      (e) =>
+        e.kind === "message" &&
+        e.role === "assistant" &&
+        e.text.includes("检查已完成的工作") &&
+        !e.text.includes("start"),
+    ),
+  );
+  await f.reopen();
+  const calls = trace(f.agentDir);
+  assert.equal(calls.filter((x) => x.startsWith("new ")).length, 1);
+  assert.equal(calls.filter((x) => x.startsWith("resume ")).length, 1);
+  assert.equal(calls.filter((x) => x === "prompt").length, 2);
+});
+for (const reason of ["默认关闭", "这个项目没打开", "外部改动", "待同意"]) {
+  test(`意外退出后仍停下：${reason}`, async (t) => {
+    const workspace = crash(t, reason === "待同意" ? "approval" : "reply");
+    if (reason === "外部改动") writeFileSync(join(workspace.root, "project", "新内容"), "另外写的");
+    const f = await fixture(t, script, 3, workspace, {
+      resumeAfterRestart: ({ projectDir }) =>
+        reason !== "这个项目没打开" || projectDir === "另一个项目",
+      resumeInterrupted: () => reason !== "默认关闭",
+    });
+    assert.equal((await f.conversation()).task.state, "interrupted");
+    assert.equal(trace(f.agentDir).filter((x) => x === "prompt").length, 1);
+  });
 }

@@ -201,8 +201,6 @@ for (const name of ["codex", "claude"] as const) {
     await f.start("network");
     // Claude's ordinary v1 error does not expose AIR's transport_lost label.
     assert.equal((await f.wait("failed")).task.reason, codex ? "transport_lost" : "agent_failed");
-    await f.next("context");
-    assert.equal((await f.wait("failed")).task.reason, codex ? "context_exhausted" : "max_tokens");
     await f.next("burst-limit");
     assert.equal((await f.wait("failed")).task.reason, "rate_limited");
     await f.next("cancelled");
@@ -216,6 +214,11 @@ for (const name of ["codex", "claude"] as const) {
       await f.next("refusal");
       assert.equal((await f.wait("failed")).task.reason, "refusal");
     }
+    // Separate task: the message after a full context carries a handoff, which
+    // the replay cannot match to one of its recorded prompts.
+    const g = await replay(t, name);
+    await g.start("context");
+    assert.equal((await g.wait("failed")).task.reason, codex ? "context_exhausted" : "max_tokens");
   });
 }
 test("a reused session cannot send another prompt after a native permission change", async (t) => {

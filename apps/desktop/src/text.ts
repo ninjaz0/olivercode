@@ -1,5 +1,12 @@
 export const text = {
+  copyAddress: "复制邮件地址",
+  quotaNotice: {
+    due: "到了预计恢复时间，请查看额度，再决定是否继续。",
+    unknown: "没能确认额度，已停止复查。",
+    insufficient: "复查后额度仍然不够，已暂停。",
+  },
   app: "OliverCode",
+  markdownPlan: "方案.md",
   newTask: "新任务",
   board: "指挥台",
   open: "打开窗口",

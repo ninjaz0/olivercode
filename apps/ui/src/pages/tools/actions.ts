@@ -19,6 +19,8 @@ type TaskInput = {
   projectDir: string;
   agentId: string;
   permission: PermissionMode;
+  modelId?: string;
+  copy?: boolean;
 };
 const accepted = (reply: Awaited<ReturnType<AppClient["engine"]["request"]>>) =>
   reply.type === "receipt" && (reply.status === "accepted" || reply.status === "done");
@@ -72,6 +74,8 @@ export async function startTool(
       projectDir,
       agentId,
       permission,
+      ...(input.copy && { copy: {} }),
+      ...(input.modelId && { modelId: input.modelId }),
       title: manifest.name,
       text: prepared.text,
       seedId: prepared.seedId,

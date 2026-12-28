@@ -13,16 +13,17 @@ export type Route =
       path?: string;
       filePosition?: FilePosition;
       entryId?: string;
+      citation?: import("@olivercode/contracts").Citation;
       find?: boolean;
       search?: string;
-      open?: "swap" | "rewind" | "undo" | "putBack";
+      open?: "context" | "swap" | "rewind" | "undo" | "putBack";
     }
   | { page: "batch"; batchId: string; view?: "web" | "diff" | "say" }
   | { page: "board"; notice?: string }
   | { page: "tools"; toolId?: string }
   // `editId` opens the editor of one schedule. `toolId` starts a new one from a tool.
   | { page: "auto"; editId?: string; toolId?: string }
-  | { page: "usage"; tab?: "cost" | "tokens" | "quota" }
+  | { page: "usage"; review?: boolean; tab?: "cost" | "tokens" | "quota" }
   | { page: "settings"; section?: string };
 let settingsTask: string | undefined;
 export const taskBeforeSettings = () => settingsTask;

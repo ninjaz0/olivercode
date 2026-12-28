@@ -15,6 +15,7 @@ for (const [name, entry, format] of [
   ["bridge", "../../packages/mcp/src/bridge.ts", "es"],
   ["fake", "../../packages/testing-agent/src/child.ts", "es"],
   ["probe", "src/probe.ts", "es"],
+  ["maintenance", "../../packages/health/src/child.ts", "es"],
   ["speech", "../../packages/speech/src/child.ts", "es"],
   ["replace", "../../packages/files/src/replace.ts", "es"],
 ] as const) {

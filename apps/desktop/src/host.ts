@@ -86,6 +86,9 @@ function launch(
   });
   return {
     ready: ready.promise,
+    power(power: { battery: boolean; locked: boolean }) {
+      if (started && !stopping) child.postMessage({ type: "power", power });
+    },
     async call(raw: Call, grants: Grants = {}) {
       if (!started || stopping || !child.pid) throw new ServiceError("engine_unavailable");
       if (pending.size >= 256) throw new ServiceError("busy");
@@ -119,6 +122,7 @@ function launch(
 export class Host {
   private readonly vault: ReturnType<typeof createVault>;
   private config: Runtime;
+  private initialLaunch = true;
   private readonly hooks: Hooks;
   private worker?: ReturnType<typeof launch>;
   private opening?: Promise<void>;
@@ -151,7 +155,10 @@ export class Host {
   }
   private async connect() {
     let buffer: Push[] | undefined = [];
-    const worker = launch(this.config, this.vault, {
+    // A replacement worker or mode change never resumes work after a crash.
+    const config = { ...this.config, initialLaunch: this.initialLaunch };
+    this.initialLaunch = false;
+    const worker = launch(config, this.vault, {
       push: (push) => {
         if (this.worker !== worker) return;
         if (buffer) buffer.push(push);
@@ -205,6 +212,9 @@ export class Host {
       this.seq = event.seq;
     }
     this.hooks.push(push);
+  }
+  power(power: { battery: boolean; locked: boolean }) {
+    this.worker?.power(power);
   }
   async call(call: Call, grants?: Grants) {
     const worker = this.worker;

@@ -75,6 +75,13 @@ export class Autosave {
       })
       .catch(() => status(true));
   }
+  private cancelled = false;
+  cancel() {
+    this.cancelled = true;
+    clearTimeout(this.timer);
+    dirty.get(this.engine)?.delete(this);
+    changed(this.engine);
+  }
   change() {
     this.version++;
     const set = dirty.get(this.engine) ?? new Set<Autosave>();
@@ -89,10 +96,12 @@ export class Autosave {
     clearTimeout(this.timer);
     this.timer = undefined;
     await this.ready;
+    if (this.cancelled) return true;
     if (this.writing) return this.writing;
     if (this.saved === this.version) return true;
     this.writing = this.drain()
       .catch(() => {
+        if (this.cancelled) return true;
         this.status(true);
         return false;
       })
@@ -102,7 +111,7 @@ export class Autosave {
     return this.writing;
   }
   private async drain() {
-    while (this.version !== this.saved) {
+    while (!this.cancelled && this.version !== this.saved) {
       if (this.revision === undefined) return false;
       const version = this.version;
       const { body, images = [] } = this.snapshot();

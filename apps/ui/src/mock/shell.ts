@@ -1,4 +1,5 @@
 import { type AppClient, parsePrompt } from "@olivercode/contracts";
+import { t } from "../pages/task/text.ts";
 import { missing } from "./missing.ts";
 
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
@@ -32,6 +33,14 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
     pickFiles: async ({ multiple }) =>
       multiple ? { paths: ["D:\\周报\\参考资料.docx"], sizes: [1024] } : { paths: [] },
     pasteText: async () => ({ path: `pasted-${crypto.randomUUID()}.txt` }),
+    exportPlan: async ({ markdown }) => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+      a.download = t.planName;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      return { path: t.planName };
+    },
     pickFolder: async () => ({
       path: new URLSearchParams(location.search).get("os") === "mac" ? "/项目" : "D:\\项目",
     }),
@@ -44,8 +53,9 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
       const realAI = query.get("realai");
       return {
         version: "0.1.0",
+        platform:
+          query.get("os") === "linux" ? "linux" : query.get("os") === "mac" ? "darwin" : "win32",
         ...(query.get("os") !== "mac" && { promptLinks: links }),
-        platform: query.get("os") === "mac" ? "darwin" : "win32",
         titleBar: { left: 0, right: 138, height: 48 },
         homeDir: "C:\\Users\\you",
         ...(realAI !== null && { realAI: realAI === "1" }),

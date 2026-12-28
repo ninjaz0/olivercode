@@ -39,12 +39,13 @@ export interface Plan {
   approved?: string;
   cursor?: Cursor;
   fallbackText?: string;
+  omitted?: string[];
   attachments?: Attachment[];
   seedId?: string;
   seedFolder?: string;
   compact?: boolean;
   // Never replay an interrupted automatic compact or the message it released.
-  restartAction?: "compact" | "delivery";
+  restartAction?: "compact" | "delivery" | "resume";
   report?: Report;
   goalId?: string;
   acceptedAs?: string;
@@ -53,6 +54,7 @@ export interface Plan {
   rebuilt?: boolean;
   automatic?: boolean;
   quotaChecked?: boolean;
+  quotaProbe?: string;
   quotaCancelled?: boolean;
   readNotice?: boolean;
   notices?: Notice[];
@@ -98,7 +100,8 @@ interface Records {
 }
 type WithoutEnvelope<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = WithoutEnvelope<EngineEvent>;
-type Step = Extract<Entry, { kind: "tool" }>;
+export type StoredStep =
+  Extract<Entry, { kind: "tool" }> | (Extract<Entry, { kind: "message" }> & { role: "thought" });
 export interface Store {
   reply(taskId: string, entryId: string): string;
   pages: ReturnType<typeof pages>;
@@ -109,8 +112,8 @@ export interface Store {
     source: "entries" | "events",
     after: number,
     limit: number,
-  ): { position: number; step?: Step }[];
-  replaceStepEvent(seq: number, step: Step): void;
+  ): { position: number; step?: StoredStep }[];
+  replaceStepEvent(seq: number, step: StoredStep): void;
   get<K extends keyof Records>(bucket: K, id: string): Records[K] | undefined;
   all<K extends keyof Records>(bucket: K, owner?: string): Records[K][];
   put<K extends keyof Records>(bucket: K, id: string, record: Records[K], owner?: string): void;
@@ -124,6 +127,7 @@ export interface Store {
   prompts(owner: string | undefined, before: string | undefined, limit: number): string[];
   history(taskId: string, offset: number): { role: string; text: string }[];
   deleteTask(id: string): void;
+  releaseMemory(): void;
   close(): void;
 }
 
@@ -158,7 +162,9 @@ const migrations = [
   usageSchema,
   pageSchema,
   helperSchema,
-];
+] as const;
+// The maintenance service supplements this historical migration with plans and goals.
+export const rebuildSearch = migrations[4] + pageSchema;
 export function firstSentence(text: string) {
   const trimmed = text.trim();
   return Array.from(trimmed.split(/[。！？!?\r\n]|\.(?=\s|$)/u, 1)[0] || trimmed)
@@ -287,6 +293,9 @@ export function sqlite(
   const index = db.prepare(
     "INSERT OR REPLACE INTO search_text VALUES(?,?,?,?,?,?) ON CONFLICT(stream) DO UPDATE SET content=content||excluded.content",
   );
+  const forgetThought = db.prepare(
+    "DELETE FROM search_text WHERE bucket='entries' AND (id=? OR stream=?)",
+  );
   const lookup = db.prepare(`SELECT task, CASE WHEN bucket='entries' THEN id END AS entry,
       stamp, substr(content,max(1,instr(lower(content),lower(?))-32),112) AS snippet,
       (SELECT content FROM search_text WHERE bucket='tasks' AND id=s.task) AS title
@@ -320,10 +329,10 @@ export function sqlite(
   // an unbounded number of messages in one turn of the event loop.
   const stepPages = {
     entries: db.prepare(`SELECT rowid AS position,
-      CASE WHEN json_extract(body, '$.kind')='tool' THEN body END AS step
+      CASE WHEN json_extract(body, '$.kind')='tool' OR json_extract(body,'$.role')='thought' THEN body END AS step
       FROM records WHERE bucket='entries' AND rowid>? ORDER BY rowid LIMIT ?`),
     events: db.prepare(`SELECT seq AS position,
-      CASE WHEN json_extract(body, '$.entry.kind')='tool' THEN json_extract(body, '$.entry') END AS step
+      CASE WHEN json_extract(body, '$.entry.kind')='tool' OR json_extract(body,'$.entry.role')='thought' THEN json_extract(body, '$.entry') END AS step
       FROM events WHERE seq>? ORDER BY seq LIMIT ?`),
   };
   const replaceStep = db.prepare(
@@ -339,6 +348,9 @@ export function sqlite(
         .map(decode);
     },
     usage: usageStore(db),
+    releaseMemory() {
+      db.exec("PRAGMA shrink_memory");
+    },
     stepPage(source, after, limit) {
       return stepPages[source].all(after, limit).map((row) => ({
         position: Number(row.position),
@@ -387,6 +399,12 @@ export function sqlite(
           entry.kind === "message" && entry.messageId
             ? JSON.stringify([entry.taskId, entry.turnId, entry.role, entry.messageId])
             : null;
+        // Streamed chunks share one index row. Appending an empty string
+        // would leave the original thought searchable after cleanup.
+        if (entry.kind === "message" && entry.role === "thought" && !entry.text) {
+          forgetThought.run(id, stream);
+          return;
+        }
         if (value !== undefined) index.run(bucket, id, entry.taskId, value, entry.at, stream);
       }
     },

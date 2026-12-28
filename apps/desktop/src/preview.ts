@@ -80,6 +80,7 @@ export function createPreview(
     if (free) return free;
     const separate = session.fromPartition(`preview-${randomUUID()}`, { cache: false });
     lockSession(separate);
+    separate.setSpellCheckerEnabled(false);
     separate.webRequest.onBeforeRequest(({ url, resourceType }, complete) => {
       complete({ cancel: !previewRequest(url, resourceType) });
     });

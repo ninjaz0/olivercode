@@ -1,4 +1,5 @@
 import type { AppClient, Command, PermissionMode } from "@olivercode/contracts";
+import { effectiveSettings, limitPermission } from "@olivercode/contracts";
 import { useLayoutEffect, useRef, useState } from "react";
 import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
@@ -38,9 +39,8 @@ export function Dispatch({
 }) {
   const client = useClient();
   const { engine, shell } = client;
-  const {
-    settings: { newTask },
-  } = useSettings();
+  const { settings, permissionCeiling } = useSettings();
+  const { newTask } = settings;
   const keys = useKeys();
   const projects = useApp((s) => s.projects);
   const agents = useApp((s) => s.agents);
@@ -73,9 +73,10 @@ export function Dispatch({
     draft.folder === undefined
       ? (newTask.projectDir ?? folders.find((p) => p.trusted)?.projectDir)
       : draft.folder;
-  const agentId = draft.agent?.id ?? newTask.agentId ?? recentAgent ?? available[0]?.agentId;
-  const modelId = draft.agent ? draft.agent.modelId : newTask.modelId;
-  const permission = draft.permission ?? newTask.permission;
+  const defaults = effectiveSettings(settings, folder ?? undefined);
+  const agentId = draft.agent?.id ?? defaults.agentId ?? recentAgent ?? available[0]?.agentId;
+  const modelId = draft.agent ? draft.agent.modelId : defaults.modelId;
+  const permission = limitPermission(draft.permission ?? defaults.permission, permissionCeiling);
   const canAuto = agentId && agents.get(agentId)?.status.capabilities.autoReview;
   const model = agentId && agents.get(agentId)?.status.models.find((m) => m.id === modelId);
   const project = folder ? projects.get(folder) : undefined;
@@ -85,7 +86,13 @@ export function Dispatch({
   }, [client]);
 
   function change(patch: Partial<Draft>) {
-    const next = { ...draft, retry: undefined, ...patch };
+    const next = {
+      ...draft,
+      retry: undefined,
+      ...("folder" in patch &&
+        patch.folder !== folder && { permission: undefined, agent: undefined }),
+      ...patch,
+    };
     drafts.set(client, next);
     setDraft(next);
     setMenu(undefined);
@@ -129,7 +136,9 @@ export function Dispatch({
         permission,
         text: draft.text.trim(),
         ...(modelId && { modelId }),
-        ...(newTask.agentId === agentId &&
+        ...(defaults.place === "copy" && { copy: {} }),
+        ...(defaults.sources.modelId === "global" &&
+          newTask.agentId === agentId &&
           Object.keys(newTask.options).length && { settings: newTask.options }),
         ...(draft.files.length && {
           attachments: draft.files.map((path) => ({ type: "file" as const, path })),
@@ -283,19 +292,21 @@ export function Dispatch({
               {option(t.scratch, () => change({ folder: null }), folder === null)}
             </>
           ) : menu.key === "permissions" ? (
-            Object.entries(permissionLabels).map(([key, [label, hint]]) =>
-              option(
-                label,
-                () => {
-                  setMenu(undefined);
-                  if (key === "all") setConfirm("all");
-                  else if (key === "auto" && !canAuto) toast(shared.unavailable);
-                  else change({ permission: key as PermissionMode });
-                },
-                key === permission,
-                hint,
-              ),
-            )
+            Object.entries(permissionLabels)
+              .filter(([key]) => limitPermission(key as PermissionMode, permissionCeiling) === key)
+              .map(([key, [label, hint]]) =>
+                option(
+                  label,
+                  () => {
+                    setMenu(undefined);
+                    if (key === "all") setConfirm("all");
+                    else if (key === "auto" && !canAuto) toast(shared.unavailable);
+                    else change({ permission: key as PermissionMode });
+                  },
+                  key === permission,
+                  hint,
+                ),
+              )
           ) : (
             <>
               {available.map((a) => (

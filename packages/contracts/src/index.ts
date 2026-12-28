@@ -2,7 +2,12 @@
 // Sequence numbers belong to one engine database, across all tasks.
 import { z } from "zod";
 
+import { ContextInfo, ContextQuery } from "./context.ts";
+
+export * from "./context.ts";
+
 import { DraftExchange, DraftResult } from "./drafts.ts";
+import { ScheduledDelivery } from "./schedules.ts";
 
 export * from "./app.ts";
 export * from "./appearance.ts";
@@ -10,6 +15,7 @@ export * from "./delegates.ts";
 export * from "./drafts.ts";
 export * from "./files.ts";
 export * from "./git.ts";
+export * from "./health.ts";
 export * from "./project-settings.ts";
 export * from "./render.ts";
 export * from "./schedules.ts";
@@ -20,13 +26,16 @@ export * from "./setup.ts";
 export * from "./shell.ts";
 export * from "./speech.ts";
 export * from "./terminal.ts";
+export * from "./text.ts";
 export * from "./tools.ts";
+export * from "./usage.ts";
 
 import { ChildLink, NativeHelper, ToolScope } from "./delegates.ts";
 import { Visual } from "./render.ts";
 import { SecretRequest } from "./secrets.ts";
 import { PermissionMode, TextPurpose } from "./settings.ts";
 import { actionOptions, canSaveAction } from "./terminal.ts";
+import { UsageFilter } from "./usage.ts";
 
 const id = z.string().min(1);
 const text = z.string().refine((s) => s.trim().length > 0);
@@ -153,10 +162,12 @@ export const Quota = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("unknown") }),
   z.object({
     kind: z.literal("known"),
+    plan: id.optional(),
     pools: z
       .array(
         z.object({
           poolId: id,
+          modelIds: z.array(id).optional(),
           label: z.string().nullish(),
           state: id.nullish(),
           meters: z.array(meter),
@@ -234,6 +245,8 @@ export const Entry = z.discriminatedUnion("kind", [
     role: z.enum(["user", "assistant", "thought", "steering"]),
     text: z.string(),
     messageId: id.optional(),
+    background: z.boolean().optional(),
+    scheduleRunId: id.optional(),
     visual: Visual.optional(),
     attachments,
   }),
@@ -370,6 +383,7 @@ export type AgentCommand = z.infer<typeof AgentCommand>;
 // now: steer at once if possible, else stop the turn and send as the next one.
 export const QueuedMessage = z.object({
   queueId: id,
+  scheduled: ScheduledDelivery.optional(),
   taskId: id,
   at: time,
   text,
@@ -505,6 +519,8 @@ export const Task = z.object({
     .optional(),
   // The user asked for this one task to continue by itself when its quota resets.
   autoResume: z.boolean().default(false),
+  quotaNotice: z.enum(["due", "unknown", "insufficient"]).optional(),
+  quotaRetry: z.object({ attempt: z.int().min(1).max(3), at: time.optional() }).optional(),
   groupId: id.optional(),
   folderMissing: z.boolean().default(false),
   commands: z.array(AgentCommand).default([]),
@@ -622,6 +638,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("send"),
+    scheduled: ScheduledDelivery.optional(),
     suggest: z.boolean().optional(),
     attachments,
     settings: Settings.optional(),
@@ -647,6 +664,8 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("branch"),
+    sideProject: id.optional(),
+    completedOnly: z.boolean().optional(),
     newTaskId: id,
     entryId: id.optional(),
     copy: z.strictObject({ base: id.optional() }).optional(),
@@ -727,6 +746,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("enqueue"),
+    scheduled: ScheduledDelivery.optional(),
     queueId: id,
     text,
     attachments,
@@ -830,6 +850,7 @@ export const SearchHit = z.object({
 });
 export type SearchHit = z.infer<typeof SearchHit>;
 export const Query = z.discriminatedUnion("type", [
+  ContextQuery,
   z.strictObject({ type: z.literal("reply"), taskId: id, entryId: id }),
   z.strictObject({ type: z.literal("tasks") }),
   z.strictObject({
@@ -846,6 +867,7 @@ export const Query = z.discriminatedUnion("type", [
   // Days and hours are this computer's. `to` is not included.
   z.strictObject({
     type: z.literal("usage"),
+    filter: UsageFilter.optional(),
     from: time,
     to: time,
     bucket: z.enum(["hour", "day"]),
@@ -1103,6 +1125,7 @@ export const EngineEvent = z.discriminatedUnion("type", [
 ]);
 export type EngineEvent = z.infer<typeof EngineEvent>;
 export const Response = z.discriminatedUnion("type", [
+  ContextInfo,
   z.object({ type: z.literal("reply"), text: z.string() }),
   Receipt,
   DraftResult,

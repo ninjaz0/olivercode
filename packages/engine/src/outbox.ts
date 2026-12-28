@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Command, QueuedMessage } from "@olivercode/contracts";
+import type { Command, QueuedMessage, ScheduledDelivery, Task } from "@olivercode/contracts";
 import { checkMessage } from "./input.ts";
 import { entryBase, type Ledger, requireValue } from "./ledger.ts";
 import type { Scheduler } from "./scheduler.ts";
@@ -9,6 +9,23 @@ type Change = Extract<
   Command,
   { type: "enqueue" | "edit_queued" | "remove_queued" | "send_queued" }
 >;
+
+// A user can move a task, switch its AI or change permissions while a
+// scheduled message is waiting. A stale approval must not follow it.
+export function checkDelivery(task: Task, target: ScheduledDelivery) {
+  if (
+    task.projectDir !== target.projectDir ||
+    task.workDir !== target.projectDir ||
+    task.agentId !== target.agentId ||
+    task.sideOf ||
+    task.workspace.kind !== "folder" ||
+    (target.modelId && task.modelId && target.modelId !== task.modelId) ||
+    (task.scheduleId && task.scheduleId !== target.scheduleId)
+  )
+    throw new Error("task_changed");
+  if (task.permission !== "ask" && task.permission !== target.permission)
+    throw new Error("permission_changed");
+}
 
 export class Outbox {
   private readonly ledger: Ledger;
@@ -39,15 +56,33 @@ export class Outbox {
     if (c.type === "enqueue") {
       if (c.targetTurnId && c.targetTurnId !== task.turnId) throw new Error("changed");
       if (index >= 0) throw new Error("duplicate_queue_id");
+      const paused =
+        !!c.scheduled &&
+        (task.state === "interrupted" ||
+          task.state === "stopped" ||
+          task.state === "failed" ||
+          task.state === "quota_exhausted" ||
+          task.state === "login_required" ||
+          task.goal?.state === "paused" ||
+          !!task.planReady);
+      if (c.scheduled) checkDelivery(task, c.scheduled);
       messages.push({
+        scheduled: c.scheduled,
         queueId,
         taskId,
         at: Date.now(),
-        when: c.when,
+        when:
+          c.scheduled &&
+          (task.state !== "running" ||
+            c.scheduled.fresh ||
+            task.recording ||
+            ledger.turn(taskId, task.turnId).plan.compact)
+            ? "next_turn"
+            : c.when,
         targetTurnId: task.turnId,
         text: c.text,
         attachments: c.attachments,
-        paused: false,
+        paused,
       });
     } else {
       const message = requireValue(messages[index], "unknown_queue_id");
@@ -60,7 +95,7 @@ export class Outbox {
         message.paused = false;
         message.uncertain = undefined;
         message.targetTurnId = task.turnId;
-        message.when = "now";
+        message.when = message.scheduled ? "next_turn" : "now";
       }
       if (c.type !== "remove_queued") checkMessage(message);
     }
@@ -95,6 +130,11 @@ export class Outbox {
     if (!next) return;
     try {
       checkMessage(next);
+      if (next.scheduled) {
+        checkDelivery(task, next.scheduled);
+        if (task.planReady || !ledger.project(task.projectDir).trusted)
+          throw new Error("task_changed");
+      }
     } catch {
       ledger.db.transaction(() => ledger.pause(taskId));
       return;
@@ -164,6 +204,7 @@ export class Outbox {
         ...entryBase(task),
         kind: "message",
         role: "steering",
+        scheduleRunId: message.scheduled?.runId,
         text,
         attachments,
       });

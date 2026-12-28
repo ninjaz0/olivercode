@@ -6,9 +6,11 @@ import { useClient } from "../../app/client.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { useFormatted } from "../../render/Formula.tsx";
 import { CopyTable } from "./CopyAnswer.tsx";
+import { typography } from "./direction.ts";
 import { LongText } from "./LongText.tsx";
 import { t } from "./text.ts";
 import { safeUrl } from "./timeline.ts";
+import { pageBlocks } from "./webpage.ts";
 export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
   const formatted = useFormatted(text);
   const { shell } = useClient();
@@ -17,8 +19,8 @@ export const MarkdownText = memo(function MarkdownText({ text }: { text: string 
   return (
     <div className="say oc-say">
       <Markdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeSanitize]}
+        remarkPlugins={[remarkGfm, pageBlocks]}
+        rehypePlugins={[rehypeSanitize, typography]}
         skipHtml
         urlTransform={(url) => safeUrl(url) ?? ""}
         components={{
@@ -40,8 +42,8 @@ export const MarkdownText = memo(function MarkdownText({ text }: { text: string 
           },
           img: ({ alt }) => <>{alt}</>,
           code: formatted.code,
-          h1: ({ children }) => <h3>{children}</h3>,
-          h2: ({ children }) => <h3>{children}</h3>,
+          h1: ({ children, dir }) => <h3 dir={dir}>{children}</h3>,
+          h2: ({ children, dir }) => <h3 dir={dir}>{children}</h3>,
         }}
       >
         {formatted.markdown}

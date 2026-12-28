@@ -11,18 +11,24 @@ import {
   upcomingTimes,
 } from "@olivercode/contracts";
 import {
+  busy,
   check,
   dispatch,
+  fixed,
   isProblem,
+  matches,
   type Options,
   prepare,
   track,
   withProblem,
 } from "./dispatch.ts";
 import { annotate, RunText } from "./notes.ts";
+import { reconcile } from "./queue.ts";
 import { loadRecords, type RecordData, saveRecord } from "./storage.ts";
 import { cursor, dueTimes, historyLimit } from "./timing.ts";
 
+export { conditions } from "./condition.ts";
+export { scratchFolders } from "./scratch.ts";
 export { pendingSeeds } from "./storage.ts";
 export { type Clock, systemClock } from "./timing.ts";
 export type { Options as SchedulesOptions };
@@ -41,13 +47,12 @@ function reset(data: RecordData, now: number, enabled: boolean): RecordData {
 }
 
 function prepend(data: RecordData, added: ScheduleRun[]): RecordData {
-  const runs = [...added, ...data.runs].slice(0, historyLimit);
-  // A very long wait for approval must still block the next attempt.
-  const live = data.active?.runId;
-  if (live && !runs.some((r) => r.runId === live)) {
-    const previous = data.runs.find((r) => r.runId === live);
-    if (previous) runs[historyLimit - 1] = previous;
-  }
+  const retained = new Set(data.queued);
+  if (data.enqueue) retained.add(data.enqueue.scheduled.runId);
+  if (data.active) retained.add(data.active.runId);
+  const all = [...added, ...data.runs];
+  let slots = historyLimit - retained.size;
+  const runs = all.filter((r) => retained.has(r.runId) || slots-- > 0);
   return { ...data, runs, schedule: { ...data.schedule, lastRun: runs[0] } };
 }
 
@@ -74,6 +79,8 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
   const watched = new Map<string, string>();
   const lanes = new Map<string, Promise<void>>();
   const failures = new Set<string>();
+  const stopping = new AbortController();
+  const binding = new Set<string>();
   let damaged = 0;
   let closing = false;
   let opening: Promise<void> | undefined;
@@ -177,25 +184,59 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
     await commit(next, id);
     return next;
   }
-  function observe(taskId: string, task?: Task) {
+  async function checkTarget(data: RecordData) {
+    const { schedule: job } = data;
+    if (!job.taskId || !fixed(job)) return data;
+    const current = tasks.get(job.taskId);
+    if (!current) {
+      const removed = { ...data, removed: { undoId: randomUUID(), at: clock.now() } };
+      await commit(removed);
+      return removed;
+    }
+    if (current.box === "archived" && (job.enabled || job.problem !== "target_archived")) {
+      const stopped = withProblem(reset(data, clock.now(), false), "target_archived");
+      await commit(stopped);
+      return stopped;
+    }
+    return data;
+  }
+
+  async function refreshQueue(data: RecordData) {
+    const updated = await reconcile(engine, data, clock.now());
+    if (updated !== data) {
+      const changed = updated.runs.find((r, i) => r !== data.runs[i]);
+      await commit(updated, changed?.runId);
+    }
+    return updated;
+  }
+  function observe(taskId: string, task?: Task, queueChanged = false) {
     const id = watched.get(taskId);
     if (!id || closing) return;
     const old = tasks.get(taskId);
     if (task) tasks.set(taskId, task);
     else tasks.delete(taskId);
     if (
+      !queueChanged &&
       task &&
+      task.box === old?.box &&
       task.turnId === old?.turnId &&
       task.state === old.state &&
       task.pending === old.pending
     )
       return;
-    if (records.get(id)?.active?.taskId !== taskId) return;
+    const found = records.get(id);
+    if (
+      !found ||
+      (!found.queued?.length && found.active?.taskId !== taskId && !fixed(found.schedule))
+    )
+      return;
     void serial(id, async () => {
-      const data = records.get(id);
+      let data = records.get(id);
+      if (!data || data.removed) return;
+      if (data.schedule.taskId === taskId) data = await checkTarget(data);
+      if (data.removed) return;
+      if (data.queued?.length) data = await refreshQueue(data);
       if (
-        data &&
-        !data.removed &&
         data.active?.taskId === taskId &&
         (!task || !data.active.turnId || task.turnId === data.active.turnId)
       )
@@ -216,18 +257,160 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
     return next;
   }
 
+  async function submitQueue(data: RecordData) {
+    const pending = data.enqueue;
+    if (!pending || closing) return data;
+    const runId = pending.scheduled.runId;
+    let reason: string | undefined;
+    try {
+      const reply = await engine.request({
+        type: "enqueue",
+        ...pending,
+        commandId: runId,
+        queueId: runId,
+      });
+      if (reply.type !== "receipt" || reply.commandId !== runId) throw new Error("unavailable");
+      if (reply.status !== "done") reason = "rejected";
+    } catch (error) {
+      const code =
+        error instanceof ServiceError ? error.code : error instanceof Error ? error.message : "";
+      if (
+        ![
+          "permission_changed",
+          "task_changed",
+          "archived",
+          "changed",
+          "unknown_task",
+          "unsupported",
+          "command_id_reused",
+          "untrusted_project",
+          "message_too_long",
+          "invalid_transition",
+        ].includes(code)
+      )
+        return data;
+      reason = code === "permission_changed" ? code : "rejected";
+    }
+    const runs = data.runs.map(
+      (r): ScheduleRun =>
+        r.runId !== runId
+          ? r
+          : reason
+            ? { ...r, state: "failed", taskId: undefined, reason, endedAt: clock.now() }
+            : { ...r, reason: "enqueued" },
+    );
+    const next = {
+      ...data,
+      runs,
+      schedule: { ...data.schedule, lastRun: runs[0] },
+      enqueue: undefined,
+      queued: reason ? data.queued : [...(data.queued ?? []), runId],
+    };
+    await commit(next, runId);
+    if (reason) return next;
+    try {
+      return await refreshQueue(next);
+    } catch {
+      return next;
+    }
+  }
+
   async function attempt(data: RecordData, run: ScheduleRun) {
     const { schedule: job } = data;
-    const result = data.active
-      ? "task_busy"
-      : await prepare(options, job, run.runId, job.taskId ? tasks.get(job.taskId) : undefined);
+    const task = job.taskId ? tasks.get(job.taskId) : undefined;
+    const paused =
+      task &&
+      ["stopped", "interrupted", "login_required", "failed", "quota_exhausted"].includes(
+        task.state,
+      );
+    const queuing =
+      !!task &&
+      job.mode !== "new" &&
+      job.busyPolicy !== "skip" &&
+      (!!data.active ||
+        busy(task) ||
+        !!data.queued?.length ||
+        paused ||
+        task.goal?.state === "paused");
+    const blocked =
+      data.enqueue ||
+      data.active?.pending ||
+      (!queuing && (data.active || data.queued?.length)) ||
+      (queuing && (!matches(job, task) || (data.queued?.length ?? 0) >= 100));
+    let reason = blocked ? "task_busy" : undefined;
+    if (!reason && fixed(job) && job.taskId && task?.box === "archived") reason = "target_archived";
+    if (!reason && !queuing && task && busy(task)) reason = "task_busy";
+    if (!reason && job.condition) {
+      reason = await check(options, job);
+      if (!reason) {
+        const approved = data.approved;
+        const condition = options.condition;
+        const command = job.condition;
+        const dir = job.projectDir;
+        if (
+          !condition ||
+          !approved ||
+          approved.command !== command ||
+          approved.projectDir !== dir ||
+          (await condition.folderId(dir).catch(() => undefined)) !== approved.folderId
+        )
+          reason = "condition_changed";
+        else {
+          // Commit before starting the subprocess. A crash can lose its result,
+          // but an arbitrary user command must never be run a second time.
+          await commit(
+            {
+              ...prepend(data, [
+                { ...run, state: "running", reason: "checking", endedAt: undefined },
+              ]),
+              checking: run.runId,
+            },
+            run.runId,
+          );
+          const result = await condition.run(dir, command, stopping.signal).catch(() => "failed");
+          if (result !== "passed") reason = `condition_${result}`;
+          else if ((await condition.folderId(dir).catch(() => undefined)) !== approved.folderId)
+            reason = "condition_changed";
+        }
+      }
+    }
+    const result = reason ?? (await prepare(options, job, run.runId, task, queuing));
     if (typeof result === "string") {
-      const state = result === "task_busy" ? "skipped" : "failed";
+      const state = result === "task_busy" || result === "condition_unmet" ? "skipped" : "failed";
       const next = prepend(isProblem(result) ? withProblem(data, result) : data, [
         { ...run, state, reason: result, endedAt: clock.now() },
       ]);
       await commit(next, run.runId);
       return next;
+    }
+    if (queuing && result.pending?.kind === "send" && result.pending.scheduled) {
+      const { scheduled, text, previous } = result.pending;
+      const next = prepend(
+        {
+          ...withProblem(data),
+          enqueue: {
+            taskId: result.taskId,
+            targetTurnId: previous,
+            text,
+            scheduled,
+            when:
+              job.busyPolicy === "next_step" && job.mode !== "fresh" && task.state === "running"
+                ? "next_step"
+                : "next_turn",
+          },
+        },
+        [
+          {
+            ...run,
+            state: "running",
+            reason: "confirming",
+            taskId: task.taskId,
+            endedAt: undefined,
+          },
+        ],
+      );
+      await commit(next, run.runId);
+      return submitQueue(next);
     }
     const pending = prepend({ ...withProblem(data), active: result }, [
       {
@@ -250,6 +433,26 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
   ) {
     let data = records.get(id);
     if (!data || data.removed || closing) return;
+    if (data.checking) {
+      const runs = data.runs.map(
+        (r): ScheduleRun =>
+          r.runId === data?.checking
+            ? { ...r, state: "failed", reason: "condition_interrupted", endedAt: now }
+            : r,
+      );
+      const checking = data.checking;
+      data = {
+        ...data,
+        runs,
+        checking: undefined,
+        schedule: { ...data.schedule, lastRun: runs[0] },
+      };
+      await commit(data, checking);
+    }
+    data = await checkTarget(data);
+    if (data.removed || data.schedule.problem === "target_archived") return;
+    if (repair && data.enqueue) data = await submitQueue(data);
+    if (repair && data.queued?.length) data = await refreshQueue(data);
     if (data.active && repair) {
       data = data.active.pending
         ? await submit(data, true)
@@ -292,11 +495,12 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
     const tools = () =>
       (catalog ??= options.tools.list({}).then((r) => new Set(r.tools.map((t) => t.toolId))));
     const due: string[] = [];
-    for (const [id, { schedule: s, active, removed }] of records) {
+    for (const [id, { schedule: s, active, removed, checking, enqueue, queued }] of records) {
       if (removed || scheduled.has(id)) continue;
       if (
         (s.enabled && (changed || (s.nextAt !== undefined && s.nextAt <= now))) ||
-        (repair && (active || s.problem)) ||
+        (first && fixed(s)) ||
+        (repair && (active || s.problem || checking || enqueue || queued?.length)) ||
         failures.has(id)
       )
         due.push(id);
@@ -363,6 +567,11 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
         text.append(e.entry);
         return;
       }
+      if (e.type === "queue" && !buffer) {
+        const task = tasks.get(e.taskId);
+        if (task) observe(e.taskId, task, true);
+        return;
+      }
       if (e.type !== "task" && e.type !== "task_deleted") return;
       const task = e.type === "task" ? e.task : undefined;
       const id = e.type === "task" ? e.task.taskId : e.taskId;
@@ -427,9 +636,28 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
       const id = scheduleId ?? randomUUID();
       return change(id, async () => {
         const old = scheduleId ? get(id) : undefined;
-        if (old?.active?.pending) throw new ServiceError("schedule_pending");
+        if (old?.active?.pending || old?.enqueue || old?.queued?.length)
+          throw new ServiceError("schedule_pending");
         const draft = ScheduleDraft.parse(schedule);
         const { work } = draft;
+        let approved: RecordData["approved"];
+        if (draft.condition) {
+          if (
+            !options.condition ||
+            (await check(options, {
+              ...draft,
+              title: "",
+              scheduleId: id,
+              createdAt: 0,
+              updatedAt: 0,
+              enabled: true,
+            }))
+          )
+            throw new ServiceError("untrusted_project");
+          const folderId = await options.condition.folderId(draft.projectDir);
+          approved = { projectDir: draft.projectDir, command: draft.condition, folderId };
+        }
+        if (draft.targetTaskId && draft.mode === "new") throw new ServiceError("task_changed");
         let title = draft.title?.trim();
         if (!title && work.kind === "tool")
           title = (await options.tools.list({})).tools.find((t) => t.toolId === work.toolId)
@@ -445,7 +673,9 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
         const before = old?.schedule;
         const same =
           before &&
-          draft.mode === "same" &&
+          draft.mode !== "new" &&
+          before.mode !== "new" &&
+          draft.targetTaskId === before.targetTaskId &&
           before.agentId === draft.agentId &&
           before.projectDir === draft.projectDir &&
           before.modelId === draft.modelId &&
@@ -456,6 +686,7 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
         const updated = reset(
           {
             version: 1,
+            approved,
             lastDueAt: old?.lastDueAt,
             schedule: {
               ...draft,
@@ -464,7 +695,7 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
               enabled: true,
               createdAt: before?.createdAt ?? now,
               updatedAt: now,
-              taskId: same ? before.taskId : undefined,
+              taskId: draft.targetTaskId ?? (same ? before.taskId : undefined),
               lastRun: before?.lastRun,
             },
             runs: old?.runs ?? [],
@@ -475,7 +706,21 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
         );
         if (draft.cadence.kind === "once" && draft.cadence.at <= Math.max(now, old?.lastDueAt ?? 0))
           throw new ServiceError("past_time");
-        return commit(updated);
+        if (!draft.targetTaskId) return commit(updated);
+        const key = draft.targetTaskId;
+        if (binding.has(key) || (watched.has(key) && watched.get(key) !== id))
+          throw new ServiceError("target_bound");
+        binding.add(key);
+        try {
+          const snapshot = await engine.request({ type: "tasks" });
+          const target = snapshot.type === "tasks" && snapshot.tasks.find((t) => t.taskId === key);
+          if (!target || !matches(updated.schedule, target) || target.box === "archived")
+            throw new ServiceError("task_changed");
+          tasks.set(key, target);
+          return await commit(updated);
+        } finally {
+          binding.delete(key);
+        }
       });
     },
     setEnabled({ scheduleId: id, enabled }) {
@@ -483,7 +728,18 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
         const old = get(id);
         if (old.schedule.enabled === enabled) return structuredClone(old.schedule);
         if (old.active?.pending) throw new ServiceError("schedule_pending");
-        const data = reset(old, clock.now(), enabled);
+        if (
+          enabled &&
+          fixed(old.schedule) &&
+          old.schedule.taskId &&
+          tasks.get(old.schedule.taskId)?.box === "archived"
+        )
+          throw new ServiceError("target_archived");
+        const data = reset(
+          enabled && old.schedule.problem === "target_archived" ? withProblem(old) : old,
+          clock.now(),
+          enabled,
+        );
         if (enabled && !data.schedule.enabled) throw new ServiceError("past_time");
         return commit(data);
       });
@@ -492,7 +748,7 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
       return change(id, async () => {
         const undoId = randomUUID();
         const old = get(id);
-        if (old.active?.pending) throw new ServiceError("schedule_pending");
+        if (old.active?.pending || old.enqueue) throw new ServiceError("schedule_pending");
         await commit({ ...old, removed: { undoId, at: clock.now() } });
         return { undoId };
       });
@@ -512,6 +768,8 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
           const task = snapshot.tasks.find(
             (t) => t.taskId === (old.active?.taskId ?? old.schedule.taskId),
           );
+          if (!task && fixed(old.schedule) && old.schedule.taskId)
+            throw new ServiceError("not_found");
           if (task) tasks.set(task.taskId, task);
           if (old.active)
             data = await annotate(engine, track(data, task, clock.now()), old.active, task);
@@ -541,6 +799,7 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
     },
     async close() {
       closing = true;
+      stopping.abort();
       cancel?.();
       unsubscribe?.();
       await Promise.allSettled([opening, ...lanes.values()]);

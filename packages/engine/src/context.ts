@@ -1,5 +1,6 @@
 import type { Command, Task } from "@olivercode/contracts";
 import { pauseGoal, saveGoal } from "./goals.ts";
+import { portable } from "./handoff.ts";
 import { entryBase, type Ledger } from "./ledger.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { active } from "./state.ts";
@@ -7,63 +8,7 @@ import { active } from "./state.ts";
 type ContextCommand = Extract<Command, { type: "switch_agent" | "clear_context" }>;
 
 export function historyPrompt(ledger: Ledger, task: Task, text: string) {
-  const budget = ledger.handoffChars?.() ?? 12000;
-  if (!budget) return text;
-  const { db } = ledger;
-  const all = db.all("entries", task.taskId);
-  const floor = all.findLastIndex((e) => e.kind === "divider" && e.divider === "context_cleared");
-  const visible = all.slice(floor + 1);
-  const ids = new Set(visible.map((e) => e.turnId));
-  const rows = db
-    .all("turns", task.taskId)
-    .filter((r) => ids.has(r.turn.turnId) && !r.turn.undone && !r.turn.undonePaths.length);
-  const kept = new Set(rows.map((r) => r.turn.turnId));
-  const messages = visible.flatMap((e) =>
-    e.kind === "message" && e.role !== "thought" && kept.has(e.turnId) ? [e] : [],
-  );
-  if (!messages.length) return text;
-  const first = messages.find((m) => m.role === "user");
-  const files = [...new Set(rows.flatMap((r) => r.changes?.map((c) => c.path) ?? []))]
-    .slice(-80)
-    .join("、");
-  const latest = rows.at(-1)?.turn;
-  const step =
-    latest?.steps?.find((s) => s.status === "in_progress") ??
-    latest?.steps?.findLast((s) => s.status === "completed");
-  const recent = new Set(rows.slice(-5).map((r) => r.turn.turnId));
-  const lines = visible
-    .filter((e) => e !== first && recent.has(e.turnId))
-    .flatMap((e) => {
-      if (e.kind === "message" && e.role !== "thought") return [`${e.role} ${e.text}`];
-      if (e.kind === "plan" && e.markdown && !e.removed) return [`方案 ${e.markdown}`];
-      return [];
-    })
-    .join("\n");
-  // Command arguments can include private values. Carry just the program and
-  // outcome across the boundary to a new session or a different provider.
-  const commands = visible
-    .flatMap((e) => {
-      if (e.kind !== "tool" || !e.command || !recent.has(e.turnId)) return [];
-      const program = /^\s*([\w.-]{1,80})(?:\s|$)/.exec(e.command)?.[1];
-      return [`${program ?? "命令"} ${e.status}`];
-    })
-    .slice(-4);
-  const prefix = [
-    `最早的要求 ${(first?.text ?? "").slice(0, 1800)}`,
-    `改过的文件 ${files.slice(-1600)}`,
-    `上次进度 ${latest?.state ?? ""} ${(step?.content ?? "").slice(0, 400)}`,
-    commands.join("\n"),
-  ].join("\n");
-  // Never trim the current request. Charge both metadata and messages to history.
-  const head = prefix.slice(0, lines ? Math.floor(budget / 2) : budget);
-  const left = budget - head.length - 1;
-  const history = left > 0 ? head + "\n" + lines.slice(-left) : head;
-  return [
-    "以下是历史记录，仅供参考。请以当前文件和本次请求为准。",
-    history.toWellFormed(),
-    "历史记录结束。本次请求",
-    text,
-  ].join("\n");
+  return portable(ledger, task, text).text;
 }
 
 export function resetSession(ledger: Ledger, task: Task, mode: "clear" | "history") {
@@ -77,6 +22,8 @@ export function resetSession(ledger: Ledger, task: Task, mode: "clear" | "histor
   task.commands = [];
   task.nativeHelpers = undefined;
   task.autoResume = false;
+  task.quotaRetry = undefined;
+  task.quotaNotice = undefined;
   task.resetsAt = undefined;
   ledger.pause(task.taskId);
   ledger.db.put("contexts", task.taskId, mode, task.taskId);

@@ -2,7 +2,15 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { id, Schedule, ScheduleRun, ServiceError, text, time } from "@olivercode/contracts";
+import {
+  id,
+  Schedule,
+  ScheduledDelivery,
+  ScheduleRun,
+  ServiceError,
+  text,
+  time,
+} from "@olivercode/contracts";
 import { z } from "zod";
 import { historyLimit } from "./timing.ts";
 
@@ -14,6 +22,18 @@ const record = z.strictObject({
   day: z.int().optional(),
   lastDueAt: time.optional(),
   runs: z.array(ScheduleRun).max(historyLimit),
+  approved: z.strictObject({ command: id, projectDir: id, folderId: id }).optional(),
+  checking: id.optional(),
+  queued: z.array(id).max(historyLimit).optional(),
+  enqueue: z
+    .strictObject({
+      text,
+      taskId: id,
+      targetTurnId: id,
+      when: z.enum(["next_turn", "next_step"]),
+      scheduled: ScheduledDelivery,
+    })
+    .optional(),
   active: z
     .strictObject({
       runId: id,
@@ -22,7 +42,12 @@ const record = z.strictObject({
       pending: z
         .discriminatedUnion("kind", [
           z.strictObject({ kind: z.literal("create"), text, seedId: id.optional() }),
-          z.strictObject({ kind: z.literal("send"), text, previous: id }),
+          z.strictObject({
+            kind: z.literal("send"),
+            text,
+            previous: id,
+            scheduled: ScheduledDelivery.optional(),
+          }),
         ])
         .optional(),
     })
@@ -106,6 +131,16 @@ async function read(dir: string, file: string) {
     )
       return;
     if (active?.pending?.kind === "send" && active.taskId !== schedule.taskId) return;
+    if (
+      data.enqueue &&
+      (data.enqueue.taskId !== schedule.taskId ||
+        !runs.some((r) => r.runId === data.enqueue?.scheduled.runId))
+    )
+      return;
+    if (
+      data.queued?.some((id) => !runs.some((r) => r.runId === id && r.taskId === schedule.taskId))
+    )
+      return;
     if (schedule.enabled && schedule.nextAt === undefined) return;
     schedule.lastRun = runs[0];
     return data;

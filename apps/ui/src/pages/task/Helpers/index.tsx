@@ -179,7 +179,12 @@ function ChildNeed({ task }: { task: Task }) {
       {entry?.kind === "approval" ? (
         <ApprovalCard key={entry.entryId} task={task} approval={entry.approval} />
       ) : entry?.kind === "question" ? (
-        <QuestionCard key={entry.entryId} task={task} question={entry.question} />
+        <QuestionCard
+          key={entry.entryId}
+          entryId={entry.entryId}
+          task={task}
+          question={entry.question}
+        />
       ) : (
         <Button size="sm" onClick={() => full(task)}>
           {task.secret ? h.fill : h.open}

@@ -7,6 +7,7 @@ import {
   scheduleTime,
   type Task,
 } from "@olivercode/contracts";
+import { continuationQuota, nextQuotaCheck } from "@olivercode/usage";
 import type { Ledger } from "./ledger.ts";
 import { pathKey } from "./paths.ts";
 import type { Scheduler } from "./scheduler.ts";
@@ -26,7 +27,8 @@ export function snoozeTimes(presets: SnoozePresets, now = Date.now()) {
 // window, even on an otherwise successful turn, overrides a goal retry.
 export function exhausted(quota: Quota) {
   const blocked = (state?: string | null) =>
-    !!state && ["exhausted", "depleted", "limit_reached", "blocked"].includes(state.toLowerCase());
+    !!state &&
+    ["exhausted", "depleted", "limit_reached", "blocked", "exceeded"].includes(state.toLowerCase());
   return (
     quota.kind === "known" &&
     quota.pools.some(
@@ -49,6 +51,7 @@ export function hasQuota(quota: Quota) {
     ["ok", "normal", "available", "active", "healthy", "warning"].includes(value.toLowerCase());
   return (
     quota.kind === "known" &&
+    quota.pools.length > 0 &&
     quota.pools.every(
       (p) =>
         available(p.state) &&
@@ -136,12 +139,38 @@ export class Reminders {
     this.ledger.saveTask(task);
   }
   observed(agentId: string, quota: Quota) {
-    if (!hasQuota(quota)) return;
+    if (quota.kind !== "known") return;
     const { db } = this.ledger;
     db.transaction(() => {
       for (const task of db.all("tasks"))
-        if (!task.sideOf && task.agentId === agentId && task.box === "snoozed" && task.wakeOnQuota)
+        if (
+          !task.sideOf &&
+          task.agentId === agentId &&
+          task.box === "snoozed" &&
+          task.wakeOnQuota &&
+          hasQuota(continuationQuota(quota, task.modelId))
+        )
           this.wake({ ...task, quota }, "quota");
+    });
+  }
+  cancel(matches: (task: Task) => boolean) {
+    const { db } = this.ledger;
+    db.transaction(() => {
+      for (const task of db.all("tasks")) {
+        if (task.state !== "quota_exhausted" || !matches(task)) continue;
+        const row = this.ledger.turn(task.taskId, task.turnId);
+        row.plan.quotaCancelled = true;
+        row.plan.quotaProbe = undefined;
+        row.plan.quotaChecked = true;
+        db.put("turns", task.turnId, row, task.taskId);
+        this.ledger.saveTask({
+          ...task,
+          autoResume: false,
+          quotaRetry: undefined,
+          quotaNotice: undefined,
+          wakeOnQuota: false,
+        });
+      }
     });
   }
   private tick() {
@@ -155,7 +184,14 @@ export class Reminders {
         if (task.wakeAt <= now) db.transaction(() => this.wake(task, "time"));
         else next = Math.min(next, task.wakeAt);
       }
-      if (!task.resetsAt || task.box === "archived" || task.folderMissing) continue;
+      if (
+        !task.resetsAt ||
+        task.box === "archived" ||
+        task.folderMissing ||
+        task.state !== "quota_exhausted" ||
+        (task.box === "snoozed" && !task.wakeOnQuota)
+      )
+        continue;
       const reset = Date.parse(task.resetsAt);
       if (!Number.isFinite(reset)) continue;
       if (reset > now) {
@@ -165,7 +201,6 @@ export class Reminders {
       const project = this.ledger.project(task.projectDir);
       if (!project.trusted || project.recoveryPending) continue;
       const auto = this.enabled(task);
-      if (!auto && !(task.wakeOnQuota && task.box === "snoozed")) continue;
       const row = db.get("turns", task.turnId);
       if (
         !row ||
@@ -173,6 +208,17 @@ export class Reminders {
         ((row.plan.quotaCancelled || row.plan.automatic) && !task.wakeOnQuota)
       )
         continue;
+      if (!auto && !(task.wakeOnQuota && task.box === "snoozed")) {
+        if (!task.quotaNotice)
+          db.transaction(() => this.ledger.saveTask({ ...task, quotaNotice: "due", unread: true }));
+        continue;
+      }
+      // On desktop the registry is filled after the database opens.
+      if (!this.scheduler.agents.has(task.agentId)) continue;
+      if (task.quotaRetry?.at && task.quotaRetry.at > now) {
+        next = Math.min(next, task.quotaRetry.at);
+        continue;
+      }
       // Commit the claim before opening the probe. A crash at either side
       // of this boundary leaves the final decision to the user.
       const command = {
@@ -182,6 +228,7 @@ export class Reminders {
       };
       db.transaction(() => {
         row.plan.quotaChecked = true;
+        row.plan.quotaProbe = command.commandId;
         db.put("turns", task.turnId, row, task.taskId);
         this.ledger.receipt(command, "accepted");
       });
@@ -223,13 +270,41 @@ export class Reminders {
       this.ledger.db.get("turns", task.turnId)?.turn.helperNotice
     )
       return;
+    const row = this.ledger.turn(task.taskId, task.turnId);
+    const project = this.ledger.project(task.projectDir);
+    if (
+      row.plan.quotaCancelled ||
+      row.plan.quotaProbe !== command.commandId ||
+      (task.box === "snoozed" && !task.wakeOnQuota) ||
+      !project.trusted ||
+      project.recoveryPending ||
+      task.box === "archived"
+    )
+      return;
     task.quota = quota;
-    const ready = hasQuota(quota);
+    const applicable = continuationQuota(quota, task.modelId);
+    const ready = hasQuota(applicable);
+    const insufficient = exhausted(applicable);
+    const mayContinue = auto && this.enabled(task) && !row.plan.automatic;
+    const notify = task.box === "snoozed" && task.wakeOnQuota;
+    const attempt = task.quotaRetry?.attempt ?? 0;
+    const retry = insufficient && mayContinue ? nextQuotaCheck(attempt, Date.now()) : undefined;
     db.transaction(() => {
-      if (ready && task.box === "snoozed" && task.wakeOnQuota) this.wake(task, "quota");
+      task.quotaRetry = retry;
+      task.quotaNotice = undefined;
+      if (retry) {
+        row.plan.quotaChecked = false;
+        db.put("turns", task.turnId, row, task.taskId);
+      } else if (!ready && (mayContinue || notify)) {
+        task.quotaNotice = insufficient ? "insufficient" : "unknown";
+        if (attempt) task.quotaRetry = { attempt };
+        task.autoResume = false;
+        task.unread = true;
+      }
+      if (ready && notify) this.wake(task, "quota");
       else this.ledger.saveTask(task);
     });
-    if (ready && auto && this.enabled(task) && !db.get("turns", task.turnId)?.plan.quotaCancelled) {
+    if (ready && mayContinue) {
       try {
         this.launch(task.taskId);
       } catch {

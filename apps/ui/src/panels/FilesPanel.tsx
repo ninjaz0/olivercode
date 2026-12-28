@@ -1,7 +1,7 @@
 import type { Attachment, Change, FileContent, Task } from "@olivercode/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
-import { type FilePosition, useRoute } from "../app/route.ts";
+import { currentRoute, type FilePosition, go, useRoute } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
 import { words as composerText } from "../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../kit/basic.tsx";
@@ -142,6 +142,17 @@ function Files({
     };
   }, [files, projectDir, selected, draft, preview, contentRevision]);
   function pick(next: string) {
+    const route = currentRoute();
+    if (
+      settings.showTabs &&
+      route.page === "task" &&
+      route.taskId === task.taskId &&
+      route.panel === "files" &&
+      route.path !== next
+    ) {
+      go({ page: "task", taskId: task.taskId, panel: "files", path: next });
+      return;
+    }
     setPosition(undefined);
     original(folder.drafts.has(next));
     folder.selected = next;

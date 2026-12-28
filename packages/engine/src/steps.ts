@@ -1,6 +1,13 @@
 import { setImmediate } from "node:timers/promises";
-import type { AppSettings, Entry, Response } from "@olivercode/contracts";
+import {
+  type AppSettings,
+  type Entry,
+  RAW_INPUT_LIMIT,
+  type Response,
+} from "@olivercode/contracts";
 import type { Ledger } from "./ledger.ts";
+
+import type { StoredStep } from "./store.ts";
 
 type Days = AppSettings["keepStepsDays"];
 type Tool = Extract<Entry, { kind: "tool" }>;
@@ -13,7 +20,7 @@ function lines(text: string) {
   return count;
 }
 
-function trim(step: Tool): Tool {
+function trimTool(step: Tool): Tool {
   const { rawInput, command, diffs = [], ...rest } = step;
   return {
     ...rest,
@@ -28,6 +35,35 @@ function trim(step: Tool): Tool {
       newLines: lines(newText),
     })),
   };
+}
+
+// Only the display record is bounded. Approval and snapshot data are
+// independent, so reducing a large diff cannot authorize or change a write.
+export function storedTool(step: Tool): Tool {
+  const title =
+    step.title.length > 2048 ? `${step.title.slice(0, 2048).toWellFormed()}…` : step.title;
+  const excess =
+    (step.rawInput?.length ?? 0) > RAW_INPUT_LIMIT || (step.command?.length ?? 0) > RAW_INPUT_LIMIT;
+  let bytes = 0;
+  for (const diff of step.diffs) {
+    bytes += Buffer.byteLength(diff.oldText ?? "") + Buffer.byteLength(diff.newText);
+    if (bytes > 128 * 1024) return trimTool({ ...step, title });
+  }
+  if (excess)
+    return {
+      ...step,
+      title,
+      rawInput: step.rawInput?.slice(0, RAW_INPUT_LIMIT).toWellFormed(),
+      rawInputTruncated: true,
+      command: (step.command?.length ?? 0) > RAW_INPUT_LIMIT ? undefined : step.command,
+    };
+  return step.title === title ? step : { ...step, title };
+}
+function trimmed(step: StoredStep) {
+  return step.kind === "tool" ? step.trimmed : !step.text;
+}
+function trim(step: StoredStep): StoredStep {
+  return step.kind === "tool" ? trimTool(step) : { ...step, text: "", attachments: undefined };
 }
 
 export class StepRetention {
@@ -73,11 +109,11 @@ export class StepRetention {
     });
     return this.running;
   }
-  private eligible(step: Tool, cutoff: number) {
+  private eligible(step: StoredStep, cutoff: number) {
     if (
-      step.trimmed ||
-      (step.endedAt ?? step.at) >= cutoff ||
-      (step.status !== "completed" && step.status !== "cancelled")
+      trimmed(step) ||
+      (step.kind === "tool" ? (step.endedAt ?? step.at) : step.at) >= cutoff ||
+      (step.kind === "tool" && step.status !== "completed" && step.status !== "cancelled")
     )
       return false;
     const { db } = this.ledger;
@@ -96,7 +132,11 @@ export class StepRetention {
       return false;
     // A later success on the same task does not make a failed turn disposable.
     const turn = db.get("turns", step.turnId)?.turn;
-    return turn?.taskId === task.taskId && (turn.state === "completed" || turn.state === "stopped");
+    return (
+      turn?.taskId === task.taskId &&
+      (step.kind !== "message" || (turn.endedAt ?? step.at) < cutoff) &&
+      (turn.state === "completed" || turn.state === "stopped")
+    );
   }
   cancel(requestId: string) {
     return this.estimates.delete(requestId);
@@ -148,7 +188,7 @@ export class StepRetention {
         await setImmediate();
         if (generation !== this.generation) return;
         const page = db.stepPage(source, cursor, batch);
-        const candidates = page.filter(({ step }) => step && !step.trimmed);
+        const candidates = page.filter(({ step }) => step && !trimmed(step));
         if (candidates.length)
           db.transaction(() => {
             for (const { position, step } of candidates) {
@@ -157,7 +197,13 @@ export class StepRetention {
                 // A crash between passes can leave earlier versions in replay.
                 // Scrub only versions whose canonical step was already trimmed.
                 const saved = db.get("entries", step.entryId);
-                if (saved?.kind === "tool" && saved.trimmed)
+                if (
+                  (step.kind === "tool" && saved?.kind === "tool" && saved.trimmed) ||
+                  (step.kind === "message" &&
+                    saved?.kind === "message" &&
+                    saved.role === "thought" &&
+                    !saved.text)
+                )
                   db.replaceStepEvent(position, trim(step));
                 continue;
               }

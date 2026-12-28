@@ -1232,11 +1232,12 @@ test("上传已到达但核对时掉线，重开后先查远端，不自动重�
   assert.equal(cmd(url, "rev-parse", "HEAD"), head);
   await second.close();
   const third = await createGit(host);
-  t.after(() => third.close());
   const after = await third.handlers.status(at);
   assert.ok(after.kind === "git");
   assert.equal(after.lastUpload?.outcome, "verified");
   assert.equal((await third.handlers.pushTarget(at)).unconfirmed, undefined);
+  // Windows cannot remove the folder while a database in it is open.
+  await third.close();
   const bytes = await readFile(join(dir, "git.sqlite"));
   for (const field of [
     "sensitive-message",

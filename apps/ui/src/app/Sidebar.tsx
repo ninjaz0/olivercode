@@ -14,6 +14,7 @@ import {
 import { Button, Empty, Icon, IconButton, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
+import { direction } from "../pages/task/direction.ts";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { relativeLabel } from "../pages/task/path.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
@@ -92,6 +93,7 @@ const TaskRow = memo(function TaskRow({
         <span
           className={cx("el", (task.unread || task.state !== "completed") && "b")}
           title={task.title}
+          dir={direction(task.title)}
         >
           {relativeLabel(task.workDir, task.title || text.untitled)}
         </span>

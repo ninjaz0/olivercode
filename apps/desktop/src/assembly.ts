@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -7,20 +8,30 @@ import {
   type AgentStatus,
   AppSettings,
   type EngineRequest,
+  effectiveSettings,
   type Project,
   type Response,
+  SchedulesApi,
   ServiceError,
   type Task,
 } from "@olivercode/contracts";
-import { type Engine, openEngine } from "@olivercode/engine";
+import { type Engine, openEngine, rebuildSearch } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
 import { createGit, desktopMachine } from "@olivercode/git";
-import { createSchedules, pendingSeeds, systemClock } from "@olivercode/schedules";
+import { capacity, createHealth } from "@olivercode/health";
+import {
+  conditions,
+  createSchedules,
+  pendingSeeds,
+  scratchFolders,
+  systemClock,
+} from "@olivercode/schedules";
 import { createSetup, getLogin, type Vault } from "@olivercode/setup";
 import { createSpeech } from "@olivercode/speech";
 import { createTerminals, loginShell } from "@olivercode/terminal";
 import { type Script, type Step, testingModes } from "@olivercode/testing-agent";
 import { createTools } from "@olivercode/tools";
+import { createUsage } from "@olivercode/usage";
 import { z } from "zod";
 import { adapterEnvironment, modePaths, type Runtime } from "./config.ts";
 import { authorizeEnginePaths } from "./engine-consent.ts";
@@ -91,6 +102,8 @@ export async function assemble(
   let current: AppSettings;
   async function applySettings(next: AppSettings) {
     if (
+      next.health.parallel !== current.health.parallel ||
+      next.health.protectLinux !== current.health.protectLinux ||
       next.maxFileMegabytes !== current.maxFileMegabytes ||
       next.keepBackupsDays !== current.keepBackupsDays ||
       next.keepStepsDays !== current.keepStepsDays ||
@@ -102,6 +115,7 @@ export async function assemble(
       JSON.stringify(next.taskSettings) !== JSON.stringify(current.taskSettings)
     ) {
       await engine.updateSettings({
+        taskLimit: next.health.parallel || (await capacity(next.health.protectLinux)).recommended,
         maxFileMegabytes: next.maxFileMegabytes,
         keepBackupsDays: next.keepBackupsDays,
         keepStepsDays: next.keepStepsDays,
@@ -135,6 +149,7 @@ export async function assemble(
   // enqueue a new prepare operation during the orphan scan.
   engine = await openEngine({
     dataDir: paths.engine,
+    taskLimit: current.health.parallel || (await capacity(current.health.protectLinux)).recommended,
     beforeTurn,
     appSettings: () => current,
     handoffChars: () => current.handoffChars,
@@ -155,7 +170,10 @@ export async function assemble(
     copyInUse: (root) =>
       [...terminals.values()].includes(root) || [...opening].some((p) => p.root === root),
     autoResumeQuota: () => current.autoResumeQuota,
-    resumeAfterRestart: () => current.resumeAfterRestart,
+    idleCompaction: () => current.idleCompaction,
+    resumeAfterRestart: (task) =>
+      effectiveSettings(current, task.projectDir, task.taskId).resumeAfterRestart,
+    resumeInterrupted: () => !!config.initialLaunch && current.resumeInterrupted,
     compactQueueOnRestart: () => current.compactQueueOnRestart,
     resolveSeed: seeds.resolveSeed,
     releaseSeed: seeds.releaseSeed,
@@ -266,9 +284,11 @@ export async function assemble(
     if (process.platform === "win32") shell.args.push("-NoProfile");
     else shell.args = [];
   }
+  const scratch = scratchFolders(scratchDir, join(scheduleDir, "scratch"));
   const schedules = createSchedules({
     dir: scheduleDir,
     deferStart: true,
+    condition: conditions(),
     clock: systemClock,
     agentAvailable: (id) => available.get(id) ?? false,
     engine: {
@@ -292,6 +312,36 @@ export async function assemble(
       releaseSeed: seeds.releaseSeed,
     },
   });
+  const file = join(paths.engine, "engine.sqlite");
+  const usage = createUsage(file);
+  const terminal = createTerminals({
+    dataDir: paths.engine,
+    defaults: () => current.terminalActions ?? [],
+    engine,
+    tasks,
+    demo,
+    isTrusted,
+    shell,
+    // Only real AIs have an account. The page names the AI, never the program.
+    ...(!demo && { loginCommand: (agentId) => getLogin(setup, agentId) }),
+  });
+  const health = createHealth({
+    file,
+    tasks,
+    settings: () => current,
+    pruned: usage.pruned,
+    searchSql: rebuildSearch,
+    worker: join(dirname(config.adapter.script), "maintenance.mjs"),
+    executable: config.adapter.executable,
+    owned: engine.activeProcesses,
+    checks: () => [...engine.activeChecks(), ...terminal.activeActions()],
+    releaseMemory: engine.releaseMemory,
+    async stop(taskId) {
+      const result = await engine.request({ type: "stop", commandId: randomUUID(), taskId });
+      if (result.type !== "receipt" || result.status !== "done")
+        throw new ServiceError("stop_failed");
+    },
+  });
   git = await createGit({
     dataDir: paths.engine,
     author: () => current.gitAuthor,
@@ -313,6 +363,8 @@ export async function assemble(
     },
   });
   const services = {
+    usage,
+    health,
     appearance: createAppearance(root, () => current, atomic),
     git,
     delegates: engine.delegates,
@@ -328,19 +380,10 @@ export async function assemble(
       dropFillers: () => current.voice.dropFillers,
     }),
     files: createFiles({ scratchDir, isTrusted }),
-    terminal: createTerminals({
-      dataDir: paths.engine,
-      defaults: () => current.terminalActions ?? [],
-      engine,
-      tasks,
-      demo,
-      isTrusted,
-      shell,
-      // Only real AIs have an account. The page names the AI, never the program.
-      ...(!demo && { loginCommand: (agentId) => getLogin(setup, agentId) }),
-    }),
+    terminal,
   };
   const unsubscribe = [
+    settings.subscribe(() => health.refresh()),
     services.terminal.subscribe((event) => {
       if (event.type === "terminal") {
         if (event.terminal.running)
@@ -352,7 +395,9 @@ export async function assemble(
       if (event.type === "agent") rememberAgent(event.status);
       if (event.type === "agent_removed") available.delete(event.agentId);
       if (event.type === "project") projects.add(event.projectDir);
+      if (event.type === "task_deleted") health.observe(event.taskId);
       if (event.type === "task") {
+        health.observe(event.task.taskId, event.task);
         projects.add(event.task.projectDir);
         projects.add(event.task.workDir);
       }
@@ -380,6 +425,7 @@ export async function assemble(
       throw new ServiceError("busy");
     loginLocks.set(key, new Set(grants.login.agentIds));
     try {
+      for (const agentId of grants.login.agentIds) engine.cancelQuotaForAccount(agentId);
       await setup.rotateLogin(id, grants.login, logout);
       await refreshAgents();
     } catch (error) {
@@ -439,6 +485,7 @@ export async function assemble(
         if (info.isFile() && info.size > 50 * 1024 * 1024) throw new ServiceError("file_too_large");
       }
     }
+    if ("commandId" in input) await health.beforeWrite();
     if (changesLogin)
       await beginLogin(input.agentId, input.commandId, grants, input.type === "logout");
     const response = await engine
@@ -474,12 +521,47 @@ export async function assemble(
       await refreshAgents();
       // A storage failure is surfaced on the page. Keep the engine usable.
       if (!signal.aborted) await schedules.start().catch(() => {});
+      if (!signal.aborted && current.scratchCleanupDays && initial.type === "tasks") {
+        const catalog = await schedules.handlers.list({}).catch(() => undefined);
+        if (catalog && !catalog.damaged) {
+          const used = new Set([
+            ...tasks.flatMap((t) => [t.projectDir, t.workDir]),
+            ...catalog.schedules.map((j) => j.projectDir),
+            current.newTask.projectDir ?? "",
+            ...Object.keys(current.projectSettings ?? {}),
+            ...Object.keys(current.copies.projects ?? {}),
+          ]);
+          await scratch.clean(current.scratchCleanupDays, used, async (projectDir) => {
+            if (signal.aborted) throw new Error("closed");
+            if (!known.has(projectDir)) return;
+            const result = await request(
+              { type: "untrust", projectDir, commandId: crypto.randomUUID() },
+              {},
+            );
+            if (result.type !== "receipt" || result.status !== "done")
+              throw new Error("untrust_failed");
+          });
+        }
+      }
     },
     current,
     tasks,
     seq: cursor.latestSeq,
+    power: health.power,
     async dispatch(call: Call, grants: Grants = {}) {
       if (call.service === "shell") throw new ServiceError("invalid_service");
+      if (call.service === "schedules" && call.method === "save") {
+        const {
+          schedule: { condition, projectDir },
+        } = SchedulesApi.methods.save.input.parse(call.input);
+        if (
+          condition &&
+          (grants.condition?.command !== condition ||
+            grants.condition.projectDir !== projectDir ||
+            !(await isTrusted(projectDir)))
+        )
+          throw new ServiceError("access_denied");
+      }
       if (call.service === "engine") return request(call.input as EngineRequest, grants);
       if (call.service === "git" && (call.method === "clone" || call.method === "create")) {
         const { parent, name } = call.input as { parent: string; name: string };
@@ -509,6 +591,11 @@ export async function assemble(
           ReturnType<typeof tools.handlers.prepare>
         >;
         await seeds.prepared(result.seedId);
+        return result;
+      }
+      if (call.service === "files" && call.method === "makeScratch") {
+        const result = (await invoke(services.files.handlers, call)) as { projectDir: string };
+        await scratch.record(result.projectDir).catch(() => {});
         return result;
       }
       if (call.service === "files" || call.service === "terminal") {
@@ -586,6 +673,8 @@ export async function assemble(
     async close() {
       const results = await Promise.allSettled([
         saveIndex,
+        health.close(),
+        usage.close(),
         schedules.close(),
         settings.close(),
         services.appearance.close(),

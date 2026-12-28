@@ -1,4 +1,5 @@
 import type { BlankValues, Tool } from "@olivercode/contracts";
+import { effectiveSettings, limitPermission } from "@olivercode/contracts";
 import { useRef, useState } from "react";
 import { agentIcon, agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
@@ -28,7 +29,7 @@ export function ToolActions({
 }) {
   const client = useClient();
   const toast = useToast();
-  const { settings } = useSettings();
+  const { settings, permissionCeiling } = useSettings();
   const projects = useApp((s) => s.projects);
   const agents = useApp((s) => s.agents);
   const [menu, setMenu] = useState<Anchor>();
@@ -44,15 +45,20 @@ export function ToolActions({
     const status = id && agents.get(id)?.status;
     return !!status && usable(status);
   };
+  const prefs = effectiveSettings(settings, folder ?? undefined);
   const suggested = defaults.agentId;
   const account = suggested && /^(custom|instance)-/.test(suggested);
   const agentId =
     picked ??
+    (prefs.sources.agentId === "project" ? prefs.agentId : undefined) ??
     (account || ready(suggested) ? suggested : undefined) ??
     settings.newTask.agentId ??
     [...agents.keys()].find(ready) ??
     "codex";
-  const permission = defaults.permission ?? settings.newTask.permission;
+  const permission = limitPermission(
+    limitPermission(defaults.permission ?? prefs.permission, prefs.permission),
+    permissionCeiling,
+  );
   function start(confirmed = false) {
     const { text, missing, error } = previewPrompts(tool.manifest, values);
     if (error) return toast(error);
@@ -80,7 +86,15 @@ export function ToolActions({
     void run(async () => {
       const created = await startTool(
         client,
-        { tool, values, projectDir: folder, agentId, permission },
+        {
+          tool,
+          values,
+          projectDir: folder,
+          agentId,
+          permission,
+          modelId: prefs.agentId === agentId ? prefs.modelId : undefined,
+          copy: prefs.place === "copy",
+        },
         confirmed,
         () => toast(t.openFailed),
       );

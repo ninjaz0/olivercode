@@ -31,8 +31,9 @@ function version(path: string) {
 
 async function replace() {
   if (!target || basename(target) !== target || !validDirectory()) return "unsafe_path";
+  const creating = mode === "create";
   const copy = mode === "copy";
-  if (!copy && version(target) !== stamp) return "conflict";
+  if (!copy && !creating && version(target) !== stamp) return "conflict";
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
   const data = Buffer.concat(chunks);
@@ -42,7 +43,8 @@ async function replace() {
   try {
     try {
       writeFileSync(fd, data);
-      if (!copy && process.platform !== "win32") fchmodSync(fd, Number(info(target).mode & 0o777n));
+      if (!creating && !copy && process.platform !== "win32")
+        fchmodSync(fd, Number(info(target).mode & 0o777n));
       fsyncSync(fd);
     } finally {
       closeSync(fd);
@@ -63,6 +65,11 @@ async function replace() {
       info(temp).nlink !== 1n
     )
       return "unsafe_path";
+    if (creating) {
+      // Link after confirmation, never replace a newly appeared file or follow a link.
+      linkSync(temp, target);
+      return "saved";
+    }
     if (copy) {
       // Publish complete bytes with an exclusive name. Never rename over an existing file.
       const { name, ext } = parse(target);
@@ -116,7 +123,7 @@ try {
 } catch (e) {
   const code = (e as NodeJS.ErrnoException).code;
   process.send?.(
-    code === "ENOENT"
+    code === "ENOENT" || code === "EEXIST"
       ? "conflict"
       : code === "EBUSY" || code === "EPERM" || code === "EACCES"
         ? "file_busy"

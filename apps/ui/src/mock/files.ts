@@ -257,7 +257,11 @@ export function filesMock(): Client<typeof FilesApi> {
     async write({ projectDir, path, text: value, baseHash }) {
       const files = get(projectDir);
       const current = files.get(path) ?? { kind: "missing" };
-      if (current.kind !== "text" || current.hash !== baseHash)
+      if (
+        baseHash === null
+          ? current.kind !== "missing" || !path.endsWith(".md") || /[\\/]/.test(path)
+          : current.kind !== "text" || current.hash !== baseHash
+      )
         return { status: "conflict", current };
       const next = text(value);
       files.set(path, next);

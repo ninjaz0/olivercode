@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -11,9 +12,9 @@ import {
 import type { Approval, Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
 import { canonical, type Seed, type Snapshots } from "@olivercode/snapshots";
 import type { Backups } from "./backups.ts";
-import { historyPrompt } from "./context.ts";
 import { type Copies, CopyError } from "./copies.ts";
 import type { Delegates } from "./delegates.ts";
+import { portable } from "./handoff.ts";
 import { type Ledger, requireValue, summarize } from "./ledger.ts";
 import { overlaps, pathKey } from "./paths.ts";
 import { safeEdit } from "./permission.ts";
@@ -65,6 +66,7 @@ export interface Runtime {
   completed: (taskId: string, turnId: string) => void;
   quota: (agentId: string, quota: Task["quota"]) => void;
   limit: number;
+  sharedLimit?: boolean;
   data: string;
   probeLimit: number;
   idleTimeoutMs: number;
@@ -82,6 +84,15 @@ export class Scheduler {
   private readonly runtime: Runtime;
   private closing = false;
   private inspecting = 0;
+  private readonly checks = new Map<
+    string,
+    {
+      agent: Agent;
+      agentId: string;
+      kind: "quota" | "inspect";
+      controller: AbortController;
+    }
+  >();
   private readonly waiting = new Set<() => void>();
   private readonly shutdown = new AbortController();
   private readonly idle = new Map<string, Connection>();
@@ -291,11 +302,49 @@ export class Scheduler {
       signal.addEventListener("abort", cancel, { once: true });
     });
   }
+  private startWaitingChecks() {
+    while (this.inspecting < this.runtime.probeLimit && this.waiting.size) {
+      const next = this.waiting.values().next().value;
+      if (!next) break;
+      this.waiting.delete(next);
+      this.inspecting++;
+      next();
+    }
+  }
+  setTaskLimit(limit: number) {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 6) throw new Error("invalid_concurrency");
+    this.runtime.sharedLimit = true;
+    this.runtime.limit = limit;
+    this.runtime.probeLimit = Math.min(2, limit);
+    this.startWaitingChecks();
+    this.schedule();
+  }
+  activeChecks() {
+    return [...this.checks].flatMap(([checkId, { agent, agentId, kind, controller }]) => {
+      const pid = agent.processId;
+      if (!pid || controller.signal.aborted) return [];
+      return [
+        {
+          checkId,
+          pid,
+          agentId,
+          kind,
+          async stop() {
+            controller.abort(new AgentError("cancelled"));
+          },
+        },
+      ];
+    });
+  }
   async inspect(command: ProjectAction, root?: string, loginSignal?: AbortSignal) {
     const factory = this.factory(command.agentId);
-    const signal = loginSignal
-      ? AbortSignal.any([this.shutdown.signal, loginSignal])
-      : this.shutdown.signal;
+    // Never expose a login or logout operation as a stoppable check.
+    const controller = new AbortController();
+    const signal = AbortSignal.any([
+      this.shutdown.signal,
+      controller.signal,
+      ...(loginSignal ? [loginSignal] : []),
+    ]);
     await this.acquireProbe(signal);
     let temp: string | undefined;
     try {
@@ -311,6 +360,15 @@ export class Scheduler {
       signal.throwIfAborted();
       check();
       const agent = factory(root ?? requireValue(temp), () => {});
+      const checkId = randomUUID();
+      if (command.type === "inspect" || command.type === "refresh_quota") {
+        this.checks.set(checkId, {
+          agent,
+          agentId: command.agentId,
+          kind: command.type === "inspect" ? "inspect" : "quota",
+          controller,
+        });
+      }
       let closing: Promise<void> | undefined;
       const close = () => (closing ??= agent.close());
       const cancel = () => {
@@ -333,15 +391,13 @@ export class Scheduler {
           this.db.transaction(() => this.ledger.saveAgent({ status, quota }));
         return { status, quota };
       } finally {
+        this.checks.delete(checkId);
         signal.removeEventListener("abort", cancel);
         await close();
       }
     } finally {
-      const next = this.waiting.values().next().value;
-      if (next) {
-        this.waiting.delete(next);
-        next();
-      } else this.inspecting--;
+      this.inspecting--;
+      this.startWaitingChecks();
       if (temp) await rm(temp, { force: true, recursive: true, maxRetries: 5 });
     }
   }
@@ -373,6 +429,12 @@ export class Scheduler {
       if (task.waitingFor !== waitingFor) {
         task.waitingFor = waitingFor;
         this.db.transaction(() => this.ledger.saveTask(task));
+      }
+      // Reducing the budget only affects admission. A running task is
+      // never killed and replayed just to switch the queue to serial.
+      if (this.runtime.sharedLimit && this.jobs.size >= this.runtime.limit) {
+        if (!reading) ahead.push(task);
+        continue;
       }
       if (reading) {
         if (this.reading >= 2 || this.reserved(task.workDir)) continue;
@@ -497,6 +559,12 @@ export class Scheduler {
         /* Leave an inconclusive decision for the user. */
       });
   }
+  activeProcesses() {
+    return [...this.jobs.values()].flatMap(({ taskId, turnId, agent, abort, settling }) => {
+      const pid = agent?.processId;
+      return !abort && !settling && pid ? [{ taskId, turnId, pid }] : [];
+    });
+  }
   steering(taskId: string) {
     const job = this.jobs.get(taskId);
     return job && !job.abort && !job.settling ? job.steering : undefined;
@@ -533,6 +601,11 @@ export class Scheduler {
     const { agent } = connection;
     const row = this.ledger.turn(task.taskId, task.turnId);
     const { sessionId, cursor } = row.plan;
+    if (
+      row.plan.restartAction === "resume" &&
+      (!sessionId || !(await agent.status()).capabilities.resume)
+    )
+      throw new AgentError("unsupported");
     const original = row.plan.sourceSession ?? sessionId;
     if (original && agent.checkSession) {
       const challenge = agent.checkSession(original, row.plan.approved);
@@ -549,6 +622,7 @@ export class Scheduler {
         if (!(await agent.status()).capabilities.fork && row.plan.fallbackText)
           throw new AgentError("fork_unavailable");
         id = await agent.fork(sessionId, cursor, mode);
+        row.plan.omitted = undefined;
       } catch (error) {
         if (!row.plan.fallbackText || reasonOf(error) !== "fork_unavailable") throw error;
         id = await agent.newSession(task.settings, mode);
@@ -556,14 +630,15 @@ export class Scheduler {
       }
       row.plan.fallbackText = undefined;
     } else if (sessionId) {
-      const signedIn = (await agent.status()).login === "authenticated";
+      const { login, capabilities } = await agent.status();
+      if (!capabilities.resume) throw new AgentError("session_lost");
       try {
         id = await agent.resume(sessionId, mode);
       } catch (error) {
         // A vendor that says it is signed in and still asks for a login refuses this
         // conversation. Asking the user to sign in again would never end.
-        const reason = reasonOf(error);
-        if (reason === "unsupported" || (signedIn && reason === "login_required"))
+        // An unsupported working mode is not a lost conversation: it passes through.
+        if (login === "authenticated" && reasonOf(error) === "login_required")
           throw new AgentError("session_lost");
         throw error;
       }
@@ -921,17 +996,27 @@ export function continuation(
   ledger: Ledger,
   task: Task,
   text: string,
-): { text: string; sessionId?: string; cursor?: Cursor; fallbackText?: string } {
+  attachments?: import("@olivercode/contracts").Attachment[],
+): {
+  text: string;
+  sessionId?: string;
+  cursor?: Cursor;
+  fallbackText?: string;
+  omitted?: string[];
+} {
   const turns = ledger.db.all("turns", task.taskId);
   const context = ledger.db.get("contexts", task.taskId);
   if (context === "clear") return { text };
   const point = ledger.db.get("branches", task.taskId);
-  if (point) return { text, ...point, fallbackText: historyPrompt(ledger, task, text) };
+  if (point) {
+    const history = portable(ledger, task, text, attachments);
+    return { text, ...point, fallbackText: history.text, omitted: history.omitted };
+  }
   if (
     context === "history" ||
     (task.sessionId && ledger.db.get("agents", task.agentId)?.status.capabilities.resume === false)
   )
-    return { text: historyPrompt(ledger, task, text) };
+    return portable(ledger, task, text, attachments);
   const last = turns.at(-1);
   const partial = turns.some((r) => !r.turn.undone && r.turn.undonePaths.length > 0);
   if (task.sessionId || (!partial && !turns.some((row) => row.turn.undone || row.plan.rebuilt))) {
@@ -962,8 +1047,9 @@ export function continuation(
     turns.slice(0, retained.length).every((r) => !r.turn.undone)
   )
     return { text, sessionId: previous.sessionId, cursor: end.cursor };
-  const history = historyPrompt(ledger, task, text);
+  const { text: history, omitted } = portable(ledger, task, text, attachments);
   return {
+    omitted,
     text: partial
       ? `有一轮改动已部分撤回，请先检查当前文件，以磁盘内容为准。\n${history}`
       : history,

@@ -5,6 +5,7 @@ import remarkGfm from "remark-gfm";
 import { prepare } from "../../render/expressions.ts";
 import { rich } from "./clipboard.ts";
 import { safeUrl } from "./timeline.ts";
+import { pageBlocks } from "./webpage.ts";
 
 // A virtualized reply may be outside the DOM. Rebuild only the sanitized Markdown.
 export function renderAnswer(text: string) {
@@ -12,7 +13,7 @@ export function renderAnswer(text: string) {
   const doc = new DOMParser().parseFromString(
     renderToStaticMarkup(
       <Markdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, pageBlocks]}
         rehypePlugins={[rehypeSanitize]}
         skipHtml
         urlTransform={(url) => safeUrl(url) ?? ""}

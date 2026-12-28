@@ -4,6 +4,7 @@ import { AppearanceApi } from "./appearance.ts";
 import { DelegatesApi } from "./delegates.ts";
 import { FilesApi } from "./files.ts";
 import { GitApi } from "./git.ts";
+import { HealthApi } from "./health.ts";
 import type { EnginePort } from "./index.ts";
 import { SchedulesApi } from "./schedules.ts";
 import { SecretsApi } from "./secrets.ts";
@@ -14,6 +15,7 @@ import { ShellApi } from "./shell.ts";
 import { SpeechApi } from "./speech.ts";
 import { TerminalApi } from "./terminal.ts";
 import { ToolsApi } from "./tools.ts";
+import { UsageApi } from "./usage.ts";
 
 export const services = {
   appearance: AppearanceApi,
@@ -21,6 +23,8 @@ export const services = {
   secrets: SecretsApi,
   files: FilesApi,
   git: GitApi,
+  usage: UsageApi,
+  health: HealthApi,
   terminal: TerminalApi,
   tools: ToolsApi,
   setup: SetupApi,

@@ -1,5 +1,6 @@
 import type { AppSettings, EngineEvent, ShellApi, SoundEvent, Task } from "@olivercode/contracts";
 import { noticeMode } from "@olivercode/contracts";
+import { badgeBitmap } from "@olivercode/health/desktop";
 import {
   app,
   type BrowserWindow,
@@ -11,7 +12,16 @@ import {
   Tray,
 } from "electron";
 import type { z } from "zod";
-import { active, label, notice, noticeKind, plain, waiting, working } from "./activity.ts";
+import {
+  active,
+  allowsNotice,
+  label,
+  notice,
+  noticeKind,
+  plain,
+  waiting,
+  working,
+} from "./activity.ts";
 import { noticeQueue } from "./notices.ts";
 import { text } from "./text.ts";
 
@@ -57,12 +67,16 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
   const create = () => hooks.open({ type: "go", to: "new" });
   const board = () => hooks.open({ type: "go", to: "board" });
   function setBadge(n: number) {
-    n = Math.min(999, n);
+    n = prefs().health.badge ? Math.min(999, n) : 0;
     if (badge === n) return;
     badge = n;
     tray.setImage(n > 0 ? marked : normal);
     tray.setToolTip(n > 0 ? text.waiting(n) : text.app);
-    if (process.platform === "win32") win.setOverlayIcon(n > 0 ? marked : null, text.waiting(n));
+    if (process.platform === "win32")
+      win.setOverlayIcon(
+        n > 0 ? nativeImage.createFromBitmap(badgeBitmap(n), { width: 32, height: 32 }) : null,
+        text.waiting(n),
+      );
     else app.setBadgeCount(n);
   }
   function awake(value: boolean) {
@@ -75,7 +89,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
   function refresh() {
     // A side question is part of the task it asks about, not a row of its own.
     const all = [...tasks.values()].filter((task) => !task.sideOf);
-    const need = all.filter(waiting);
+    const need = all.filter((t) => t.box === "active" && waiting(t));
     const busy = all.filter(working);
     awake(prefs().keepAwake && busy.length > 0);
     setBadge(new Set(need.map((task) => task.delegate?.rootTaskId ?? task.taskId)).size);
@@ -143,7 +157,10 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
   } else Menu.setApplicationMenu(null);
 
   const queue = noticeQueue(({ taskId, title, body, action, kind }) => {
-    const { notify, sounds } = prefs();
+    const task = tasks.get(taskId);
+    const settings = prefs();
+    if (!task || !allowsNotice(task, settings, kind)) return;
+    const { notify, sounds } = settings;
     const mode = noticeMode(notify, kind);
     if (mode === "off") return;
     // The three task cues have a single player. Quota remains a system cue.
@@ -159,6 +176,8 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
       title: plain(title),
       body: plain(body),
       silent: kind !== "quota" || mode !== "both",
+      ...(process.platform === "win32" &&
+        prefs().health.sticky && { timeoutType: "never" as const }),
       actions: [{ type: "button", text: action }],
     });
     notices.get(taskId)?.close();
@@ -174,7 +193,8 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
   function show(taskId: string, title: string, body: string, action: string) {
     const task = tasks.get(taskId);
     const kind = task && noticeKind(task);
-    if (kind) queue.push({ taskId, title, body, action, kind });
+    if (kind && allowsNotice(task, prefs(), kind))
+      queue.push({ taskId, title, body, action, kind });
   }
   function update(event: EngineEvent) {
     if (event.type === "task_deleted") {
@@ -188,6 +208,10 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
       const old = tasks.get(task.taskId);
       tasks.set(task.taskId, task);
       if (task.state === "quota_exhausted") limited.add(task.agentId);
+      if (old?.state !== task.state || (old?.unread && !task.unread))
+        notices.get(task.taskId)?.close();
+      if (task.quotaNotice && old?.quotaNotice !== task.quotaNotice)
+        show(task.taskId, task.title || text.app, text.quotaNotice[task.quotaNotice], text.view);
       if (
         old?.state !== task.state ||
         task.pending !== old?.pending ||
@@ -201,7 +225,13 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
           notices.delete(task.taskId);
         }
       }
-      if (old?.state !== task.state || old?.title !== task.title) refresh();
+      if (
+        old?.state !== task.state ||
+        old?.title !== task.title ||
+        old.box !== task.box ||
+        old.planReady !== task.planReady
+      )
+        refresh();
     } else if (
       event.type === "agent" &&
       limited.has(event.status.agentId) &&
@@ -219,7 +249,10 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
       if (!available) return;
       limited.delete(event.status.agentId);
       const pending = [...tasks.values()].filter(
-        (task) => task.agentId === event.status.agentId && task.state === "quota_exhausted",
+        (task) =>
+          task.agentId === event.status.agentId &&
+          task.state === "quota_exhausted" &&
+          allowsNotice(task, prefs()),
       );
       const first = pending[0];
       if (first && noticeMode(prefs().notify, "quota") !== "off")

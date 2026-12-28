@@ -5,6 +5,60 @@ import { t as shared } from "./shared/text.ts";
 
 export const t = {
   ...shared,
+  sideBranch: "从旁边问另开一个任务",
+  sideBranchHint: "只带这段对话。新任务会在选中的项目里做，等你发消息再开始。",
+  chooseProject: "工作项目",
+  backConclusion: "把结论放进原对话草稿",
+  branchConclusion: "另开任务的结论",
+  planName: "方案.md",
+  planDownload: "下载方案",
+  planExported: "方案已保存",
+  planSave: "存到工作文件夹",
+  planReplace: "替换原文件",
+  planNewFile: "保存文件",
+  planConfirm: "把方案存到工作文件夹？",
+  planConflict: "文件有变化，没能保存。请重新确认。",
+  planFailed: "方案没能保存，请检查文件权限和剩余空间。",
+  planExisting: "文件夹里已有同名文件，替换后会覆盖原来的内容。",
+  planExpand: "展开方案",
+  planCollapse: "收起方案",
+
+  warning: "请注意",
+  hint: "提示",
+  backgroundProgress: "后台进度",
+  contextInfo: "查看对话占用和交接",
+  contextWindow: "AI 报告的对话占用",
+  contextUsed: (used: number, size: number) =>
+    `${used.toLocaleString()} / ${size.toLocaleString()}（${Math.round((100 * used) / size)}%）`,
+  contextBytes: "本地记录大小",
+  contextKinds: {
+    requests: "提问",
+    replies: "回答和方案",
+    tools: "工具步骤",
+    attachments: "图片和文件路径",
+  },
+  noUsage: "AI 还没报告这次对话的占用。",
+  bytes: (n: number) =>
+    n >= 1048576
+      ? `${(n / 1048576).toFixed(1)} MB`
+      : n >= 1024
+        ? `${(n / 1024).toFixed(1)} KB`
+        : `${n} 字节`,
+  omitted: (n: number) => `上次交接略去了 ${n} 条或部分内容`,
+  allExcerpts: "回到列表",
+  historyText: "交接略去的原文",
+  toDraft: "放进草稿",
+  rebuild: "带着交接继续",
+  rebuildHint: "用新会话接着做，改动前逐次询问。",
+
+  activeStep: (current: number, label: string) => `第 ${current} 步，${label}`,
+  workingStep: "正在处理",
+  annotate: "加意见",
+  annotation: "我的意见",
+  backToQuote: "回到原文",
+  sourceGone: "原文已变动或已撤回，引用里保留了当时的文字。",
+  copyQuote: "复制引用和意见",
+  webpage: "网页文字",
   loading: "正在读",
   empty: "还没有对话",
   missing: "找不到这个任务",

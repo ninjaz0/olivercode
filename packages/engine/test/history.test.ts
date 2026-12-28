@@ -88,11 +88,13 @@ test("offline folders need no adapter or disk writes to import, and invalid hist
   assert.deepEqual(trace(f.agentDir), []);
 });
 
-test("导入长对话重开后带上最早要求和最近五轮，只在第一条续问重建上下文", async (t) => {
+test("导入长对话重开后带上最早要求和装得下的最近对话，只在第一条续问重建上下文", async (t) => {
   const f = await fixture(t, { turns: [[{ op: "echo" }], [{ op: "echo" }]] });
+  // Six rounds fit in the default 12 000 characters of history, twelve do not.
+  const long = "长".repeat(1000);
   const rows = Array.from({ length: 12 }, (_, i) => [
     { role: "user" as const, text: `要求[${i}]`, at: 2 * i + 1 },
-    { role: "assistant" as const, text: `回复[${i}]`, at: 2 * i + 2 },
+    { role: "assistant" as const, text: `回复[${i}]${long}`, at: 2 * i + 2 },
   ]).flat();
   await f.engine.importConversation({
     projectDir: f.projectDir,
@@ -114,6 +116,6 @@ test("导入长对话重开后带上最早要求和最近五轮，只在第一�
   const answer = await send("接着核对");
   for (const text of ["要求[0]", "要求[7]", "回复[11]", "接着核对"])
     assert.ok(answer.includes(text));
-  assert.ok(!answer.includes("回复[6]"));
+  assert.ok(!answer.includes("回复[0]"));
   assert.equal(await send("再来一次"), "再来一次");
 });

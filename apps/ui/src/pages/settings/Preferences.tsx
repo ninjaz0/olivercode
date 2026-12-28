@@ -1,9 +1,15 @@
 import type { AgentStatus, AppSettings, PermissionMode } from "@olivercode/contracts";
-import { type NoticeKind, type NoticeMode, noticeMode } from "@olivercode/contracts";
+import {
+  limitPermission,
+  type NoticeKind,
+  type NoticeMode,
+  noticeMode,
+} from "@olivercode/contracts";
 import { useCallback } from "react";
 import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
 import { taskBeforeSettings } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { flow } from "../../app/workflows.ts";
 import { Icon } from "../../kit/basic.tsx";
@@ -16,6 +22,7 @@ import { type Catalog, type Group, type SettingRow, shorter } from "./catalog.ts
 import { useKeyGroups } from "./keys";
 import { lookGroups } from "./look";
 import { soundGroup } from "./look/Sounds.tsx";
+import { policies, words as project } from "./project/text.ts";
 import { useStepRetention } from "./StepRetention.tsx";
 import { TextLimits } from "./TextLimits.tsx";
 import { permissionLabels, shared, words as w } from "./text.ts";
@@ -27,6 +34,7 @@ type Preferences = ReturnType<typeof usePreferences>;
 type Days = AppSettings["keepBackupsDays"];
 interface Props extends Preferences {
   mac: boolean;
+  loginAvailable: boolean;
   showSteps: boolean;
   agents: AgentStatus[];
   space: SettingRow;
@@ -69,9 +77,10 @@ function modelRow({ agents, settings: { newTask }, save }: Props) {
 
 export function usePreferenceGroups(
   props: Props,
-): Omit<Catalog, "proj" | "ai" | "wt" | "voice" | "arc" | "mnt" | "about"> {
+): Omit<Catalog, "project" | "proj" | "ai" | "wt" | "voice" | "arc" | "health" | "mnt" | "about"> {
   const { settings: s, save, agents, ask, space, trusted } = props;
   const toast = useToast();
+  const { permissionCeiling } = useSettings();
   const { shell } = useClient();
   const { result: info, retry: refresh } = useRead(useCallback(() => shell.info({}), [shell]));
   const protocol = useAction(shell, w.linkFailed);
@@ -120,26 +129,28 @@ export function usePreferenceGroups(
       );
     else void apply();
   };
-  const modes = (Object.keys(permissionLabels) as PermissionMode[]).map((mode) => {
-    const [label, hint] = permissionLabels[mode];
-    const current = newTask.permission === mode;
-    return item(
-      label,
-      <button
-        type="button"
-        className="sr"
-        aria-pressed={current}
-        onClick={() => setPermission(mode)}
-      >
-        <span>
-          {label}
-          <small>{hint}</small>
-        </span>
-        <span className="v">{current && <Icon name="check" />}</span>
-      </button>,
-      hint,
-    );
-  });
+  const modes = (Object.keys(permissionLabels) as PermissionMode[])
+    .filter((v) => limitPermission(v, permissionCeiling) === v)
+    .map((mode) => {
+      const [label, hint] = permissionLabels[mode];
+      const current = limitPermission(newTask.permission, permissionCeiling) === mode;
+      return item(
+        label,
+        <button
+          type="button"
+          className="sr"
+          aria-pressed={current}
+          onClick={() => setPermission(mode)}
+        >
+          <span>
+            {label}
+            <small>{hint}</small>
+          </span>
+          <span className="v">{current && <Icon name="check" />}</span>
+        </button>,
+        hint,
+      );
+    });
   const retain = (days: Days) => {
     const apply = () => save({ keepBackupsDays: days });
     if (shorter(s.keepBackupsDays, days))
@@ -160,8 +171,11 @@ export function usePreferenceGroups(
       group(
         "",
         row(w.language, w.chinese, "", w.chinese),
-        toggle(w.launch, s.launchAtLogin, (v) => void save({ launchAtLogin: v })),
+        ...(props.loginAvailable
+          ? [toggle(w.launch, s.launchAtLogin, (v) => void save({ launchAtLogin: v }))]
+          : []),
         toggle(w.tray, s.keepInTray, (v) => void save({ keepInTray: v })),
+        toggle(project.tabs, s.showTabs, (v) => void save({ showTabs: v }), project.tabsHint),
         ...(links === undefined
           ? []
           : [
@@ -214,6 +228,12 @@ export function usePreferenceGroups(
     noti: [
       group(
         "",
+        choice(
+          project.notice,
+          s.noticePolicy,
+          policies,
+          (noticePolicy) => void save({ noticePolicy }),
+        ),
         eventMode("waiting", w.waiting),
         eventMode("finished", w.finished),
         eventMode("failed", w.failed),
@@ -243,12 +263,45 @@ export function usePreferenceGroups(
           (v) => void save({ compactQueueOnRestart: v }),
           previousAgent && !compact ? w.noCompact : w.compactHint,
         ),
+        choice(
+          w.idleCompaction,
+          s.idleCompaction,
+          [
+            ["off", w.idleOff],
+            ["halfHour", w.idleHalfHour],
+            ["twoHours", w.idleTwoHours],
+          ],
+          (v) => void save({ idleCompaction: v }),
+          w.idleInfo,
+        ),
         toggle(w.richComposer, s.richComposer, (v) => void save({ richComposer: v }), w.richHint),
         toggle(w.fixedContext, s.showContextLeft, (v) => void save({ showContextLeft: v })),
         toggle(w.shrink, s.shrinkImages, (v) => void save({ shrinkImages: v })),
       ),
       group(
         w.process,
+        toggle(w.foldActivity, s.foldBackground, (v) => void save({ foldBackground: v })),
+        choice(
+          w.responseMode,
+          s.responseMode,
+          [
+            ["stream", w.streamResponse],
+            ["turn", w.turnResponse],
+          ],
+          (v) => void save({ responseMode: v }),
+        ),
+        choice(
+          w.readerProgress,
+          s.screenReader,
+          [
+            ["off", w.readerOff],
+            ["status", w.readerState],
+            ["messages", w.readerMessage],
+            ["steps", w.readerStep],
+          ],
+          (v) => void save({ screenReader: v }),
+        ),
+        toggle(w.titleStatus, s.titleStatus, (v) => void save({ titleStatus: v })),
         choice(
           w.tools,
           s.toolCalls,
@@ -297,7 +350,13 @@ export function usePreferenceGroups(
       ),
     ],
     perm: [
-      group(w.newTask, ...modes),
+      group(
+        w.newTask,
+        ...(permissionCeiling && permissionCeiling !== "all"
+          ? [row(project.permission, project.ceiling(permissionLabels[permissionCeiling][0]))]
+          : []),
+        ...modes,
+      ),
       group(h.grant, item(h.scope, <HelperGrants />, h.revoke)),
       trusted,
     ],

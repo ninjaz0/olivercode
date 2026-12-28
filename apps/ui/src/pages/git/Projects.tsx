@@ -1,7 +1,9 @@
+import { effectiveSettings } from "@olivercode/contracts";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { useClient } from "../../app/client.tsx";
-import { go } from "../../app/route.ts";
+import { go, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
+import { useApp } from "../../app/store.ts";
 import { copyChoice, draftFor } from "../../composer/draft.ts";
 import { Button, Icon, Toggle } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
@@ -220,6 +222,11 @@ export function PreparationButton({
     draft = draftFor(client);
   const state = useSyncExternalStore(draft.subscribe, draft.get);
   const { settings } = useSettings();
+  const route = useRoute();
+  const task = useApp((s) =>
+    direct && route.page === "task" ? s.tasks.get(route.taskId) : undefined,
+  );
+  const defaults = effectiveSettings(settings, task?.projectDir ?? workDir, task?.taskId);
   const { separate, fromTaskId } = copyChoice(state, workDir, settings.copies);
   const copy = !direct && separate;
   const [open, setOpen] = useState(false);
@@ -239,6 +246,7 @@ export function PreparationButton({
       {open && (
         <Preparation
           workDir={workDir}
+          preferred={defaults.prepareCommand}
           copy={copy}
           invalid={!!state.multi || !!state.plan}
           close={() => setOpen(false)}
@@ -248,12 +256,14 @@ export function PreparationButton({
   );
 }
 function Preparation({
+  preferred,
   workDir,
   copy,
   invalid,
   close,
 }: {
   workDir: string;
+  preferred: string;
   copy: boolean;
   invalid: boolean;
   close: () => void;
@@ -265,7 +275,9 @@ function Preparation({
   );
   const action = useAction(),
     toast = useToast();
-  const [index, setIndex] = useState(0);
+  const [picked, setIndex] = useState<number>();
+  const index =
+    picked ?? Math.max(0, read.data?.candidates.findIndex((p) => p.command === preferred) ?? 0);
   const plan = read.data?.candidates[index];
   const chosen = draft.get().setup;
   const submit = () =>
