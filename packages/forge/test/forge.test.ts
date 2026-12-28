@@ -26,7 +26,8 @@ const version = (v: { planId: string; version: string }) => ({
 async function fixture(t: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "oc-forge-")));
   const workDir = join(dir, "本地"),
-    remote = join(dir, "remote");
+    // A backslash starts an escape in a Git config file.
+    remote = join(dir, "remote").replaceAll("\\", "/");
   await mkdir(workDir);
   const win = process.platform === "win32";
   const gitPath =

@@ -33,6 +33,7 @@ const urls: Record<string, string[]> = {
   "apps/ui/src/pages/pr/text.ts": ["https://github.com/team/project/pull/42"],
   "packages/forge/src/install.ts": [`https://github.com/cli/cli/releases/download/v\${release}/`],
   "packages/forge/src/local.ts": [`https://\${s.repo.host}/\${s.repo.owner}/\${s.repo.name}.git`],
+  "apps/ui/src/pages/issues/text.ts": ["https://站点名称.atlassian.net"],
   "apps/ui/src/pages/settings/Management.tsx": ["https://github.com/ninjaz0/olivercode"],
   "apps/ui/src/pages/settings/health/Licenses.tsx": [`https://www.npmjs.com/package/\${name}`],
   "apps/ui/src/panels/TerminalPanel/text.ts": ["http://localhost:5173/demo"],
@@ -74,6 +75,8 @@ const urls: Record<string, string[]> = {
   "packages/git/src/access.ts": [`https://\${authority}.helper=\${command}`],
   "packages/git/src/filters.ts": ["https://git-lfs.github.com/spec/v1\\noid"],
   "packages/health/src/desktop.ts": ["https://redirector.gvt1.com/edgedl/chrome/dict/"],
+  "packages/issues/src/github.ts": [`https://\${input.host}`],
+  "packages/issues/src/transport.ts": [`https://\${site(input.site)}`, "https://api.linear.app"],
   "packages/setup/src/catalog.ts": [
     "https://github.com",
     "https://release-assets.githubusercontent.com",
@@ -163,6 +166,7 @@ const urls: Record<string, string[]> = {
   ],
 };
 const calls: Record<string, string[]> = {
+  "apps/desktop/src/assembly.ts": ["fetch"],
   "apps/desktop/src/bridge.ts": ["openExternal(", "openExternal(", "openUrl(", "openExternal("],
   "apps/desktop/src/main.ts": ["loadURL(", "loadURL(", "loadURL("],
   "apps/desktop/src/pages.ts": ["setSpellCheckerDictionaryDownloadURL("],
@@ -172,6 +176,7 @@ const calls: Record<string, string[]> = {
   "apps/ui/src/pages/pr/Details.tsx": ["openUrl("],
   "apps/ui/src/pages/pr/Settings.tsx": ["openUrl("],
   "packages/forge/src/install.ts": ["fetch"],
+  "apps/ui/src/pages/issues/Detail.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/Management.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/ai/Catalog.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/voice/Model.tsx": ["openUrl("],

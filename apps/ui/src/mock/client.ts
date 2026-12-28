@@ -10,6 +10,7 @@ import { filesMock } from "./files.ts";
 import { forgeBranch, forgeMock } from "./forge.ts";
 import { gitMock } from "./git.ts";
 import { healthMock } from "./health.ts";
+import { issuesMock } from "./issues.ts";
 import { schedulesMock } from "./schedules.ts";
 import { setupMock } from "./setup.ts";
 import { shellMock } from "./shell.ts";
@@ -55,6 +56,8 @@ export function sceneRoute(scene: string, mac = false): Route | undefined {
       projectDir: mac ? "/文稿/咖啡店网站" : "D:\\咖啡店网站",
       text: scene === "multi" ? words.multiExample : undefined,
     };
+  if (scene === "iss") return { page: "issues" };
+  if (scene === "tlink") return { page: "task", taskId: "menu", panel: "issues" };
   if (scene === "tside") return { page: "task", taskId: "form", panel: "side" };
   if (scene === "popswap") return { page: "task", taskId: "form", open: "swap" };
   if (scene === "find") return { page: "task", taskId: "done", search: t.findExample };
@@ -221,6 +224,7 @@ export function createMockClient(): AppClient {
     terminal,
     tools: toolsMock(),
     setup: setupMock(engine),
+    issues: issuesMock(engine, params),
     schedules: schedulesMock(),
     speech: speechMock(() => settings.voice),
     shell: shellMock(terminal.openLoginLink),

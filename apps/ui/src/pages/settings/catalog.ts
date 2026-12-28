@@ -32,6 +32,7 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
     items: [
       ["ai", "spark"],
       ["voice", "mic"],
+      ["issues", "issue"],
     ],
   },
   {

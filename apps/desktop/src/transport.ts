@@ -1,7 +1,7 @@
 import { AppSettings, PowerState, SetupApi, Task } from "@olivercode/contracts";
 import { z } from "zod";
 import { VaultCall, VaultResult } from "./vault.ts";
-import { Call, Push, Reply } from "./wire.ts";
+import { Call, Push, Reply, secretCall } from "./wire.ts";
 
 const id = z.int().positive();
 // Issued by the host after native selection, file drop or consent. The public Call has no corresponding fields.
@@ -18,13 +18,13 @@ export const HostMessage = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("call"),
     id,
-    call: Call.extend({ service: Call.shape.service.exclude(["secrets"]) }),
+    call: Call.refine((call) => !secretCall(call)),
     grants: Grants,
   }),
   z.strictObject({
     type: z.literal("secret"),
     id,
-    call: Call.extend({ service: z.literal("secrets") }),
+    call: Call.refine(secretCall),
   }),
   VaultResult,
   z.strictObject({ type: z.literal("close") }),

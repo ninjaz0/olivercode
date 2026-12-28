@@ -7,6 +7,7 @@ import { ForgeApi } from "./forge.ts";
 import { GitApi } from "./git.ts";
 import { HealthApi } from "./health.ts";
 import type { EnginePort } from "./index.ts";
+import { IssuesApi } from "./issues.ts";
 import { SchedulesApi } from "./schedules.ts";
 import { SecretsApi } from "./secrets.ts";
 import type { Client } from "./service.ts";
@@ -25,6 +26,7 @@ export const services = {
   files: FilesApi,
   git: GitApi,
   forge: ForgeApi,
+  issues: IssuesApi,
   usage: UsageApi,
   health: HealthApi,
   terminal: TerminalApi,

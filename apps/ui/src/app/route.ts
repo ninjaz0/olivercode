@@ -1,8 +1,8 @@
 // Which page is open. Kept outside React so notifications and shortcuts can change it too.
-import type { ForgeRepo } from "@olivercode/contracts";
+import type { ForgeRepo, IssueRef } from "@olivercode/contracts";
 import { useSyncExternalStore } from "react";
 
-export type Panel = "changes" | "web" | "files" | "terminal" | "side" | "helpers" | "pr";
+export type Panel = "changes" | "web" | "files" | "terminal" | "side" | "helpers" | "pr" | "issues";
 export type FilePosition = { line: number; column: number };
 export type Route =
   | {
@@ -32,6 +32,7 @@ export type Route =
   | { page: "tools"; toolId?: string }
   // `editId` opens the editor of one schedule. `toolId` starts a new one from a tool.
   | { page: "auto"; editId?: string; toolId?: string }
+  | { page: "issues"; ref?: IssueRef; focus?: "state" | "comment" }
   | { page: "usage"; review?: boolean; tab?: "cost" | "tokens" | "quota" }
   | { page: "settings"; section?: string };
 let settingsTask: string | undefined;

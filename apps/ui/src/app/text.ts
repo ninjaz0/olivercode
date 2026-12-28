@@ -24,6 +24,7 @@ export const text = {
   board: "指挥台",
   tools: "工具箱",
   settings: "设置",
+  issues: "工单",
   auto: "自动",
   usage: "用量",
   pages: "其他页面",

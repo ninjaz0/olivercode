@@ -57,6 +57,32 @@ test("密钥不能走普通调用，专用通道拒绝其他服务和文件授�
   );
 });
 
+test("工单连接只走密钥通道，确认只能引用旧计划，事件和失败不带密钥", async () => {
+  const input = { tracker: "linear", secret: "fake-issue-sentinel" };
+  const call = { service: "issues", method: "connect", input };
+  const message = { type: "secret", id: 1, call };
+  assert.ok(HostMessage.safeParse(message).success);
+  assert.ok(!HostMessage.safeParse({ ...message, grants: {} }).success);
+  assert.ok(!HostMessage.safeParse({ ...message, type: "call", grants: {} }).success);
+  assert.ok(!HostMessage.safeParse({ ...message, call: { ...call, method: "execute" } }).success);
+  assert.throws(() =>
+    parseEvent({ service: "issues", event: { type: "issues_changed", reload: false, ...input } }),
+  );
+  assert.throws(() =>
+    parseCall({
+      service: "issues",
+      method: "execute",
+      input: { planId: crypto.randomUUID(), version: "v", body: "replacement" },
+    }),
+  );
+  assert.deepEqual(
+    await respond(call, async () => {
+      throw new Error(input.secret);
+    }),
+    { ok: false, code: "operation_failed" },
+  );
+});
+
 test("the bridge only exposes the contract and checks both directions", async () => {
   const sent: unknown[] = [];
   let receive = (_: unknown) => {};
@@ -77,6 +103,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "forge",
     "git",
     "health",
+    "issues",
     "schedules",
     "secrets",
     "settings",

@@ -35,15 +35,16 @@ export async function fixture(dir: string, data: string, kind: Fixture) {
     );
   if (kind === "assembly" || kind === "database") {
     // The selected read has no timeout. It can only be released by
-    // cancellation from the product's own close handler.
+    // cancellation from the product's own close handler. These names share the
+    // bundle's top level, so they must never match one of its own.
     const file = kind === "assembly" ? "settings.json" : "selected.json";
     const worker = join(desktop, "dist", "worker.mjs");
     await writeFile(
       worker,
       `
       import testIO from "node:fs/promises";
-      import { writeFileSync as mark } from "node:fs";
-      import { syncBuiltinESMExports as syncIO } from "node:module";
+      import { writeFileSync as testMark } from "node:fs";
+      import { syncBuiltinESMExports as testSync } from "node:module";
       {
         const read = testIO.readFile;
         testIO.readFile = async (file, ...args) => {
@@ -51,12 +52,12 @@ export async function fixture(dir: string, data: string, kind: Fixture) {
             const {signal} = args[0];
             await new Promise(resolve => {
               signal.addEventListener("abort", resolve, { once: true });
-              mark("assembling", "");
+              testMark("assembling", "");
             });
           }
           return read(file, ...args);
         };
-        syncIO();
+        testSync();
       }
       ${await readFile(worker, "utf8")}`,
     );

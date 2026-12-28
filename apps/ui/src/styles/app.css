@@ -149,7 +149,9 @@ fieldset.seg {
   }
 }
 .oc-tiles {
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: none;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
 }
 .oc-foot {
   padding: 6px 8px;

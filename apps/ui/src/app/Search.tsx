@@ -237,6 +237,7 @@ export function Search({
   action(text.tools, "spark", () => go({ page: "tools" }), "tools");
   action(text.import, "ext", onImport);
   action(pulls.title, "merge", () => go({ page: "pr" }));
+  action(text.issues, "issue", () => go({ page: "issues" }));
   action(text.settings, "gear", () => go({ page: "settings" }), "settings");
   action(
     dark ? text.light : text.dark,

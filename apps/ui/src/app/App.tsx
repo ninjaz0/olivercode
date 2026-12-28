@@ -58,6 +58,7 @@ const BatchPage = lazy(() => import("../pages/board/BatchPage.tsx"));
 const BoardPage = lazy(() => import("../pages/board/BoardPage.tsx"));
 const ToolsPage = lazy(() => import("../pages/tools/ToolsPage.tsx"));
 const AutoPage = lazy(() => import("../pages/auto/AutoPage.tsx"));
+const IssuesPage = lazy(() => import("../pages/issues/IssuesPage.tsx"));
 const UsagePage = lazy(() => import("../pages/usage/UsagePage.tsx"));
 const SettingsPage = lazy(() => import("../pages/settings/SettingsPage.tsx"));
 
@@ -93,6 +94,8 @@ function Page() {
       return <ToolsPage />;
     case "auto":
       return <AutoPage />;
+    case "issues":
+      return <IssuesPage />;
     case "usage":
       return <UsagePage />;
     case "settings":
@@ -235,7 +238,8 @@ function Workspace({
     page === "batch" ||
     page === "auto" ||
     page === "usage" ||
-    page === "pr";
+    page === "pr" ||
+    page === "issues";
   const toast = useToast();
   // Keep pending receipts and the undo history alive across page changes.
   const [copiesLoaded, keepCopies] = useState(false);

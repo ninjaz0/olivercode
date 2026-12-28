@@ -79,7 +79,7 @@ export function usePreferenceGroups(
   props: Props,
 ): Omit<
   Catalog,
-  "git" | "project" | "proj" | "ai" | "wt" | "voice" | "arc" | "health" | "mnt" | "about"
+  "git" | "issues" | "project" | "proj" | "ai" | "wt" | "voice" | "arc" | "health" | "mnt" | "about"
 > {
   const { settings: s, save, agents, ask, space, trusted } = props;
   const toast = useToast();

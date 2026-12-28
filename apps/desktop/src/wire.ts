@@ -32,6 +32,15 @@ export const endpoints = {
 const endpoint = z.enum(Object.keys(endpoints) as (keyof AppClient)[]);
 export const Call = z.strictObject({ service: endpoint, method: z.string(), input: z.unknown() });
 export type Call = z.infer<typeof Call>;
+export function secretCall(value: unknown): boolean {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    "service" in value &&
+    (value.service === "secrets" ||
+      (value.service === "issues" && "method" in value && value.method === "connect"))
+  );
+}
 export const Push = z.strictObject({ service: endpoint, event: z.unknown() });
 export type Push = z.infer<typeof Push>;
 const Code = z.string().regex(/^[a-z][a-z0-9_]{0,63}$/);

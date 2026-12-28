@@ -4,7 +4,15 @@ import { safeStorage, utilityProcess } from "electron";
 import { engineEnvironment, type Runtime } from "./config.ts";
 import { type Grants, HostMessage, WorkerMessage } from "./transport.ts";
 import { createVault } from "./vault.ts";
-import { type Call, type Push, parseCall, parseEvent, parseResult, type Reply } from "./wire.ts";
+import {
+  type Call,
+  type Push,
+  parseCall,
+  parseEvent,
+  parseResult,
+  type Reply,
+  secretCall,
+} from "./wire.ts";
 
 type Snapshot = Extract<WorkerMessage, { type: "ready" }>;
 interface Hooks {
@@ -100,7 +108,7 @@ function launch(
       try {
         child.postMessage(
           HostMessage.parse(
-            call.service === "secrets"
+            secretCall(call)
               ? { type: "secret", id: key, call }
               : { type: "call", id: key, call, grants },
           ),

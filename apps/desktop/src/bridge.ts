@@ -42,7 +42,16 @@ import type { Grants } from "./transport.ts";
 import { createVault } from "./vault.ts";
 import { visualHandlers } from "./visual.ts";
 import { titleBar } from "./window-state.ts";
-import { type Call, channel, errorCode, FilePath, invoke, Layer, respond } from "./wire.ts";
+import {
+  type Call,
+  channel,
+  errorCode,
+  FilePath,
+  invoke,
+  Layer,
+  respond,
+  secretCall,
+} from "./wire.ts";
 
 interface Options {
   prompts: ReturnType<typeof promptInbox>;
@@ -664,18 +673,17 @@ export function attachBridge(options: Options) {
       return { ok: false, code };
     }
   });
-  // Card answers are never passed to command logging or replay, even on rejection.
+  // Card answers and tracker credentials are never passed to command logging or replay, even on rejection.
   ipcMain.handle(channel.secret, async (event, raw: unknown) => {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
     return respond(raw, (call) => {
-      if (call.service !== "secrets") throw new ServiceError("invalid_service");
+      if (!secretCall(call)) throw new ServiceError("invalid_service");
       return host.call(call);
     });
   });
   ipcMain.handle(channel.call, async (event, raw: unknown) => {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
-    if (raw && typeof raw === "object" && "service" in raw && raw.service === "secrets")
-      return { ok: false, code: "access_denied" };
+    if (secretCall(raw)) return { ok: false, code: "access_denied" };
     // Even rejected requests can contain audio or a provider key. Keep them out of logging.
     if (raw && typeof raw === "object" && "service" in raw && raw.service === "speech")
       return respond(raw, route);

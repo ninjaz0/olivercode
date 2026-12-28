@@ -1,6 +1,3 @@
-.tiles.oc-tiles:has(.pr-tile) {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
 .pr-tag {
   font-size: 12px;
   gap: 3px;

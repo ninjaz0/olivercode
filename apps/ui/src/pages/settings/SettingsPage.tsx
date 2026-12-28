@@ -5,6 +5,7 @@ import { useApp } from "../../app/store.ts";
 import { errorCode } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import { issueGroups } from "../issues/Connections.tsx";
 import { Settings as GitHubSettings } from "../pr/Settings.tsx";
 import { useAiResults } from "./AiSearch.tsx";
 import { AiSettings, ImportDialog } from "./ai";
@@ -113,6 +114,7 @@ export default function SettingsPage() {
   const catalog: Catalog = {
     ...groups,
     wt: copies.groups,
+    issues: issueGroups(),
     voice: useVoiceGroups(preferences, key === "voice" || !!query),
     project: projectGroups(preferences, ask),
     proj: projects.proj,

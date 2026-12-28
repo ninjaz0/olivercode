@@ -6,6 +6,7 @@
     "@olivercode/agents": "workspace:*",
     "@olivercode/appearance": "workspace:*",
     "@olivercode/contracts": "workspace:*",
+    "@olivercode/issues": "workspace:*",
     "@olivercode/render": "workspace:*",
     "@olivercode/engine": "workspace:*",
     "@olivercode/files": "workspace:*",

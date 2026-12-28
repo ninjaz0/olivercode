@@ -12,6 +12,7 @@ import { ChangesPanel } from "../../panels/ChangesPanel.tsx";
 import { FilesPanel } from "../../panels/FilesPanel.tsx";
 import * as terminal from "../../panels/TerminalPanel.tsx";
 import { WebPanel } from "../../panels/WebPanel.tsx";
+import { TaskIssues } from "../issues/TaskIssues.tsx";
 import { PathLabel } from "./PathLabel.tsx";
 import { displayPath } from "./path.ts";
 import { t } from "./text.ts";
@@ -178,6 +179,8 @@ export function PanelBody({
     },
   };
   switch (panel) {
+    case "issues":
+      return <TaskIssues task={task} />;
     case "files":
       return <FilesPanel {...props} onAdded={onAdded} />;
     case "web":

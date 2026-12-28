@@ -17,7 +17,7 @@ if (process.platform === "win32") {
     const marker = join(root, "ready");
     const script = await put(
       join(root, "本地 安装.cjs"),
-      'require("node:fs").writeFileSync(process.argv[2], JSON.stringify([process.ppid,process.pid]));setTimeout(()=>{},20000)',
+      'require("node:fs").writeFileSync(process.argv[2], JSON.stringify([process.ppid,process.pid]));setTimeout(()=>{},60000)',
     );
     const quote = (word: string) => `'${word.replaceAll("'", "''")}'`;
     options.download = async () =>
@@ -26,7 +26,8 @@ if (process.platform === "win32") {
     const spec = { agentId: "codex", runId: "local" };
     const result = api.install(spec).catch((error: unknown) => error);
     let text = "";
-    for (let i = 0; i < 200 && !text; i++) {
+    // A busy Windows machine can take many seconds just to open PowerShell.
+    for (let i = 0; i < 800 && !text; i++) {
       await delay(50);
       text = await readFile(marker, "utf8").catch(() => "");
     }

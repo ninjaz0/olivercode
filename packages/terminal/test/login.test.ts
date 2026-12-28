@@ -242,7 +242,10 @@ test("重载页面后先结束原登录进程树，再按新编号打开，不�
   assert.equal(next.terminalId, "reloaded");
   assert.equal(next.loginAgentId, request.agentId);
   assert.notEqual(next.projectDir, old.projectDir);
-  for (const pid of pids) assert.notEqual(processState(pid), "running");
+  // Windows reports a process it has just ended as running for a moment longer.
+  await waitFor(t, () => {
+    for (const pid of pids) assert.notEqual(processState(pid), "running");
+  });
   await assert.rejects(readdir(old.projectDir), { code: "ENOENT" });
   await assert.rejects(f.api.replay(key), /terminal_missing/);
   await assert.rejects(f.api.input({ ...key, data: "late" }), /terminal_missing/);

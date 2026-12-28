@@ -14,6 +14,7 @@ import {
 import { Button, Empty, Icon, IconButton, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
+import { useConnected } from "../pages/issues/shared.tsx";
 import { TaskLink, useLinks } from "../pages/pr/shared.tsx";
 import { t as pr } from "../pages/pr/text.ts";
 import { direction } from "../pages/task/direction.ts";
@@ -139,6 +140,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
   const keys = useKeys();
   const route = useRoute();
   const pulls = useLinks().length > 0;
+  const trackers = useConnected();
   const { settings } = useSettings();
   const save = useSave();
   const { sidebar } = settings;
@@ -372,6 +374,17 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
           >
             <Icon name="merge" />
             {pr.title}
+          </button>
+        )}
+        {(route.page === "issues" || trackers) && (
+          <button
+            type="button"
+            className={cx(route.page === "issues" && "on")}
+            aria-current={route.page === "issues" ? "page" : undefined}
+            onClick={() => go({ page: "issues" })}
+          >
+            <Icon name="issue" />
+            {text.issues}
           </button>
         )}
       </nav>

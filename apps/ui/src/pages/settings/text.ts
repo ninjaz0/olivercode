@@ -42,6 +42,7 @@ export const sections = {
   git: "GitHub",
   ai: "AI",
   voice: "语音",
+  issues: "工单",
   arc: "存档",
   health: "电脑和数据",
   mnt: "维护",

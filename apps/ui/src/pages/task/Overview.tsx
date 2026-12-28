@@ -27,6 +27,9 @@ import {
 import { cx } from "../../kit/cx.ts";
 import { useToast } from "../../kit/overlay.tsx";
 import { usePanelWidth } from "../../theme/width.ts";
+import { useConnected } from "../issues/shared.tsx";
+import { issueText } from "../issues/text.ts";
+import { useLinks } from "../pr/shared.tsx";
 import { TaskFooter as GitFooter } from "../pr/TaskActions.tsx";
 import { t as pr } from "../pr/text.ts";
 import { TaskPanel } from "../pr/Watch.tsx";
@@ -180,6 +183,7 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
   const line = (key: "additions" | "deletions") =>
     active.reduce((n, file) => n + (file[key] ?? 0), 0);
   const open = (path?: string) => openPanel(task.taskId, "changes", path);
+  const trackers = useConnected();
   return (
     <>
       {(steps.length > 0 || isBusy(task)) && (
@@ -208,6 +212,14 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
       <section className="pn oc-changes">
         <div className="ph">
           <b>{t.changes}</b>
+          {trackers && (
+            <IconButton
+              size="sm"
+              icon="link"
+              label={issueText.linked}
+              onClick={() => openPanel(task.taskId, "issues")}
+            />
+          )}
           {count > 0 && (
             <>
               <span className="k3 n">{t.filesCount(count)}</span>
@@ -283,13 +295,14 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
   );
 }
 const labels: Record<Panel, string> = {
-  pr: pr.title,
   changes: t.changes,
   web: t.preview,
   files: t.files,
   terminal: t.terminal,
   side: t.side,
   helpers: h.helpers,
+  pr: pr.title,
+  issues: issueText.linked,
 };
 function Detail({
   task,
@@ -303,6 +316,8 @@ function Detail({
   count: number;
 }) {
   const helpers = useHasHelpers(task);
+  const pulls = useLinks().some((l) => l.taskId === task.taskId);
+  const trackers = useConnected();
   const side =
     useApp((s) => s.agents.get(task.agentId)?.status.capabilities.readOnly) &&
     workspaceReady(task) &&
@@ -314,6 +329,8 @@ function Detail({
           {(Object.keys(labels) as Panel[])
             .filter((value) => value !== "helpers" || helpers)
             .filter((value) => value !== "side" || side)
+            .filter((value) => value !== "pr" || pulls || panel === "pr")
+            .filter((value) => value !== "issues" || trackers || panel === "issues")
             .map((value) => (
               <button
                 type="button"

@@ -40,7 +40,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
   const [anchor, setAnchor] = useState<Anchor>();
   const { running, queued, waiting, done } = counts(useApp((s) => s.tasks));
   const simulated = useApp((s) => s.agents.has("test"));
-  const outsideTabs = page === "auto" || page === "usage" || page === "pr";
+  const outsideTabs = page === "auto" || page === "usage" || page === "pr" || page === "issues";
   const tab = page === "board" || page === "tools" || outsideTabs ? page : "task";
   const welcome = page === "welcome";
   const waitLabel = text.waitingCount(waiting.length);

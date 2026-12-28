@@ -21,6 +21,7 @@ import { createFiles } from "@olivercode/files";
 import { createForge } from "@olivercode/forge";
 import { createGit, desktopMachine } from "@olivercode/git";
 import { capacity, createHealth } from "@olivercode/health";
+import { createIssues, emptyData, IssueData } from "@olivercode/issues";
 import {
   conditions,
   createSchedules,
@@ -378,12 +379,32 @@ export async function assemble(
     gitPath: config.gitPath,
     exclusive: engine.git.exclusive,
   });
+  const issuesFile = join(root, demo ? "issues-demo.json" : "issues.json");
   const services = {
     usage,
     health,
     appearance: createAppearance(root, () => current, atomic),
     git,
     forge,
+    issues: createIssues({
+      vault: demo ? undefined : vault,
+      github: demo ? undefined : forge.request,
+      engine: {
+        subscribe: (fn) => engine.subscribe(fn),
+        request: (input) => request(input, {}),
+      },
+      storage: {
+        load: () => readJson(issuesFile, IssueData, emptyData(), signal),
+        save: (data) => atomic(issuesFile, JSON.stringify(data)),
+      },
+      send: async (url, init) => {
+        if (demo) throw new ServiceError("simulation_only");
+        return fetch(url, {
+          ...init,
+          signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]),
+        });
+      },
+    }),
     delegates: engine.delegates,
     secrets: engine.secrets,
     schedules,
@@ -576,6 +597,8 @@ export async function assemble(
         );
         return { ok: true };
       }
+      if (demo && call.service === "issues" && call.method === "connect")
+        throw new ServiceError("simulation_only");
       if (call.service === "shell") throw new ServiceError("invalid_service");
       if (call.service === "schedules" && call.method === "save") {
         const {
@@ -703,6 +726,7 @@ export async function assemble(
         health.close(),
         usage.close(),
         schedules.close(),
+        services.issues.close(),
         settings.close(),
         forge.close(),
         services.appearance.close(),
