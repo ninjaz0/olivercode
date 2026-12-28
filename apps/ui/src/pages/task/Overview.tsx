@@ -27,7 +27,9 @@ import {
 import { cx } from "../../kit/cx.ts";
 import { useToast } from "../../kit/overlay.tsx";
 import { usePanelWidth } from "../../theme/width.ts";
-import { GitFooter } from "../git/Branch.tsx";
+import { TaskFooter as GitFooter } from "../pr/TaskActions.tsx";
+import { t as pr } from "../pr/text.ts";
+import { TaskPanel } from "../pr/Watch.tsx";
 import { CopyControl } from "./CopyActions.tsx";
 import { Helpers, HelpersPanel, useHasHelpers } from "./Helpers/index.tsx";
 import { h } from "./Helpers/text.ts";
@@ -281,6 +283,7 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
   );
 }
 const labels: Record<Panel, string> = {
+  pr: pr.title,
   changes: t.changes,
   web: t.preview,
   files: t.files,
@@ -328,7 +331,9 @@ function Detail({
         <span className="sp" />
         <IconButton icon="x" label={t.collapse} onClick={() => openPanel(task.taskId)} />
       </div>
-      {panel === "helpers" ? (
+      {panel === "pr" ? (
+        <TaskPanel task={task} />
+      ) : panel === "helpers" ? (
         <HelpersPanel task={task} path={path} />
       ) : panel === "side" ? (
         side ? (

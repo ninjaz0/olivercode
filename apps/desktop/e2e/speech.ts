@@ -132,7 +132,7 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
         await input(page).fill("下载时照常发送");
         await input(page).press("Enter");
         await expect(input(page)).toHaveValue("");
-        await page.locator('[data-task="form"]').click();
+        await page.locator('button[data-task="form"]').click();
         await expect(progress).toBeVisible();
         await expect(page.getByText("可以说话了", { exact: true })).toBeVisible({
           timeout: 15_000,
@@ -180,9 +180,9 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
         await page.keyboard.press("Escape");
         await expect(page.locator(".oc-listen")).toHaveCount(0);
         await record(page);
-        await page.locator('[data-task="form"]').click();
+        await page.locator('button[data-task="form"]').click();
         await expect(page.locator(".oc-listen")).toHaveCount(0);
-        await page.locator('[data-task="done"]').click();
+        await page.locator('button[data-task="done"]').click();
         await expect(draft).toHaveValue(`开头${spoken}结尾ABC`);
       });
     });
@@ -209,10 +209,10 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
         await record(page);
         await draft.press("Enter");
         await expect(page.locator(".oc-listen")).toContainText("正在识别");
-        await page.locator('[data-task="form"]').click();
+        await page.locator('button[data-task="form"]').click();
         await expect(page.locator(".oc-listen")).toHaveCount(0);
         await expect(draft).toHaveValue("");
-        await page.locator('[data-task="done"]').click();
+        await page.locator('button[data-task="done"]').click();
         await record(page);
         await expect(draft).toHaveValue("要保留");
         await draft.press("Enter");
@@ -241,12 +241,12 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
         await record(page);
         await input(page).press("Enter");
         await expect(page.locator(".oc-listen")).toContainText("正在识别");
-        const task = page.locator('[data-task="done"]');
+        const task = page.locator('button[data-task="done"]');
         await task.click({ button: "right" });
         await button(page, "删除").last().click();
         await page.getByRole("dialog").getByRole("button", { name: "删除", exact: true }).click();
         await expect(task).toHaveCount(0);
-        await page.locator('[data-task="form"]').click();
+        await page.locator('button[data-task="form"]').click();
         await expect(input(page)).toHaveValue("");
         await expect(page.getByText(`不能发到另一项任务${spoken}`, { exact: true })).toHaveCount(0);
       });
@@ -325,7 +325,7 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
         await expect(page.getByText("正在念", { exact: true })).toHaveCount(1);
         await button(page, "1 倍").click();
         await expect(button(page, "1.25 倍")).toBeVisible();
-        await page.locator('[data-task="done"]').click();
+        await page.locator('button[data-task="done"]').click();
         await expect(page.getByText("正在念", { exact: true })).toHaveCount(0);
         expect(await page.evaluate(() => Reflect.get(window, "speechEvents"))).toEqual([
           expect.stringMatching(/^local 1 我先看/),
@@ -334,6 +334,137 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
           "stop",
           expect.stringMatching(/^local 1[.]25 的是/),
           "stop",
+        ]);
+      });
+    });
+    test("已经说完还在识别时点发送，只发一次最新草稿", async () => {
+      const app = await fixture().launch();
+      await simulated(app, code, { scene: "done", speechMs: "4000" }, async (page) => {
+        await record(page);
+        await button(page, "说完了").click();
+        await expect(page.locator(".oc-listen")).toContainText("正在识别");
+        await input(page).fill("加上");
+        await page.locator(".oc-listen .send").click();
+        await expect(button(page, "识别完就发送")).toBeDisabled();
+        await expect(page.getByText(`加上${spoken}`, { exact: true })).toHaveCount(1, {
+          timeout: 15000,
+        });
+        await expect(input(page)).toHaveValue("");
+      });
+    });
+    test("试麦克风能回放，不留试录，保留的原录音直接作为草稿附件", async () => {
+      const app = await fixture().launch();
+      await simulated(app, code, { scene: "s_voice", ready: "1" }, async (page) => {
+        await expect(button(page, "不保留")).toHaveAttribute("aria-pressed", "true");
+        await button(page, "1 天").click();
+        await button(page, "试麦克风").click();
+        await expect(page.locator(".oc-listen")).toContainText("模拟录音");
+        await expect(page.locator(".oc-listen .n")).toHaveText(/0:0[1-9]/);
+        await button(page, "说完了").click();
+        await expect(button(page, "回放")).toBeVisible();
+        await expect(page.getByText("还没有录音", { exact: true })).toBeVisible();
+        await button(page, "返回").click();
+        await record(page);
+        await button(page, "说完了").click();
+        await button(page, "原录音").click();
+        await expect(page.getByText(/只会当成文件/)).toBeVisible();
+        await button(page, "作为附件").click();
+        await expect(input(page)).toHaveValue(`${spoken}【附件 1】`);
+        await expect(page.getByRole("dialog", { name: "原录音" })).toHaveCount(0);
+        await button(page, "移除 录音.wav").click();
+        await expect(input(page)).toHaveValue(spoken);
+      });
+    });
+    test("从选区开念，标记当前词，暂停、继续和停止时读屏状态不冲突", async () => {
+      const app = await fixture().launch();
+      await simulated(app, code, { scene: "run" }, async (page) => {
+        await page.evaluate(() => {
+          Object.defineProperty(window, "SpeechSynthesisUtterance", {
+            value: class {
+              readonly text: string;
+              constructor(text: string) {
+                this.text = text;
+              }
+            },
+          });
+          const synth = window.speechSynthesis;
+          const voice = {
+            name: "本机",
+            lang: "zh-CN",
+            localService: true,
+            default: true,
+            voiceURI: "test",
+          };
+          const events: string[] = [];
+          Reflect.set(window, "readingLog", events);
+          synth.getVoices = () => [voice];
+          synth.speak = (part) => {
+            events.push(part.text);
+            part.onboundary?.({ charIndex: 1, charLength: 1 } as SpeechSynthesisEvent);
+          };
+          synth.pause = () => events.push("paused");
+          synth.resume = () => events.push("resumed");
+          synth.cancel = () => events.push("stopped");
+          synth.dispatchEvent(new Event("voiceschanged"));
+        });
+        await expect(button(page, "念出来")).toHaveCount(2);
+        const body = page.locator(".oc-answer .oc-say").filter({ hasText: "页面用" }).last();
+        await body.scrollIntoViewIfNeeded();
+        await body.evaluate((root) => {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const pos = node.textContent?.indexOf("页面用") ?? -1;
+            if (pos < 0) continue;
+            const range = new Range();
+            range.setStart(node, pos + 1);
+            range.setEnd(node, pos + 3);
+            const selection = window.getSelection();
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            return;
+          }
+          throw new Error("no phrase");
+        });
+        await button(page, "从这里念").click();
+        await expect(page.locator('.oc-announce [aria-live="off"]')).toHaveCount(2);
+        await expect
+          .poll(() =>
+            page.evaluate(() => Array.from(CSS.highlights.get("oc-reading") ?? []).join("")),
+          )
+          .toBe("用");
+        await button(page, "暂停").click();
+        await button(page, "继续").click();
+        // Use the rendered glyph position, including the selected font and wrapping.
+        const point = await body.evaluate((root) => {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const pos = node.textContent?.indexOf("普通网页") ?? -1;
+            if (pos < 0) continue;
+            const glyph = new Range();
+            glyph.setStart(node, pos);
+            glyph.setEnd(node, pos + 1);
+            const rect = glyph.getBoundingClientRect();
+            return { x: rect.left + rect.width / 4, y: rect.top + rect.height / 2 };
+          }
+          throw new Error("no click target");
+        });
+        await page.mouse.click(point.x, point.y);
+        await expect
+          .poll(() =>
+            page.evaluate(() => Array.from(CSS.highlights.get("oc-reading") ?? []).join("")),
+          )
+          .toBe("通");
+        await button(page, "回到当前词").click();
+        await button(page, "停下来").last().click();
+        await expect(page.locator('.oc-announce [aria-live="polite"]')).toHaveCount(2);
+        expect(await page.evaluate(() => CSS.highlights.has("oc-reading"))).toBe(false);
+        expect(await page.evaluate(() => Reflect.get(window, "readingLog"))).toEqual([
+          expect.stringMatching(/^面用/),
+          "paused",
+          "resumed",
+          "stopped",
+          expect.stringMatching(/^普通网页/),
+          "stopped",
         ]);
       });
     });

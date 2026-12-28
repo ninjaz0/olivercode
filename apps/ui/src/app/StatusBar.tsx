@@ -10,7 +10,7 @@ import { useApp, useStore } from "./store.ts";
 import { text } from "./text.ts";
 
 const GitFooter = lazy(() =>
-  import("../pages/git/Branch.tsx").then((m) => ({ default: m.GitFooter })),
+  import("../pages/pr/TaskActions.tsx").then((m) => ({ default: m.TaskFooter })),
 );
 const ProjectDialogs = lazy(() =>
   import("../pages/git/Projects.tsx").then((m) => ({ default: m.ProjectDialogs })),

@@ -3,6 +3,7 @@ import { isRescue, palette, preset } from "@olivercode/appearance";
 import {
   AppSettings,
   EngineEvent,
+  ForgeApi,
   SettingsApi,
   type ShellApi,
   safeTitle,
@@ -296,7 +297,14 @@ async function start() {
         if (!settings.titleStatus && !win.isDestroyed()) win.setTitle(text.app);
         system.refresh();
         applyTheme();
-      } else if (push.service === "engine") system.update(EngineEvent.parse(push.event));
+      } else if (push.service === "forge") {
+        const event = ForgeApi.events.parse(push.event);
+        if (event.type === "notice") system.pull(event.taskId, event.number, event.reason);
+      } else if (push.service === "engine") {
+        const event = EngineEvent.parse(push.event);
+        if (event.type === "task_deleted") bridge.voice.deleted(event.taskId);
+        system.update(event);
+      }
       publish(push);
     },
     reset() {
@@ -329,6 +337,7 @@ async function start() {
   const nativeSession = win.webContents.session;
   const windows = process.platform === "win32";
   function applyLocal() {
+    bridge.voice.refresh();
     log.retain(settings.health.logDays);
     const on = (mac || windows) && (settings.health.spellcheck ?? mac);
     if (nativeSession.isSpellCheckerEnabled() === on) return;
@@ -433,6 +442,7 @@ async function start() {
     const results = await Promise.allSettled([
       save(),
       switching,
+      bridge.voice.close(),
       host.close(),
       appearance.healthy(),
     ]);

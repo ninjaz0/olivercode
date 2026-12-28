@@ -1,4 +1,5 @@
 import type { AppClient } from "@olivercode/contracts";
+import { microphoneQueue } from "./VoiceDevices.ts";
 import processor from "./VoiceProcessor.ts?worker&url";
 
 export interface Capture {
@@ -8,6 +9,7 @@ export interface Capture {
 export interface Input {
   signal: AbortSignal;
   microphone?: string;
+  backups?: string[];
   audio(data: ArrayBuffer): void;
   failed(error: unknown): void;
 }
@@ -45,19 +47,29 @@ export async function capture(shell: AppClient["shell"], input: Input): Promise<
   try {
     await Promise.all([context.audioWorklet.addModule(processor), context.resume()]);
     signal.throwIfAborted();
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, ...(microphone ? { deviceId: { exact: microphone } } : {}) },
-      video: false,
-    });
-    if (signal.aborted) {
-      release();
-      signal.throwIfAborted();
+    const next = microphoneQueue(microphone, input.backups);
+    let source: MediaStreamAudioSourceNode | undefined;
+    async function connect() {
+      const opened = await next(
+        (c) => navigator.mediaDevices.getUserMedia(c),
+        () => ending || signal.aborted,
+      );
+      if (ending || !node) {
+        for (const track of opened.stream.getTracks()) track.stop();
+        return;
+      }
+      stream = opened.stream;
+      opened.track.onended = () => {
+        if (ending) return;
+        source?.disconnect();
+        for (const track of opened.stream.getTracks()) track.stop();
+        void connect().catch((reason) => {
+          if (!ending) failed(reason);
+        });
+      };
+      source = context.createMediaStreamSource(opened.stream);
+      source.connect(node);
     }
-    const track = stream.getAudioTracks()[0];
-    if (!track || track.readyState === "ended") throw new Error("missing");
-    track.onended = () => {
-      if (!ending) failed(new Error("unplugged"));
-    };
     node = new AudioWorkletNode(context, "voice-pcm", {
       channelCountMode: "explicit",
       channelCount: 1,
@@ -69,7 +81,7 @@ export async function capture(shell: AppClient["shell"], input: Input): Promise<
     };
     // Keep the graph running. The processor writes nothing to its output.
     node.connect(context.destination);
-    context.createMediaStreamSource(stream).connect(node);
+    await connect();
     return {
       close,
       async flush() {

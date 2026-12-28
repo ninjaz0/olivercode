@@ -13,10 +13,12 @@ import {
   type Response,
   SchedulesApi,
   ServiceError,
+  SpeechApi,
   type Task,
 } from "@olivercode/contracts";
 import { type Engine, openEngine, rebuildSearch } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
+import { createForge } from "@olivercode/forge";
 import { createGit, desktopMachine } from "@olivercode/git";
 import { capacity, createHealth } from "@olivercode/health";
 import {
@@ -127,7 +129,9 @@ export async function assemble(
         taskSettings: next.taskSettings,
       });
     }
+    const change = !isDeepStrictEqual(current.voice, next.voice);
     current = next;
+    if (change) services.speech.refresh();
   }
   function cancelledRead(error: unknown) {
     if (signal.aborted && error instanceof Error && error.name === "AbortError") return;
@@ -362,11 +366,24 @@ export async function assemble(
       return result.tasks;
     },
   });
+  const forge = await createForge({
+    dir: join(root, demo ? "forge" : "forge-real"),
+    home: config.ai.mode === "external" ? config.ai.homeDir : root,
+    env: config.ai.mode === "external" ? config.ai.env : {},
+    simulate: demo,
+    projects,
+    isTrusted,
+    engine,
+    git: git.handlers,
+    gitPath: config.gitPath,
+    exclusive: engine.git.exclusive,
+  });
   const services = {
     usage,
     health,
     appearance: createAppearance(root, () => current, atomic),
     git,
+    forge,
     delegates: engine.delegates,
     secrets: engine.secrets,
     schedules,
@@ -377,6 +394,7 @@ export async function assemble(
       dataDir: join(root, "speech"),
       executable: config.adapter.executable,
       worker: join(dirname(config.adapter.script), "speech.mjs"),
+      preferences: () => current.voice,
       dropFillers: () => current.voice.dropFillers,
     }),
     files: createFiles({ scratchDir, isTrusted }),
@@ -518,6 +536,7 @@ export async function assemble(
     // Hand the worker close() before any version probes run. setup.close()
     // can then interrupt a pending probe and join its child at shutdown.
     async start() {
+      services.speech.warm();
       await refreshAgents();
       // A storage failure is surfaced on the page. Keep the engine usable.
       if (!signal.aborted) await schedules.start().catch(() => {});
@@ -549,6 +568,14 @@ export async function assemble(
     seq: cursor.latestSeq,
     power: health.power,
     async dispatch(call: Call, grants: Grants = {}) {
+      if (call.service === "speech" && call.method === "importModel") {
+        if (!grants.folder) throw new ServiceError("folder_not_selected");
+        await services.speech.importFrom(
+          grants.folder,
+          SpeechApi.methods.importModel.input.parse(call.input).model,
+        );
+        return { ok: true };
+      }
       if (call.service === "shell") throw new ServiceError("invalid_service");
       if (call.service === "schedules" && call.method === "save") {
         const {
@@ -677,6 +704,7 @@ export async function assemble(
         usage.close(),
         schedules.close(),
         settings.close(),
+        forge.close(),
         services.appearance.close(),
         git.close(),
         services.files.close(),

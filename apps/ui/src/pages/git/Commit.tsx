@@ -12,6 +12,7 @@ import { DiffView } from "../../diff/DiffView.tsx";
 import { Check, FileName, Tag } from "../../diff/shared.tsx";
 import { Button, Icon, IconButton } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { Write } from "../pr/Draft.tsx";
 import { useConnection } from "./Connection.tsx";
 import { type Choice, required, Scripts } from "./Permissions.tsx";
 import { clean, Pending, short, useAction, useRead, version, Window } from "./shared.tsx";
@@ -213,6 +214,18 @@ function ChooseFiles({
           />
           <div className="f t12 k2">
             <span className="n">{t.nFiles(selected.size)}</span>
+            <Write
+              task={task}
+              disabled={busy || picks.length !== selected.size}
+              items={picks.map((p) => ({
+                path: p.path,
+                kind: plan.files.find((f) => f.path === p.path)?.kind,
+              }))}
+              apply={(value) => {
+                setMessage(value);
+                draft.cache.set(draft.key, value);
+              }}
+            />
             <span className="sp" />
             <Icon name="branch" size="s" />
             <span className="m el">{clean(plan.branch ?? t.detached)}</span>

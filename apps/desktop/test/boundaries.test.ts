@@ -74,6 +74,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "delegates",
     "engine",
     "files",
+    "forge",
     "git",
     "health",
     "schedules",
@@ -87,6 +88,15 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "usage",
   ]);
   assert.equal("invoke" in client.shell, false);
+  assert.equal("request" in client.forge, false);
+  await assert.rejects(
+    client.forge.execute({
+      actionId: crypto.randomUUID(),
+      planId: crypto.randomUUID(),
+      version: "v",
+      body: "replace",
+    } as never),
+  );
   assert.deepEqual(await client.shell.pickFolder({}), { path: null });
   await assert.rejects(client.shell.pickFolder({ extra: true } as never));
   await assert.rejects(client.shell.setBadge({ waiting: -1 }));

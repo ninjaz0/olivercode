@@ -253,6 +253,7 @@ function TaskComposer({
     !!queue?.length || !!request || locked,
   );
   const voice = useVoice({
+    draft,
     projectDir: dir,
     disabled: locked || pending,
     composing,

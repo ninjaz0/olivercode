@@ -15,7 +15,7 @@ import {
   TaskSettings,
 } from "./project-settings.ts";
 import { id, none, type ServiceDef } from "./service.ts";
-import { SpeechLanguage } from "./speech.ts";
+import { DictationModel, SpeechLanguage, SpeechProvider } from "./speech.ts";
 import { TerminalAction } from "./terminal.ts";
 import { UsageSettings } from "./usage.ts";
 
@@ -163,6 +163,21 @@ export const AppSettings = z.object({
       language: SpeechLanguage.default("auto"),
       // Absent means the system's default microphone.
       microphone: id.optional(),
+      backupMicrophones: z.array(id.max(512)).max(8).default([]),
+      filterPauses: z.boolean().default(true),
+      keepAudio: z.union([z.literal(0), z.literal(1), z.literal(7)]).default(0),
+      model: DictationModel.default("int8"),
+      idleMinutes: z
+        .union([z.literal(0), z.literal(1), z.literal(3), z.literal(10), z.literal(30)])
+        .default(3),
+      preload: z.boolean().default(false),
+      destination: SpeechProvider.or(z.literal("local")).default("local"),
+      translate: z.boolean().default(false),
+      correction: z.string().max(32).default("不对"),
+      instructions: z.string().max(600).default(""),
+      narration: SpeechProvider.or(z.enum(["system", "melo"])).default("system"),
+      readLanguage: z.enum(["zh", "en"]).default("zh"),
+      onlineVoice: z.string().max(60).default(""),
       words: z.array(z.string().min(1).max(40)).max(200).default([]),
       folderWords: z.record(id, z.array(z.string().min(1).max(40)).max(200)).default({}),
       dropFillers: z.boolean().default(true),

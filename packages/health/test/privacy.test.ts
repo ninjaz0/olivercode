@@ -11,6 +11,28 @@ import { dictionaryRequest } from "../src/desktop.ts";
 // The Git client talks to the remote chosen by the user, not a fixed URL.
 // Its network() call sites are registered separately from JavaScript fetch.
 const urls: Record<string, string[]> = {
+  // Only after the user picks an online voice service and allows it.
+  "packages/speech/src/cloud.ts": [
+    "https://api.openai.com/v1/audio/",
+    "https://api.grok.com/v1/",
+    "https://openrouter.ai/api/v1/audio/",
+    "https://api.elevenlabs.io/v1/",
+  ],
+  "packages/speech/src/melo.ts": [
+    "https://huggingface.co/csukuangfj/vits-melo-tts-zh_en",
+    "https://huggingface.co/myshell-ai/MeloTTS-Chinese",
+  ],
+  // The user's own GitHub site: opened by a click, or read by the signed-in gh program.
+  "apps/ui/src/pages/pr/Details.tsx": [
+    `https://\${scope.repo.host}/\${scope.repo.owner}/\${scope.repo.name}/pull/\${d.number}`,
+  ],
+  "apps/ui/src/pages/pr/Settings.tsx": [`https://\${host}/login/device`],
+  "apps/ui/src/pages/pr/TaskActions.tsx": [
+    `https://\${scope.repo.host}/\${scope.repo.owner}/\${scope.repo.name}.git`,
+  ],
+  "apps/ui/src/pages/pr/text.ts": ["https://github.com/team/project/pull/42"],
+  "packages/forge/src/install.ts": [`https://github.com/cli/cli/releases/download/v\${release}/`],
+  "packages/forge/src/local.ts": [`https://\${s.repo.host}/\${s.repo.owner}/\${s.repo.name}.git`],
   "apps/ui/src/pages/settings/Management.tsx": ["https://github.com/ninjaz0/olivercode"],
   "apps/ui/src/pages/settings/health/Licenses.tsx": [`https://www.npmjs.com/package/\${name}`],
   "apps/ui/src/panels/TerminalPanel/text.ts": ["http://localhost:5173/demo"],
@@ -147,6 +169,9 @@ const calls: Record<string, string[]> = {
   "apps/desktop/src/preview.ts": ["loadURL("],
   "apps/desktop/src/probe.ts": ["node:http"],
   "apps/desktop/src/visual.ts": ["loadURL("],
+  "apps/ui/src/pages/pr/Details.tsx": ["openUrl("],
+  "apps/ui/src/pages/pr/Settings.tsx": ["openUrl("],
+  "packages/forge/src/install.ts": ["fetch"],
   "apps/ui/src/pages/settings/Management.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/ai/Catalog.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/voice/Model.tsx": ["openUrl("],
@@ -161,6 +186,8 @@ const calls: Record<string, string[]> = {
   "packages/setup/src/catalog.ts": ["fetch"],
   "packages/setup/src/install.ts": ["fetch"],
   "packages/setup/src/updates.ts": ["fetch"],
+  "apps/desktop/src/speechMain.ts": ["fetch"],
+  "packages/speech/src/cloud.ts": ["fetch"],
   "packages/speech/src/download.ts": ["fetch"],
 };
 

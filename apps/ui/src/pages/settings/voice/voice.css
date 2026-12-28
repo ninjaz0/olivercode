@@ -5,10 +5,6 @@
   grid-template-columns: minmax(0, 1fr);
   padding-block: 9px;
 }
-.voice-model > .f .v {
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
 .voice-model progress {
   width: 100%;
   height: 6px;
@@ -38,4 +34,53 @@
   max-height: 7em;
   user-select: text;
   overflow-y: auto;
+}
+.sr.voice-panel,
+.voice-devices {
+  display: grid;
+  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: 12px;
+}
+.voice-panel .f,
+.voice-devices .f {
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.voice-panel .fld {
+  min-width: 100px;
+  flex: 1;
+}
+.voice-panel textarea.fld {
+  height: auto;
+  width: 100%;
+  margin-top: 6px;
+  resize: vertical;
+}
+.voice-panel label.f {
+  justify-content: space-between;
+}
+.voice-panel label input.fld {
+  max-width: 200px;
+}
+.voice-devices {
+  justify-items: end;
+  padding: 0;
+}
+.voice-devices .f {
+  justify-content: end;
+}
+.voice-devices span {
+  max-width: 220px;
+  overflow-wrap: anywhere;
+}
+.voice-model > .f,
+.voice-test > .f,
+.voice-test .v {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.voice-model > .f .v {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }

@@ -4,11 +4,16 @@ export const speeds = [1, 1.25, 1.5];
 export function localChinese(voice: SpeechSynthesisVoice) {
   return voice.localService === true && /^(?:zh|cmn|yue)(?:[-_]|$)/i.test(voice.lang);
 }
+export function allowedVoice(voice: SpeechSynthesisVoice, language: "en" | "zh") {
+  return language === "zh"
+    ? localChinese(voice)
+    : voice.localService === true && /^en(?:[-_]|$)/i.test(voice.lang);
+}
 const listeners = new Set<() => void>();
 let voices: SpeechSynthesisVoice[] = [];
 function refresh() {
   try {
-    voices = globalThis.speechSynthesis?.getVoices().filter(localChinese) ?? [];
+    voices = globalThis.speechSynthesis?.getVoices().filter((v) => v.localService === true) ?? [];
   } catch {
     voices = [];
   }
@@ -25,6 +30,6 @@ function subscribe(update: () => void) {
     if (!listeners.size) globalThis.speechSynthesis?.removeEventListener("voiceschanged", refresh);
   };
 }
-export function useLocalVoices() {
-  return useSyncExternalStore(subscribe, () => voices);
+export function useLocalVoices(language: "en" | "zh" = "zh") {
+  return useSyncExternalStore(subscribe, () => voices).filter((v) => allowedVoice(v, language));
 }

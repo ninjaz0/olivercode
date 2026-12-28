@@ -7,6 +7,7 @@ import { appearanceMock } from "./appearance.ts";
 import { helpersMock } from "./delegates.ts";
 import { MockEngine } from "./engine.ts";
 import { filesMock } from "./files.ts";
+import { forgeBranch, forgeMock } from "./forge.ts";
 import { gitMock } from "./git.ts";
 import { healthMock } from "./health.ts";
 import { schedulesMock } from "./schedules.ts";
@@ -18,6 +19,23 @@ import { toolsMock } from "./tools.ts";
 import { usageService } from "./usage.ts";
 
 export function sceneRoute(scene: string, mac = false): Route | undefined {
+  if (scene === "tpr" || scene === "prcommit")
+    return { page: "task", taskId: "done", panel: scene === "tpr" ? "pr" : undefined };
+  if (["pr", "prcode", "prck", "prmg", "prgd"].includes(scene))
+    return {
+      page: "pr",
+      taskId: "form",
+      number: scene === "prck" ? 39 : scene === "prmg" || scene === "prcode" ? 41 : 42,
+      tab:
+        scene === "prcode"
+          ? "files"
+          : scene === "prck"
+            ? "checks"
+            : scene === "prgd"
+              ? "guide"
+              : "summary",
+      merge: scene === "prmg",
+    };
   if (scene === "math") return { page: "task", taskId: "math" };
   if (scene === "html") return { page: "task", taskId: "sales" };
   if (scene === "helper-board") return { page: "board" };
@@ -190,10 +208,12 @@ export function createMockClient(): AppClient {
       rows: 24,
     });
   }
+  const git = gitMock(params, forgeBranch(scene));
   const client: AppClient = {
     engine,
+    git,
+    forge: forgeMock(params, git, engine),
     appearance: appearanceMock(() => settings),
-    git: gitMock(params),
     ...helpersMock(engine.finishSecret.bind(engine)),
     files: filesMock(),
     usage: usageService(params),
@@ -202,7 +222,7 @@ export function createMockClient(): AppClient {
     tools: toolsMock(),
     setup: setupMock(engine),
     schedules: schedulesMock(),
-    speech: speechMock(),
+    speech: speechMock(() => settings.voice),
     shell: shellMock(terminal.openLoginLink),
     settings: {
       get: async () => structuredClone(settings),

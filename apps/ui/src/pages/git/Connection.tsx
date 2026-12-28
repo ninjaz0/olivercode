@@ -1,6 +1,8 @@
 import type { GitConnection } from "@olivercode/contracts";
 import { useState } from "react";
 import { useClient } from "../../app/client.tsx";
+import { githubKeys } from "../pr/fingerprints.ts";
+import { t as pr } from "../pr/text.ts";
 import { clean, version } from "./shared.tsx";
 import { gitText as t } from "./text.ts";
 
@@ -10,12 +12,17 @@ export function useConnection(url: string, busy: boolean) {
   const [state, set] = useState<{ url: string; plan: GitConnection; choice?: Choice }>();
   const current = state?.url === url ? state : undefined;
   const plan = current?.plan;
+  const keys = plan && githubKeys(plan);
   const reset = () => set(undefined);
   return {
     reset,
     blocked: !!current && !current.choice,
     async ask(actionId: string) {
       const info = plan ?? (await git.connection({ url, actionId }));
+      if (githubKeys(info) === "mismatch") {
+        set({ url, plan: info });
+        return null;
+      }
       if (!info.helper) return undefined;
       const choice = current?.choice ?? (info.approved ? "saved" : undefined);
       if (!choice) {
@@ -30,7 +37,15 @@ export function useConnection(url: string, busy: boolean) {
         <b className="m">
           {clean(plan.host)} · {clean(plan.helper ?? "")}
         </b>
-        <p className="am">{plan.method === "ssh" ? t.verifyHost : t.existingLogin}</p>
+        <p className={keys === "mismatch" ? "rd" : keys === "match" ? "gr" : "am"}>
+          {keys === "mismatch"
+            ? pr.wrongHost
+            : keys === "match"
+              ? pr.verifiedHost
+              : plan.method === "ssh"
+                ? t.verifyHost
+                : t.existingLogin}
+        </p>
         {plan.fingerprints.map((fp) => (
           <div className="m" key={fp}>
             {fp}
@@ -39,7 +54,7 @@ export function useConnection(url: string, busy: boolean) {
         <select
           className="fld sm"
           aria-label={t.accessChoice}
-          disabled={busy}
+          disabled={busy || keys === "mismatch"}
           value={current.choice ?? ""}
           onChange={(e) => set({ url, plan, choice: (e.target.value as Choice) || undefined })}
         >

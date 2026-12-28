@@ -1,7 +1,7 @@
 import { type FileHandle, statfs } from "node:fs/promises";
 import { ServiceError, type SpeechModel } from "@olivercode/contracts";
 
-export type Provider = NonNullable<SpeechModel["provider"]>;
+export type Provider = Exclude<NonNullable<SpeechModel["provider"]>, "local">;
 export type Source = { provider: Provider; url: string };
 // CDN nodes differ by region and change over time. Every file is checked
 // against its SHA-256 anyway, so any host under the official domains is fine.

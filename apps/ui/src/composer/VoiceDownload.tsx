@@ -11,14 +11,19 @@ import { firstMockMenu, mockScene } from "./model.ts";
 // Follow this download across task switches. Only one control
 // owns the toast, even when two composers share the same service.
 const watching = new WeakMap<AppClient["speech"], () => void>();
-function watch(speech: AppClient["speech"], toast: ReturnType<typeof useToast>) {
+function watch(
+  speech: AppClient["speech"],
+  toast: ReturnType<typeof useToast>,
+  id: SpeechModel["id"],
+) {
   if (watching.has(speech)) return;
   function stop() {
     off();
     watching.delete(speech);
   }
   const off = speech.subscribe((event) => {
-    if (event.type !== "model" || event.model.state === "downloading") return;
+    if (event.type !== "model" || event.model.id !== id || event.model.state === "downloading")
+      return;
     stop();
     if (event.model.state === "ready") toast(w.canSpeak);
     else if (event.model.error) toast(w[event.model.error]);
@@ -44,20 +49,20 @@ export function VoiceDownload({
   useEffect(() => {
     if (downloading) {
       setAnchor(undefined);
-      watch(speech, toast);
+      watch(speech, toast, model?.id);
     } else if (button.current && mockScene(client) === "micget" && firstMockMenu(client))
       setAnchor(anchorOf(button.current));
-  }, [client, downloading, speech, toast]);
+  }, [client, downloading, speech, toast, model?.id]);
   async function run() {
     if (busy) return;
     setBusy(true);
     setAnchor(undefined);
     try {
       if (!model) await retry();
-      else if (downloading) await speech.cancelDownload({});
+      else if (downloading) await speech.cancelDownload({ model: model.id });
       else {
-        watch(speech, toast);
-        await speech.download({});
+        watch(speech, toast, model?.id);
+        await speech.download({ model: model.id });
       }
     } catch {
       if (!downloading) watching.get(speech)?.();

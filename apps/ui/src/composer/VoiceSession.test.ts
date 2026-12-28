@@ -186,3 +186,84 @@ test("等待设备授权期间不占用识别服务，拒绝授权不发送语�
   assert.deepEqual(t.errors, [new Error("denied")]);
   assert.deepEqual(t.output, []);
 });
+
+test("整理出错、超时、主动跳过和迟到的回复都保留这次听写原文，只回填一次", async () => {
+  for (const kind of ["error", "timeout", "skip"]) {
+    const wait = Promise.withResolvers<string>();
+    const pending = Promise.withResolvers<void>();
+    const t = setup({
+      timeout: kind === "timeout" ? 5 : 5000,
+      format: async () => {
+        pending.resolve();
+        if (kind === "error") throw new Error("failed");
+        return wait.promise;
+      },
+    });
+    await tick();
+    t.input().audio(Int16Array.of(1024).buffer);
+    const done = t.session.finish();
+    await pending.promise;
+    assert.equal(t.updates.at(-1)?.phase, "formatting");
+    if (kind === "skip") t.session.skip();
+    await done;
+    wait.resolve("迟到的文本");
+    await tick();
+    assert.deepEqual(t.output, [voiceText.demo]);
+    assert.deepEqual(t.errors, []);
+  }
+});
+test("整理成功同时交还可恢复的原文，取消则不回填", async () => {
+  const texts: string[] = [];
+  const t = setup({
+    format: async () => "整理结果",
+    complete(text, _, original) {
+      texts.push(text, original ?? "");
+    },
+  });
+  await tick();
+  t.input().audio(Int16Array.of(2000).buffer);
+  await t.session.finish();
+  assert.deepEqual(texts, ["整理结果", voiceText.demo]);
+  const next = setup({
+    format: async () => {
+      next.session.cancel();
+      return "丢弃";
+    },
+  });
+  await tick();
+  next.input().audio(Int16Array.of(2000).buffer);
+  await next.session.finish();
+  assert.deepEqual(next.output, []);
+});
+test("十秒试录完全在内存，自动截断，在线设置下也不调用识别或上传", async () => {
+  const speech = speechMock();
+  speech.prepareOnline = async () => assert.fail();
+  speech.start = async () => assert.fail();
+  let frames: ArrayBuffer[] = [];
+  const t = setup({
+    speech,
+    meterOnly: true,
+    settings: AppSettings.parse({ voice: { destination: "openai" } }).voice,
+    preview: (data) => {
+      frames = data;
+    },
+  });
+  await tick();
+  for (let i = 0; i < 51; i++) t.input().audio(new ArrayBuffer(6400));
+  await tick();
+  assert.equal(
+    frames.reduce((n, b) => n + b.byteLength, 0),
+    320000,
+  );
+  assert.equal(t.closed(), 1);
+  assert.deepEqual(t.errors, []);
+});
+test("没有同意在线识别时不打开录音设备", async () => {
+  const t = setup({
+    settings: AppSettings.parse({ voice: { destination: "elevenlabs" } }).voice,
+    open: async () => assert.fail(),
+  });
+  await tick();
+  assert.equal(t.errors.length, 1);
+  assert.match(String(t.errors[0]), /voice_key/);
+});

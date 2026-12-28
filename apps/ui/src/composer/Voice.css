@@ -46,3 +46,27 @@
 .oc-voice-progress {
   flex: none;
 }
+.oc-clip-menu {
+  padding: 12px;
+}
+.oc-clip-menu p {
+  line-height: 1.55;
+  margin: 6px 0 10px;
+}
+.oc-clip-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+/* A short comment field keeps its own row. The recording goes underneath. */
+.note:has(> .oc-voice) {
+  flex-wrap: wrap;
+  height: auto;
+}
+.note > .oc-voice,
+.oc-opinion .f > .oc-voice {
+  order: 1;
+  flex-basis: 100%;
+}
+.oc-opinion .f:has(> .oc-voice) {
+  flex-wrap: wrap;
+}

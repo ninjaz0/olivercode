@@ -77,7 +77,10 @@ function modelRow({ agents, settings: { newTask }, save }: Props) {
 
 export function usePreferenceGroups(
   props: Props,
-): Omit<Catalog, "project" | "proj" | "ai" | "wt" | "voice" | "arc" | "health" | "mnt" | "about"> {
+): Omit<
+  Catalog,
+  "git" | "project" | "proj" | "ai" | "wt" | "voice" | "arc" | "health" | "mnt" | "about"
+> {
   const { settings: s, save, agents, ask, space, trusted } = props;
   const toast = useToast();
   const { permissionCeiling } = useSettings();

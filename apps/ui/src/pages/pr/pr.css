@@ -1,0 +1,292 @@
+.tiles.oc-tiles:has(.pr-tile) {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.pr-tag {
+  font-size: 12px;
+  gap: 3px;
+  white-space: nowrap;
+}
+.pr-head {
+  min-height: 44px;
+  height: auto;
+  padding: 9px 10px 9px 18px;
+  flex-wrap: wrap;
+}
+.pr-head > b,
+.pr-linked b {
+  font-size: 15px;
+}
+.pr-page .pr-main {
+  grid-template-columns: clamp(250px, 28%, 320px) minmax(0, 1fr);
+}
+.pr-main .pl2 .lst {
+  padding: 0 8px 8px;
+  overflow: auto;
+  flex: 1;
+}
+.pr-page .pl2 .li2 {
+  width: 100%;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+}
+.pr-controls {
+  padding: 6px 10px 9px;
+  display: grid;
+  gap: 6px;
+}
+.pr-address {
+  gap: 6px;
+  padding: 3px 5px;
+  color: var(--ink2);
+  border-radius: 7px;
+  min-width: 0;
+}
+.pr-address:hover {
+  background: var(--bg2);
+}
+.pr-check {
+  gap: 6px;
+  flex: none;
+}
+.pr-pad {
+  padding: 16px 22px;
+  max-width: 800px;
+}
+.pr-row,
+.pr-bottom {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.pr-bottom {
+  padding: 10px 14px;
+  border-top: 1px solid var(--line2);
+}
+.pr-page .tl {
+  min-height: 40px;
+  height: auto;
+  overflow: auto;
+}
+.pr-page .tl .tabs {
+  flex: none;
+}
+.pr-pad .gh {
+  padding: 16px 0 6px;
+}
+.pr-pad .box {
+  margin: 12px 0;
+}
+.pr-prose,
+.pr-code,
+.pr-lines {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  line-height: 1.7;
+}
+.pr-prose {
+  margin: 0;
+}
+.pr-history {
+  max-height: 210px;
+  overflow: auto;
+}
+.pr-event {
+  padding: 11px 14px;
+  margin-bottom: 8px;
+}
+.pr-event .pr-prose {
+  margin-top: 3px;
+}
+.pr-lines {
+  overflow: auto;
+  padding: 6px 0;
+  font-size: 12px;
+}
+.pr-line {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  align-items: start;
+}
+.pr-line > button,
+.pr-line > span {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  text-align: right;
+  padding-right: 12px;
+  user-select: none;
+  color: var(--ink2);
+}
+.pr-line > button:hover,
+.pr-line > button:focus-visible {
+  background: var(--btn);
+  color: var(--bg);
+}
+.pr-line.add {
+  background: var(--greenbg);
+}
+.pr-line.del {
+  background: var(--redbg);
+}
+.pr-line.hunk {
+  background: var(--bg2);
+  color: var(--ink2);
+}
+.pr-page .fh button {
+  min-width: 0;
+}
+.pr-dialog.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: calc(100% - 32px);
+  overflow-wrap: anywhere;
+}
+.pr-dialog.sheet > * {
+  flex-shrink: 0;
+}
+.pr-dialog.sheet .f > h3 {
+  margin: 0;
+}
+.pr-dialog.sheet .path,
+.pr-dialog.sheet .bs {
+  margin-top: 0;
+}
+.pr-dialog .fld,
+.pr-picker .fld {
+  width: 100%;
+}
+.pr-dialog .pr-row .fld,
+.pr-pad .pr-row .fld,
+.pr-settings .pr-row .fld {
+  width: auto;
+  min-width: 0;
+}
+.pr-dialog label:not(.pr-row) > .fld {
+  margin-top: 5px;
+}
+.pr-dialog textarea {
+  resize: vertical;
+  min-height: 80px;
+}
+.pr-picker,
+.pr-linked {
+  display: grid;
+  gap: 12px;
+}
+.pr-linked {
+  padding: 14px 16px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.pr-linked > .sr {
+  text-align: left;
+  width: 100%;
+}
+.pr-linked .pr-row {
+  flex-wrap: nowrap;
+}
+.pr-linked .m {
+  overflow-wrap: anywhere;
+}
+.pr-start {
+  margin: 24px auto;
+  width: min(460px, 90%);
+  padding: 10px;
+}
+.pr-start > .gp {
+  margin-top: 18px;
+}
+.pr-settings {
+  padding: 6px 0;
+}
+.pr-settings > .fr,
+.pr-settings > .pr-row,
+.pr-account,
+.pr-partial {
+  padding: 8px 14px;
+  height: auto;
+  min-height: 36px;
+}
+.pr-account {
+  display: grid;
+  gap: 5px;
+  border-top: 1px solid var(--line2);
+}
+.pr-settings > .pr-row button,
+.pr-settings > .fr button {
+  flex: none;
+}
+.pr-settings .fr {
+  flex-wrap: wrap;
+}
+.pr-page .pr-run {
+  min-height: 36px;
+  height: auto;
+  flex-wrap: wrap;
+  padding-block: 4px;
+}
+.pr-page .pr-run .el {
+  max-width: 55%;
+}
+.pr-page .pd2 .tl > .el {
+  min-width: 0;
+}
+.pr-page .pr-code {
+  font-size: 16px;
+}
+@media (width < 1260px) {
+  .pr-pad {
+    padding: 14px 16px;
+  }
+  .pr-page .tl {
+    gap: 4px;
+  }
+  .pr-page .tl .tabs button {
+    padding-inline: 8px;
+  }
+  .pr-page .pr-head {
+    gap: 6px;
+    padding-left: 12px;
+  }
+}
+
+.pr-pad .box .pr-prose {
+  padding: 10px 14px;
+}
+.pr-pad > .pr-row {
+  margin-top: 10px;
+}
+.pr-pad > .pr-row:first-child {
+  margin-top: 0;
+}
+.pr-side-title {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.pr-side-title .pr-tag {
+  flex: none;
+  font-weight: 400;
+}
+.pr-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--edge);
+  padding: 8px 10px 8px 13px;
+  border-radius: 14px;
+  margin-top: 14px;
+}
+.pr-note textarea {
+  resize: vertical;
+  flex: 1;
+  min-width: 0;
+  line-height: 1.5;
+  min-height: 22px;
+  user-select: text;
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+}

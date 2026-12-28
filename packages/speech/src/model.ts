@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { ServiceError, type SpeechModel } from "@olivercode/contracts";
-
+import { ServiceError, type SpeechModel, type VoiceModel } from "@olivercode/contracts";
 import { type Provider, type Source, transfer } from "./download.ts";
+import { meloFiles, meloInfo } from "./melo.ts";
 
 const source =
   "https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17";
@@ -38,6 +38,19 @@ export const files = [
   asset("tokens.txt", 315894, "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"),
 ];
 
+export const fullFiles = [
+  asset(
+    "model.onnx",
+    937617178,
+    "977016bd9c79f9eb343430b5cc305e07ab64d5212dff41b0dcfa1694bee9a8cb",
+  ),
+  ...files.slice(1),
+];
+export const catalog = {
+  int8: files,
+  fp32: fullFiles,
+  melo: meloFiles.map((f) => ({ ...f, name: `melo-${f.name}` })),
+};
 export const modelInfo = {
   name: "SenseVoiceSmall INT8",
   source,
@@ -127,7 +140,10 @@ async function replace(path: string, data: Buffer) {
   }
 }
 
-// Reuse the first release's verified file. Only ASCII paths go into the binding.
+export async function verifyBundledVad(dir: string, signal: AbortSignal) {
+  if (!(await valid(join(dir, silero.name), silero, signal))) throw new ServiceError("damaged");
+}
+
 export async function prepareVad(dir: string, bundled: string, signal: AbortSignal) {
   const path = join(dir, silero.name);
   if (await valid(path, silero, signal)) return;
@@ -205,18 +221,25 @@ export function modelStore(
   publish: (model: SpeechModel) => void,
   assets: readonly Asset[] = files,
   bundledVad?: string,
+  id: VoiceModel = "int8",
 ) {
-  const base = { ...modelInfo, bytes: assets.reduce((sum, file) => sum + file.bytes, 0) };
+  const base = {
+    ...modelInfo,
+    id,
+    ...(id === "melo" ? meloInfo : id === "fp32" ? { name: "SenseVoiceSmall FP32" } : {}),
+    bytes: assets.reduce((sum, file) => sum + file.bytes, 0),
+  };
   let current: SpeechModel | undefined;
   let job: { abort: AbortController; done: Promise<void> } | undefined;
   let failure: Problem | undefined;
-  const stamp = join(dir, "model.source");
-  async function provider(): Promise<Provider> {
-    // Installations predating the marker downloaded the HF conversion.
-    if ((await regular(stamp))?.size === "modelscope".length) {
+  const stamp = join(dir, id === "int8" ? "model.source" : `${id}.source`);
+  async function provider(): Promise<Provider | "local"> {
+    const marker = await regular(stamp);
+    if (marker && marker.size <= 16) {
       const file = await checkedOpen(stamp, false);
       try {
-        if ((await file.readFile("utf8")) === "modelscope") return "modelscope";
+        const name = await file.readFile("utf8");
+        if (name === "modelscope" || name === "local") return name;
       } finally {
         await file.close();
       }
@@ -275,6 +298,53 @@ export function modelStore(
     return provider();
   }
   return {
+    async reuse(sourceDir: string, signal: AbortSignal) {
+      if (job || !(await directory(sourceDir))) throw new ServiceError("damaged");
+      await directory(dir, true);
+      const pending: { tmp: string; path: string }[] = [];
+      try {
+        for (const asset of assets) {
+          signal.throwIfAborted();
+          const path = join(dir, asset.name);
+          if (await valid(path, asset, signal)) continue;
+          // Another OliverCode installation prefixes reader files to avoid collisions.
+          let source = join(sourceDir, asset.name);
+          if (id === "melo" && !(await regular(source)))
+            source = join(sourceDir, asset.name.slice(5));
+          const file = await checkedOpen(source, false);
+          try {
+            if ((await file.stat()).size !== asset.bytes) throw new ServiceError("damaged");
+            const tmp = `${path}.${randomUUID()}.tmp`;
+            const copy = await open(tmp, "wx", 0o600);
+            pending.push({ tmp, path });
+            try {
+              let size = 0;
+              for await (const chunk of file.createReadStream({ autoClose: false, signal })) {
+                size += chunk.length;
+                if (size > asset.bytes) throw new ServiceError("damaged");
+                await copy.writeFile(chunk);
+              }
+              await copy.sync();
+            } finally {
+              await copy.close();
+            }
+            if (!(await valid(tmp, asset, signal))) throw new ServiceError("damaged");
+          } finally {
+            await file.close();
+          }
+        }
+        signal.throwIfAborted();
+        for (const { tmp, path } of pending) {
+          await rename(tmp, path);
+          await unlink(`${path}.part`).catch(() => {});
+        }
+        if (pending.length) await replace(stamp, Buffer.from("local"));
+        failure = undefined;
+        publish(await inspect(signal));
+      } finally {
+        await Promise.all(pending.map((f) => unlink(f.tmp).catch(() => {})));
+      }
+    },
     async prepare(signal: AbortSignal) {
       if (bundledVad) await prepareVad(dir, bundledVad, signal);
     },
@@ -310,12 +380,20 @@ export function modelStore(
       await job?.done;
     },
     async remove() {
-      if (await directory(dir))
-        for (const { name } of [...assets, silero, { name: "model.source" }]) {
+      if (await directory(dir)) {
+        // Both SenseVoice variants use exactly the same verified vocabulary.
+        const other = id === "int8" ? "model.onnx" : "model.int8.onnx";
+        const keepShared =
+          id !== "melo" &&
+          !!((await info(join(dir, other))) || (await info(join(dir, `${other}.part`))));
+        for (const { name } of [...assets, ...(id === "melo" ? [] : [silero])]) {
+          if (keepShared && (name === "tokens.txt" || name === silero.name)) continue;
           for (const path of [join(dir, name), join(dir, `${name}.part`)]) {
             if (await info(path)) await unlink(path);
           }
         }
+        if (await info(stamp)) await unlink(stamp);
+      }
       failure = undefined;
       publish({ ...base, state: "missing" });
     },

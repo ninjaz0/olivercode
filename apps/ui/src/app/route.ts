@@ -1,9 +1,18 @@
 // Which page is open. Kept outside React so notifications and shortcuts can change it too.
+import type { ForgeRepo } from "@olivercode/contracts";
 import { useSyncExternalStore } from "react";
 
-export type Panel = "changes" | "web" | "files" | "terminal" | "side" | "helpers";
+export type Panel = "changes" | "web" | "files" | "terminal" | "side" | "helpers" | "pr";
 export type FilePosition = { line: number; column: number };
 export type Route =
+  | {
+      page: "pr";
+      repo?: ForgeRepo;
+      number?: number;
+      taskId?: string;
+      tab?: "summary" | "files" | "checks" | "commits" | "timeline" | "guide";
+      merge?: boolean;
+    }
   | { page: "welcome" }
   | { page: "new"; projectDir?: string; text?: string; scratch?: boolean }
   | {

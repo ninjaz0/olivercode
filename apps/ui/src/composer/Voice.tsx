@@ -1,3 +1,4 @@
+import type { Recording } from "@olivercode/contracts";
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
 import { useRoute } from "../app/route.ts";
@@ -6,10 +7,13 @@ import { Button, Icon, IconButton, Spinner } from "../kit/basic.tsx";
 import { hasLayer, useToast } from "../kit/overlay.tsx";
 import { demoCapture } from "../mock/speech.ts";
 import { voiceText as w } from "../pages/settings/voice/text.ts";
+import type { DraftStore } from "./draft.ts";
 import { isComposing } from "./model.ts";
 import { errorCode } from "./text.ts";
 import { capture } from "./VoiceCapture.ts";
+import { VoiceClip } from "./VoiceClips.tsx";
 import { VoiceDownload } from "./VoiceDownload.tsx";
+import { organize } from "./VoiceFormat.ts";
 import { useSpeechModel } from "./VoiceModel.ts";
 import { record, type State } from "./VoiceSession.ts";
 import "./Voice.css";
@@ -23,17 +27,30 @@ export interface Voice {
 }
 interface Options {
   projectDir?: string;
+  draft?: DraftStore;
+  scopeId?: string;
+  preview?: (frames: ArrayBuffer[]) => void;
+  trial?: boolean;
   disabled?: boolean;
   composing?: boolean;
   submit?: { label: string; run: (background: boolean) => void };
   onText: (text: string) => void;
 }
 const bars = Array.from({ length: 36 }, (_, i) => i);
-export function useRecording({ projectDir, disabled, composing, submit, onText }: Options) {
-  const { speech, shell } = useClient();
-  const {
-    settings: { voice },
-  } = useSettings();
+export function useRecording({
+  projectDir,
+  disabled,
+  composing,
+  submit,
+  onText,
+  draft,
+  scopeId,
+  preview,
+  trial,
+}: Options) {
+  const { speech, shell, engine } = useClient();
+  const { settings } = useSettings();
+  const { voice } = settings;
   const route = useRoute();
   const task = route.page === "task" ? route.taskId : route.page;
   const toast = useToast();
@@ -41,18 +58,44 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
   const ime = useRef(composing);
   const active = useRef<ReturnType<typeof record> | undefined>(undefined);
   const requested = useRef<boolean | undefined>(undefined);
-  const [result, setResult] = useState<{ scope: string; text: string; background?: boolean }>();
+  const [clip, setClip] = useState<{
+    scope: string;
+    stack?: ReturnType<DraftStore["get"]>["stack"];
+    value: Recording;
+  }>();
+  const [queued, setQueued] = useState(false);
+  const [result, setResult] = useState<{
+    scope: string;
+    text: string;
+    original?: string;
+    background?: boolean;
+  }>();
   const [send, setSend] = useState<{ scope: string; background: boolean }>();
   const demo = typeof window !== "undefined" && !window.olivercode;
   const blocked = !!disabled || !voice.input;
   const gesture = useRef<AbortController | undefined>(undefined);
-  const scope = JSON.stringify([task, projectDir, blocked, voice.microphone]);
+  // A new stack or queue editor represents a different draft, even on the same task.
+  const stack = draft?.get().stack;
+  const scope = JSON.stringify([
+    draft?.get().editing,
+    task,
+    projectDir,
+    scopeId,
+    blocked,
+    voice.microphone,
+    voice.keepAudio,
+    voice.destination,
+    voice.translate,
+    voice.model,
+  ]);
   const owner = useRef(scope);
+  const draftStack = useRef(stack);
   const reset = useCallback(() => {
     active.current = undefined;
     requested.current = undefined;
     gesture.current?.abort();
     setState(undefined);
+    setQueued(false);
   }, []);
   const cancel = useCallback(() => {
     active.current?.cancel();
@@ -62,9 +105,18 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
     void active.current?.finish();
   }
   function finishAndSend(background: boolean) {
-    if (composing || blocked || state?.phase !== "listening" || requested.current !== undefined)
+    if (
+      composing ||
+      blocked ||
+      !state ||
+      state.phase === "preparing" ||
+      requested.current !== undefined
+    )
       return;
-    if (submit) requested.current = background;
+    if (submit) {
+      requested.current = background;
+      setQueued(true);
+    }
     finish();
   }
   // Keep the IME's live selection intact. Insert only after composition commits,
@@ -73,13 +125,37 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
     ime.current = composing;
     if (composing || !submit) requested.current = undefined;
     if (!result) return;
-    if (result.scope !== scope || blocked) return setResult(undefined);
+    if (result.scope !== scope || blocked || stack !== draftStack.current)
+      return setResult(undefined);
     if (composing) return;
     setResult(undefined);
     onText(result.text);
+    if (result.original && draft) {
+      const previous = result.original;
+      const after = draft.get();
+      const at = after.start - result.text.length;
+      toast({
+        text: w.organized,
+        action: {
+          label: w.restore,
+          run() {
+            if (
+              draft.retired ||
+              stack !== draft.get().stack ||
+              draft.get().editing !== after.editing
+            )
+              return;
+            const latest = draft.get().text;
+            if (latest === after.text && latest.slice(at, after.start) === result.text)
+              draft.insert(previous, at, after.start);
+            else draft.insert(previous, draft.get().end, draft.get().end);
+          },
+        },
+      });
+    }
     if (submit && result.background !== undefined)
       setSend({ scope, background: result.background });
-  }, [scope, result, composing, submit, onText, blocked]);
+  }, [scope, result, composing, submit, onText, blocked, draft, toast, stack]);
   useLayoutEffect(() => {
     if (!send) return;
     setSend(undefined);
@@ -100,31 +176,46 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
     else if (code === "NotReadableError" || code === "AbortError") toast(w.occupied);
     else if (code === "unplugged" || code === "OverconstrainedError") toast(w.unplugged);
     else if (code === "speech_busy") toast(w.busy);
+    else if (
+      code === "voice_key" ||
+      code === "voice_quota" ||
+      code === "voice_remote" ||
+      code === "voice_timeout" ||
+      code === "simulation_only"
+    )
+      toast(w[code]);
     else if (code !== "cancelled") toast(code === "capture_failed" ? w.micFailed : w.speechFailed);
   }
   function start(meterOnly = false) {
     if (active.current || blocked || composing) return;
     owner.current = scope;
+    draftStack.current = stack;
     active.current = record({
       speech,
       settings: voice,
       dir: projectDir,
       meterOnly,
+      preview,
+      trial,
+      taskId: route.page === "task" ? route.taskId : undefined,
+      format: !trial && draft ? organize(engine, settings) : undefined,
       open: demo ? demoCapture : (input) => capture(shell, input),
       update: setState,
       failed,
-      complete(text, heard) {
+      complete(text, heard, original, recording, notSaved) {
         const background = requested.current;
         reset();
+        if (recording && draft) setClip({ scope, stack, value: recording });
+        if (notSaved) toast(w.notSaved);
         if (meterOnly) toast(heard ? w.working : w.silence);
-        else if (text) setResult({ text, scope, background });
+        else if (text) setResult({ text, scope, original, background });
         else toast(w.noSpeech);
       },
     });
   }
   useLayoutEffect(() => {
     const stop = () => {
-      if (active.current && owner.current === scope) cancel();
+      if (active.current && owner.current === scope && draftStack.current === stack) cancel();
     };
     const visibility = () => {
       if (document.hidden) stop();
@@ -149,7 +240,7 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener("keydown", key, true);
     };
-  }, [shell, scope, cancel]);
+  }, [shell, scope, cancel, stack]);
   function press(button: number | string) {
     if (active.current || blocked || composing) return;
     start();
@@ -241,16 +332,22 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
         <Button size="sm" onClick={cancel}>
           {w.cancel}
         </Button>
-        <Button size="sm" kind="primary" disabled={state.phase !== "listening"} onClick={finish}>
-          {w.done}
-        </Button>
+        {state.phase === "formatting" ? (
+          <Button size="sm" kind="primary" onClick={() => active.current?.skip()}>
+            {w.skip}
+          </Button>
+        ) : (
+          <Button size="sm" kind="primary" disabled={state.phase !== "listening"} onClick={finish}>
+            {w.done}
+          </Button>
+        )}
         {submit && (
           <button
             type="button"
             className="send"
-            aria-label={submit.label}
-            title={submit.label}
-            disabled={state.phase !== "listening" || composing}
+            aria-label={queued ? w.queued : submit.label}
+            title={queued ? w.queued : submit.label}
+            disabled={state.phase === "preparing" || composing || queued}
             onClick={() => finishAndSend(false)}
           >
             <Icon name="up" />
@@ -261,10 +358,22 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
   );
   return {
     start,
-    finishAndSend,
     active: !!state,
-    button,
+    button: (
+      <>
+        {draft && clip?.scope === scope && clip.stack === stack && !!voice.keepAudio && (
+          <VoiceClip
+            key={clip.value.clipId}
+            clip={clip.value}
+            draft={draft}
+            removed={() => setClip(undefined)}
+          />
+        )}
+        {button}
+      </>
+    ),
     bar,
+    finishAndSend,
     shortcut: (code: string) => (active.current ? finish() : press(code)),
   };
 }
@@ -273,20 +382,25 @@ export function useVoice(options: Options): Voice {
   const {
     settings: { voice },
   } = useSettings();
-  const { model, retry } = useSpeechModel(voice.input);
+  const { model, retry } = useSpeechModel(
+    voice.input && voice.destination === "local",
+    voice.model,
+  );
   const recording = useRecording(options);
   return {
     active: recording.active,
-    shortcut: voice.input && model?.state === "ready" ? recording.shortcut : undefined,
+    shortcut:
+      voice.input && (voice.destination !== "local" || model?.state === "ready")
+        ? recording.shortcut
+        : undefined,
     finishAndSend: recording.finishAndSend,
-    button:
-      !voice.input ||
-      model === undefined ||
-      model?.state === "unsupported" ? null : model?.state === "ready" ? (
-        recording.button
-      ) : (
-        <VoiceDownload model={model} retry={retry} />
-      ),
+    button: !voice.input ? null : voice.destination !== "local" ? (
+      recording.button
+    ) : model === undefined || model?.state === "unsupported" ? null : model?.state === "ready" ? (
+      recording.button
+    ) : (
+      <VoiceDownload model={model} retry={retry} />
+    ),
     bar: recording.bar,
   };
 }

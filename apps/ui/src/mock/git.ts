@@ -52,7 +52,7 @@ function scene(empty = false) {
     refreshedAt: undefined as number | undefined,
   };
 }
-export function gitMock(params: URLSearchParams): AppClient["git"] {
+export function gitMock(params: URLSearchParams, initialBranch?: string): AppClient["git"] {
   let failRead = params.get("failure") === "git-read";
   const large = params.has("gitLfs")
     ? file(
@@ -85,6 +85,10 @@ export function gitMock(params: URLSearchParams): AppClient["git"] {
     const cached = repos.get(workDir);
     if (cached) return cached;
     const data = scene();
+    if (initialBranch) {
+      data.branch = initialBranch;
+      data.branches.push(initialBranch);
+    }
     if (large) data.files.push(large);
     repos.set(workDir, data);
     return data;

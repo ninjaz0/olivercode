@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useStore } from "../../app/store.ts";
 import { type DraftStore, draftFor, type Part } from "../../composer/draft.ts";
+import { VoiceComment } from "../../composer/VoiceComment.tsx";
 import { Button, IconButton } from "../../kit/basic.tsx";
 import { anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
 import { copyQuote, quoted } from "./citations.ts";
@@ -18,11 +19,26 @@ export function QuotePart({
   inline?: boolean;
 }) {
   const [anchor, setAnchor] = useState<ReturnType<typeof anchorOf>>();
+  const editor = useRef<HTMLTextAreaElement>(null);
   const toast = useToast(),
     store = useStore(),
     client = useClient();
   const { source, label, comment } = part;
   if (!source) return null;
+  function annotate(value: string) {
+    if (!source) return;
+    const reference = [
+      quoted(source, label).reference,
+      value.trim() ? `${t.annotation}　${value}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    draft.patch({
+      parts: draft
+        .get()
+        .parts.map((p) => (p.id === part.id ? { ...part, comment: value, reference } : p)),
+    });
+  }
   function jump() {
     if (!source) return;
     const data = store.get();
@@ -79,24 +95,11 @@ export function QuotePart({
               placeholder={t.annotate}
               aria-label={t.annotation}
               value={comment ?? ""}
-              onChange={(e) => {
-                const value = e.currentTarget.value;
-                const reference = [
-                  quoted(source, label).reference,
-                  value.trim() ? `${t.annotation}　${value}` : "",
-                ]
-                  .filter(Boolean)
-                  .join("\n");
-                draft.patch({
-                  parts: draft
-                    .get()
-                    .parts.map((p) =>
-                      p.id === part.id ? { ...part, comment: value, reference } : p,
-                    ),
-                });
-              }}
+              ref={editor}
+              onChange={(e) => annotate(e.currentTarget.value)}
             />
             <div className="f">
+              <VoiceComment id={`quote/${part.id}`} editor={editor} onChange={annotate} />
               <span className="sp" />
               <Button size="sm" onClick={() => setAnchor(undefined)}>
                 {t.close}

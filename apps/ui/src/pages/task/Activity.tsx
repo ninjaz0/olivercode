@@ -4,9 +4,11 @@ import { useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { Announcements, type Notice, stateOf } from "./activity.ts";
+import { useReading } from "./ReadAloudActive.ts";
 
 export function Activity() {
   const route = useRoute();
+  const reading = useReading();
   const id = route.page === "task" ? route.taskId : "";
   const {
     settings: { screenReader: mode, titleStatus },
@@ -63,8 +65,8 @@ export function Activity() {
   }, [task, entries, mode]);
   return (
     <div ref={live} className="oc-announce">
-      <div aria-live="polite" aria-atomic="true" />
-      <div aria-live="polite" aria-atomic="true" />
+      <div aria-live={reading ? "off" : "polite"} aria-atomic="true" />
+      <div aria-live={reading ? "off" : "polite"} aria-atomic="true" />
     </div>
   );
 }

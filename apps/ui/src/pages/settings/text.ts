@@ -39,6 +39,7 @@ export const sections = {
   diff: "看改动",
   project: "项目",
   proj: "文件夹",
+  git: "GitHub",
   ai: "AI",
   voice: "语音",
   arc: "存档",

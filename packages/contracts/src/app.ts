@@ -3,6 +3,7 @@ import { AppearanceApi } from "./appearance.ts";
 
 import { DelegatesApi } from "./delegates.ts";
 import { FilesApi } from "./files.ts";
+import { ForgeApi } from "./forge.ts";
 import { GitApi } from "./git.ts";
 import { HealthApi } from "./health.ts";
 import type { EnginePort } from "./index.ts";
@@ -23,6 +24,7 @@ export const services = {
   secrets: SecretsApi,
   files: FilesApi,
   git: GitApi,
+  forge: ForgeApi,
   usage: UsageApi,
   health: HealthApi,
   terminal: TerminalApi,

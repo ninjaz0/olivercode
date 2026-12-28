@@ -1,0 +1,19 @@
+.oc-read-anchor {
+  display: contents;
+}
+.oc-read-controls {
+  margin-top: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.oc-read-controls .bar {
+  min-width: 36px;
+}
+/* While reading, the focused action strip stays visible above the first line. */
+.oc-answer:has(> .oc-read-controls) {
+  padding-top: 20px;
+}
+.oc-answer .oc-say::highlight(oc-reading) {
+  background-color: color-mix(in srgb, var(--blue) 26%, transparent);
+  color: var(--ink);
+}

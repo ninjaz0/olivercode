@@ -9,6 +9,7 @@
     "@olivercode/render": "workspace:*",
     "@olivercode/engine": "workspace:*",
     "@olivercode/files": "workspace:*",
+    "@olivercode/forge": "workspace:*",
     "@olivercode/git": "workspace:*",
     "@olivercode/health": "workspace:*",
     "@olivercode/schedules": "workspace:*",

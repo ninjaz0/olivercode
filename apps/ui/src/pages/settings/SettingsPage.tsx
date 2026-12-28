@@ -5,6 +5,7 @@ import { useApp } from "../../app/store.ts";
 import { errorCode } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import { Settings as GitHubSettings } from "../pr/Settings.tsx";
 import { useAiResults } from "./AiSearch.tsx";
 import { AiSettings, ImportDialog } from "./ai";
 import { Confirm, type Confirmation } from "./Confirm.tsx";
@@ -115,6 +116,7 @@ export default function SettingsPage() {
     voice: useVoiceGroups(preferences, key === "voice" || !!query),
     project: projectGroups(preferences, ask),
     proj: projects.proj,
+    git: [{ label: "", rows: [{ id: "github", text: "GitHub", content: <GitHubSettings /> }] }],
     health: health.groups,
     arc: management.arc,
     mnt: management.mnt,

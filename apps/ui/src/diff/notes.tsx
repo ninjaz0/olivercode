@@ -2,6 +2,7 @@ import type { EnginePort } from "@olivercode/contracts";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Autosave } from "../composer/save.ts";
 import { draftWarning } from "../composer/text.ts";
+import { VoiceComment } from "../composer/VoiceComment.tsx";
 import { Button, Icon, IconButton } from "../kit/basic.tsx";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { type CommentLine, cellId, visibleText } from "./display.ts";
@@ -139,6 +140,11 @@ export function Editor({
     input.setSelectionRange(draft.start, draft.end);
     input.parentElement?.scrollIntoView({ block: "nearest" });
   }, [draft]);
+  function write(value: string) {
+    draft.value = value;
+    changed();
+    setValue(value);
+  }
   return (
     <div className="note">
       <input
@@ -150,11 +156,7 @@ export function Editor({
           draft.start = e.currentTarget.selectionStart ?? 0;
           draft.end = e.currentTarget.selectionEnd ?? 0;
         }}
-        onChange={(e) => {
-          draft.value = e.currentTarget.value;
-          changed();
-          setValue(draft.value);
-        }}
+        onChange={(e) => write(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
           if (e.key === "Enter" || e.key === "Escape") {
@@ -163,6 +165,11 @@ export function Editor({
             close(draft, e.key === "Enter");
           }
         }}
+      />
+      <VoiceComment
+        id={`note/${JSON.stringify([draft.taskId, draft.turnId, draft.path, draft.side, draft.number])}`}
+        editor={ref}
+        onChange={write}
       />
       <Button size="sm" onClick={() => close(draft, false)}>
         {text.cancel}

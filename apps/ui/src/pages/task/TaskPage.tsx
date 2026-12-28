@@ -12,6 +12,7 @@ import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
 import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { useKeys } from "../../shortcuts/useKeys.ts";
+import { TaskLink } from "../pr/shared.tsx";
 import { TurnNotice } from "./Backup.tsx";
 import { ReturnConclusion } from "./Branches.tsx";
 import { ContextSheet } from "./ContextSheet.tsx";
@@ -203,6 +204,7 @@ function Workspace({ task }: { task: Task }) {
               {t.copyTag}
             </span>
           )}
+          <TaskLink id={taskId} />
           <More task={task} save={actions.save} />
           <span className="sp" />
           {!panel && (

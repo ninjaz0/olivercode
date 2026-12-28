@@ -14,6 +14,7 @@ export * from "./appearance.ts";
 export * from "./delegates.ts";
 export * from "./drafts.ts";
 export * from "./files.ts";
+export * from "./forge.ts";
 export * from "./git.ts";
 export * from "./health.ts";
 export * from "./project-settings.ts";

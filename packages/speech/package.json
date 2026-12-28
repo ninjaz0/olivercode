@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./audio": "./src/audio.ts",
+    "./cloud": "./src/cloud.ts",
     "./permission": "./src/permission.ts"
   },
   "dependencies": {

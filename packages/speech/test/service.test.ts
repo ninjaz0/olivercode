@@ -119,3 +119,21 @@ test("常用词只纠正明确的同音字和英文拼法，不误改短词、�
   assert.equal(vocabulary(["张晓明", "张晓鸣"], true)("张小明"), "张小明");
   assert.equal(vocabulary([], false)("嗯，呃，好的"), "嗯，呃，好的");
 });
+
+test("预加载后能手动释放，空闲自动释放也通知设置页，主进程私有调用不在工作进程里执行", async (t) => {
+  const { instance, h } = await setup(t);
+  const changes: boolean[] = [];
+  instance.subscribe((event) => {
+    if (event.type === "model" && event.model.loaded !== undefined)
+      changes.push(event.model.loaded);
+  });
+  await h.preload({});
+  assert.ok((await h.status({})).loaded);
+  await h.unload({});
+  assert.equal((await h.status({})).loaded, false);
+  await h.preload({});
+  await wait(350);
+  assert.deepEqual(changes, [true, false, true, false]);
+  await assert.rejects(h.keyStatus({ provider: "openai" }), { code: "access_denied" });
+  await assert.rejects(h.recordings({}), { code: "access_denied" });
+});

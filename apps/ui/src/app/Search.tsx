@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Icon, Key, Spinner } from "../kit/basic.tsx";
 import { type IconName, icons } from "../kit/icons.ts";
 import { Sheet, useToast } from "../kit/overlay.tsx";
+import { t as pulls } from "../pages/pr/text.ts";
 import { h } from "../pages/task/Helpers/text.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
 import { useClient } from "./client.tsx";
@@ -235,6 +236,7 @@ export function Search({
   action(text.openBoard, "c2", () => go({ page: "board" }), "board");
   action(text.tools, "spark", () => go({ page: "tools" }), "tools");
   action(text.import, "ext", onImport);
+  action(pulls.title, "merge", () => go({ page: "pr" }));
   action(text.settings, "gear", () => go({ page: "settings" }), "settings");
   action(
     dark ? text.light : text.dark,

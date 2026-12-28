@@ -45,7 +45,8 @@ function launch(
       const message = WorkerMessage.parse(raw);
       switch (message.type) {
         case "vault": {
-          if (config.ai.mode !== "external") throw new Error("simulation_only");
+          if (config.ai.mode !== "external" || message.request.name.startsWith("speech/"))
+            throw new Error("simulation_only");
           const respond = (reply?: Awaited<ReturnType<typeof vault>>) => {
             if (!stopping && child.pid)
               child.postMessage({ type: "vaultResult", id: message.id, reply });

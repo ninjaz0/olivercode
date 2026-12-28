@@ -22,6 +22,7 @@ import {
   type IpcMainEvent,
   type IpcMainInvokeEvent,
   ipcMain,
+  safeStorage,
   shell,
   systemPreferences,
 } from "electron";
@@ -33,10 +34,12 @@ import { savePaste } from "./paste.ts";
 import { fileTarget, inside, localPath, saveName, selectedFolder, webAddress } from "./policy.ts";
 import type { createPreview } from "./preview.ts";
 import { type promptInbox, windowsPrompts } from "./prompt-links.ts";
+import { speechMain } from "./speechMain.ts";
 import { atomic, type LocalLog } from "./storage.ts";
 import type { createSystem } from "./system.ts";
 import { text } from "./text.ts";
 import type { Grants } from "./transport.ts";
+import { createVault } from "./vault.ts";
 import { visualHandlers } from "./visual.ts";
 import { titleBar } from "./window-state.ts";
 import { type Call, channel, errorCode, FilePath, invoke, Layer, respond } from "./wire.ts";
@@ -102,14 +105,44 @@ export function attachBridge(options: Options) {
         allowMicrophone(main, wc, home, main.getURL(), permission, request, request.mediaTypes),
     );
   });
+  const audioFiles = new Set<string>();
+  const voice = speechMain({
+    root: dataDir,
+    vault: createVault(dataDir, safeStorage),
+    preferences: () => options.settings().voice,
+    real: () => host.realAI,
+    visible: () =>
+      options.accepting() &&
+      !win.isDestroyed() &&
+      win.isVisible() &&
+      !win.isMinimized() &&
+      main.getURL() === home,
+    call: (call, grants) => host.call(call, grants),
+    confirm: async (message, detail) =>
+      (
+        await dialog.showMessageBox(win, {
+          type: "question",
+          message,
+          detail,
+          buttons: [text.cancel, text.allow],
+          cancelId: 0,
+          defaultId: 0,
+          noLink: true,
+        })
+      ).response === 1,
+    choose: async () => {
+      const result = await dialog.showOpenDialog(win, { properties: ["openDirectory"] });
+      return result.canceled ? undefined : result.filePaths[0];
+    },
+    save: () => save("录音", "wav"),
+    grant: (path) => audioFiles.add(path),
+  });
   const handles = fileHandles((call) => host.call(call));
   main.on("render-process-gone", handles.reset);
   main.on("destroyed", handles.reset);
-  const recordings = new Set<string>();
   function stopRecording() {
-    for (const sessionId of recordings)
-      void host.call({ service: "speech", method: "cancel", input: { sessionId } }).catch(() => {});
-    recordings.clear();
+    voice.reset();
+    audioFiles.clear();
   }
   main.on("render-process-gone", stopRecording);
   win.on("hide", stopRecording);
@@ -444,22 +477,7 @@ export function attachBridge(options: Options) {
     if (call.service === "terminal" && call.method === "login" && !host.realAI)
       throw new ServiceError("simulation_only");
     if (call.service === "setup") return setup(call);
-    if (call.service === "speech" && ["start", "cancel", "finish", "push"].includes(call.method)) {
-      const { sessionId } = call.input as { sessionId: string };
-      if (call.method === "start") {
-        if (!available()) throw new ServiceError("access_denied");
-        if (recordings.has(sessionId)) throw new ServiceError("speech_busy");
-        recordings.add(sessionId);
-      }
-      try {
-        return await host.call(call);
-      } catch (error) {
-        if (call.method === "start") recordings.delete(sessionId);
-        throw error;
-      } finally {
-        if (call.method === "finish" || call.method === "cancel") recordings.delete(sessionId);
-      }
-    }
+    if (call.service === "speech") return voice.dispatch(call);
     const grants: Grants = {};
     if (call.service === "schedules" && call.method === "save") {
       const {
@@ -537,7 +555,10 @@ export function attachBridge(options: Options) {
       if ("attachments" in input) {
         for (const item of input.attachments ?? []) {
           if (item.type === "file" && isAbsolute(item.path)) {
-            await fromPicker(item.path, true);
+            if (audioFiles.has(item.path) || inside(join(dataDir, "voice-recordings"), item.path)) {
+              await voice.validate(item.path);
+              audioFiles.add(item.path);
+            } else await fromPicker(item.path, true);
             const info = await lstat(item.path);
             if (info.isFile() && info.size > 50 * 1024 * 1024)
               throw new ServiceError("file_too_large");
@@ -571,6 +592,16 @@ export function attachBridge(options: Options) {
     )
       return handles.request(call);
     const result = await host.call(call, grants);
+    if (call.service === "engine" && grants.files?.some((path) => audioFiles.has(path))) {
+      const receipt = result as Response;
+      const task =
+        receipt.type === "receipt"
+          ? (receipt.taskId ?? ("taskId" in command ? command.taskId : undefined))
+          : undefined;
+      if (task && receipt.type === "receipt" && ["accepted", "done"].includes(receipt.status))
+        await voice.bind(grants.files, task).catch(() => {});
+    }
+
     if (call.service === "git" && grants.folder) {
       const { projectDir } = result as { projectDir: string };
       if (
@@ -645,6 +676,9 @@ export function attachBridge(options: Options) {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
     if (raw && typeof raw === "object" && "service" in raw && raw.service === "secrets")
       return { ok: false, code: "access_denied" };
+    // Even rejected requests can contain audio or a provider key. Keep them out of logging.
+    if (raw && typeof raw === "object" && "service" in raw && raw.service === "speech")
+      return respond(raw, route);
     const reply = await respond(raw, route);
     if (!reply.ok) void log.rejected(raw, new ServiceError(reply.code));
     else {
@@ -695,6 +729,7 @@ export function attachBridge(options: Options) {
   // No outstanding picker, native prompt, or validated call may carry a
   // grant from this document over to the replacement worker.
   return {
+    voice,
     modal: () => !!latest?.modal,
     canSwitch: () => switchingPage === navigation && pending === 0,
   };

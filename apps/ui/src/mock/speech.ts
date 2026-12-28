@@ -1,4 +1,12 @@
-import { type AppClient, ServiceError, type SpeechModel } from "@olivercode/contracts";
+import {
+  type AppClient,
+  type AppSettings,
+  type Recording,
+  ServiceError,
+  type SpeechModel,
+  type SpeechProvider,
+  type VoiceModel,
+} from "@olivercode/contracts";
 import type { Capture, Input } from "../composer/VoiceCapture.ts";
 import { voiceText as w } from "../pages/settings/voice/text.ts";
 
@@ -24,13 +32,14 @@ export async function demoCapture({ signal, audio }: Input): Promise<Capture> {
   };
 }
 
-export function speechMock(): Speech {
+export function speechMock(settings?: () => AppSettings["voice"]): Speech {
   const listeners = new Set<Listener>();
   const params = new URLSearchParams(globalThis.location?.search);
   const scene = params.get("scene");
   const progress = scene === "micdl";
   let failure = params.get("failure");
-  let model: SpeechModel = {
+  const initial: SpeechModel = {
+    id: "int8",
     name: "SenseVoiceSmall INT8",
     bytes: 239549735,
     provider: "modelscope",
@@ -55,33 +64,82 @@ export function speechMock(): Speech {
         : "ready",
     received: progress ? Math.ceil(239549735 * 0.38) : 0,
   };
-  if (failure === "speech_unsupported") model.state = "unsupported";
+
   // Tests act while recognition or a download is still going, on machines of any speed.
   const thinking = Number(params.get("speechMs")) || (params.has("slow") ? 650 : 0);
-  let timer: ReturnType<typeof setInterval> | undefined;
+  const models: Record<VoiceModel, SpeechModel> = {
+    int8: initial,
+    fp32: {
+      ...initial,
+      id: "fp32",
+      name: "SenseVoiceSmall FP32",
+      state: "missing",
+      bytes: 937933072,
+      received: 0,
+    },
+    melo: {
+      ...initial,
+      id: "melo",
+      name: "MeloTTS 中文 / 英语 INT8",
+      state: "missing",
+      bytes: 60421291,
+      received: 0,
+      vad: undefined,
+      author: "MyShell.ai",
+      original: "https://huggingface.co/myshell-ai/MeloTTS-Chinese",
+      source: "https://huggingface.co/csukuangfj/vits-melo-tts-zh_en",
+      provider: "huggingface",
+      license: {
+        name: "MIT",
+        url: "https://huggingface.co/csukuangfj/vits-melo-tts-zh_en/blob/main/LICENSE",
+      },
+    },
+  };
+  if (failure === "speech_unsupported")
+    for (const model of Object.values(models)) model.state = "unsupported";
+  const selected = () => settings?.().model ?? "int8";
+  const keys = new Set<SpeechProvider>();
+  const timers = new Map<VoiceModel, ReturnType<typeof setInterval>>();
+  const clips: Recording[] = [];
   let session: string | undefined,
     seq = 0,
-    heard = false;
-  function change(state: SpeechModel["state"], received = 0, error?: SpeechModel["error"]) {
-    model = { ...model, state, received, error };
-    if (state !== "downloading") clearInterval(timer);
+    heard = false,
+    save = false;
+  function change(id: VoiceModel, patch: Partial<SpeechModel>) {
+    const model = { ...models[id], ...patch };
+    models[id] = model;
+    if (model.state !== "downloading") {
+      clearInterval(timers.get(id));
+      timers.delete(id);
+    }
     for (const listener of listeners) listener({ type: "model", model });
   }
-  function simulateDownload() {
-    timer = setInterval(
-      () => {
-        if (failure === "offline" || failure === "damaged" || failure === "no_space") {
-          change("missing", model.received, failure);
-          failure = null;
-          return;
-        }
-        const bytes = Math.min(model.bytes, (model.received ?? 0) + Math.ceil(model.bytes / 25));
-        change(bytes === model.bytes ? "ready" : "downloading", bytes);
-      },
-      thinking / 10 || 160,
+  function simulateDownload(id: VoiceModel) {
+    timers.set(
+      id,
+      setInterval(
+        () => {
+          const model = models[id];
+          if (failure === "offline" || failure === "damaged" || failure === "no_space") {
+            change(id, { state: "missing", error: failure });
+            failure = null;
+            return;
+          }
+          const received = Math.min(
+            model.bytes,
+            (model.received ?? 0) + Math.ceil(model.bytes / 25),
+          );
+          change(id, { state: received === model.bytes ? "ready" : "downloading", received });
+        },
+        thinking / 10 || 160,
+      ),
     );
   }
-  if (progress && !params.has("still")) simulateDownload();
+  if (progress && !params.has("still")) simulateDownload("int8");
+  // A silent 100 ms WAV. The browser demo never retains a key or contacts a provider.
+  const sample = {
+    audio: `UklGRqQMAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YYAMAAAA${"A".repeat(4266)}==`,
+  };
   return {
     subscribe(fn) {
       listeners.add(fn);
@@ -89,27 +147,81 @@ export function speechMock(): Speech {
         listeners.delete(fn);
       };
     },
-    async status() {
-      return model;
+    async status({ model = selected() }) {
+      return models[model];
     },
-    async download() {
-      if (model.state === "ready" || model.state === "downloading") return ok;
-      change("downloading", model.received);
-      simulateDownload();
+    async download({ model = selected() }) {
+      if (!["downloading", "ready"].includes(models[model].state)) {
+        change(model, { state: "downloading", error: undefined });
+        simulateDownload(model);
+      }
       return ok;
     },
-    async cancelDownload() {
-      if (model.state === "downloading") change("missing", model.received);
+    async cancelDownload({ model = selected() }) {
+      if (models[model].state === "downloading") change(model, { state: "missing" });
       return ok;
     },
-    async removeModel() {
+    async removeModel({ model = selected() }) {
       if (session) throw new ServiceError("speech_busy");
-      change("missing");
+      change(model, { state: "missing", loaded: false, received: 0 });
       return ok;
     },
-    async start({ sessionId }) {
+    async preload({ model = selected() }) {
+      change(model, { loaded: true });
+      return ok;
+    },
+    async unload({ model = selected() }) {
+      change(model, { loaded: false });
+      return ok;
+    },
+    async importModel({ model = selected() }) {
+      change(model, { state: "ready", provider: "local", error: undefined });
+      return ok;
+    },
+    async keyStatus({ provider }) {
+      return { saved: keys.has(provider) };
+    },
+    async setKey({ provider }) {
+      keys.add(provider);
+      return ok;
+    },
+    async deleteKey({ provider }) {
+      keys.delete(provider);
+      return ok;
+    },
+    async prepareOnline({ provider }) {
+      if (!keys.has(provider)) throw new ServiceError("voice_key");
+      return ok;
+    },
+    async recordings() {
+      if (!settings?.().keepAudio) clips.length = 0;
+      return [...clips];
+    },
+    async erase({ clipId }) {
+      const index = clips.findIndex((c) => c.clipId === clipId);
+      if (index >= 0) clips.splice(index, 1);
+      return ok;
+    },
+    async listen() {
+      return sample;
+    },
+    async saveCopy() {
+      return ok;
+    },
+    async attach({ clipId }) {
+      return { path: `/demo/${clipId}.wav` };
+    },
+    async synthesize() {
+      return sample;
+    },
+    async cancelSynthesis() {
+      return ok;
+    },
+    async start({ sessionId, destination, trial }) {
+      save = !!settings?.().keepAudio && !trial;
       if (session) throw new ServiceError("speech_busy");
-      if (model.state !== "ready") throw new ServiceError("model_missing");
+      if ((!destination || destination === "local") && models[selected()].state !== "ready")
+        throw new ServiceError("model_missing");
       session = sessionId;
       seq = 0;
       heard = false;
@@ -129,7 +241,14 @@ export function speechMock(): Speech {
       if (session !== sessionId) throw new ServiceError("speech_inactive");
       session = undefined;
       if (failure === "speech_failed") throw new ServiceError(failure);
-      return { text: heard && failure !== "silence" ? w.demo : "" };
+      const recording = save
+        ? { clipId: crypto.randomUUID(), created: Date.now(), seconds: seq / 5 }
+        : undefined;
+      if (recording) {
+        clips.unshift(recording);
+        clips.splice(20);
+      }
+      return { recording, text: heard && failure !== "silence" ? w.demo : "" };
     },
     async cancel({ sessionId }) {
       if (session === sessionId) session = undefined;

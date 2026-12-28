@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { isMainThread, parentPort, Worker } from "node:worker_threads";
+import { wav } from "./audio.ts";
 import type { Request } from "./process.ts";
 import { vocabulary } from "./words.ts";
 
@@ -13,27 +14,61 @@ if (isMainThread) {
   worker.once("exit", () => process.exit(1));
 } else {
   const sherpa = createRequire(import.meta.url)("sherpa-onnx-node") as Native;
+  let reader: InstanceType<Native["OfflineTts"]> | undefined;
   let recognizer: Recognizer | undefined;
   let session: ReturnType<typeof recording> | undefined;
   parentPort?.on("message", (message: Request) => {
-    if (message.type === "start") {
-      // The process cwd is the model directory. Only ASCII leaf names cross
-      // the native API, including on Windows with a non-ASCII profile path.
-      recognizer ??= new sherpa.OfflineRecognizer({
-        featConfig: { sampleRate: 16000, featureDim: 80 },
-        modelConfig: {
-          senseVoice: {
-            model: "model.int8.onnx",
-            language: message.language,
-            useInverseTextNormalization: 1,
+    if (message.type === "synthesize" || message.type === "warmReader") {
+      reader ??= new sherpa.OfflineTts({
+        model: {
+          vits: {
+            model: "melo-model.int8.onnx",
+            lexicon: "melo-lexicon.txt",
+            tokens: "melo-tokens.txt",
           },
-          tokens: "tokens.txt",
-          numThreads: 2,
           provider: "cpu",
+          numThreads: 2,
           debug: 0,
         },
+        ruleFsts: "melo-number.fst",
+        maxNumSentences: 1,
       });
-      session = recording(sherpa, recognizer, vocabulary(message.words, message.dropFillers));
+      if (message.type === "warmReader") return parentPort?.postMessage("");
+      const { samples, sampleRate } = reader.generate({
+        text: message.text,
+        sid: 0,
+        speed: 1,
+        enableExternalBuffer: false,
+      });
+      const pcm = Buffer.alloc(samples.length * 2);
+      samples.forEach((n, i) => {
+        pcm.writeInt16LE(Math.round(32767 * Math.min(1, Math.max(-1, n))), i * 2);
+      });
+      parentPort?.postMessage(wav(pcm, sampleRate).toString("base64"));
+    } else if (message.type === "start") {
+      // The process cwd is the model directory. Only ASCII leaf names cross
+      // the native API, including on Windows with a non-ASCII profile path.
+      if (message.model !== "detect")
+        recognizer ??= new sherpa.OfflineRecognizer({
+          featConfig: { sampleRate: 16000, featureDim: 80 },
+          modelConfig: {
+            senseVoice: {
+              model: message.model === "fp32" ? "model.onnx" : "model.int8.onnx",
+              language: message.language,
+              useInverseTextNormalization: 1,
+            },
+            tokens: "tokens.txt",
+            numThreads: 2,
+            provider: "cpu",
+            debug: 0,
+          },
+        });
+      session = recording(
+        sherpa,
+        recognizer,
+        vocabulary(message.words, message.dropFillers),
+        message.filterPauses !== false,
+      );
       parentPort?.postMessage("");
     } else if (!session) throw new Error("speech_inactive");
     else if (message.type === "push") parentPort?.postMessage(session.push(message.pcm));
@@ -54,6 +89,14 @@ interface Recognizer {
   getResult(stream: Stream): { event: string; text: string };
 }
 interface Native {
+  OfflineTts: new (
+    config: object,
+  ) => {
+    generate(input: { text: string; sid: number; speed: number; enableExternalBuffer: false }): {
+      samples: Float32Array;
+      sampleRate: number;
+    };
+  };
   OfflineRecognizer: new (config: object) => Recognizer;
   Vad: new (
     config: object,
@@ -69,14 +112,21 @@ interface Native {
   };
 }
 
-function recording(sherpa: Native, recognizer: Recognizer, tidy: (text: string) => string) {
+function recording(
+  sherpa: Native,
+  recognizer: Recognizer | undefined,
+  tidy: (text: string) => string,
+  filter: boolean,
+) {
+  const regions: [number, number][] = [];
+  let base = 0;
   const sampleRate = 16000;
   const vad = new sherpa.Vad(
     {
       sileroVad: {
         model: "vad.onnx",
         threshold: 0.55,
-        minSilenceDuration: 0.5,
+        minSilenceDuration: filter ? 0.5 : 1.8,
         minSpeechDuration: 0.22,
         windowSize: 512,
         maxSpeechDuration: 10,
@@ -100,7 +150,8 @@ function recording(sherpa: Native, recognizer: Recognizer, tidy: (text: string) 
     return samples;
   }
   function decode(samples: Float32Array) {
-    if (samples.length < 3200 || !samples.some((x) => Math.abs(x) > 0.003)) return final;
+    if (!recognizer || samples.length < 3200 || !samples.some((x) => Math.abs(x) > 0.003))
+      return final;
     const stream = recognizer.createStream();
     stream.acceptWaveform({ sampleRate, samples });
     recognizer.decode(stream);
@@ -115,6 +166,7 @@ function recording(sherpa: Native, recognizer: Recognizer, tidy: (text: string) 
       // Keep up to 256 ms before speech and 128 ms after it. Clipped
       // consonants at either end can change a word even in a quiet room.
       const { start, samples } = vad.front(false);
+      if (!recognizer) regions.push([base + start, base + start + samples.length]);
       const audio = history();
       const offset = start - (total - audio.length);
       final = decode(audio.subarray(Math.max(0, offset - 4096), offset + samples.length + 2048));
@@ -138,6 +190,7 @@ function recording(sherpa: Native, recognizer: Recognizer, tidy: (text: string) 
       vad.flush();
       commit();
       vad.reset();
+      base += total;
       total = 0;
     } else if (frames.length % 56 === 0) {
       partial = decode(history());
@@ -160,7 +213,7 @@ function recording(sherpa: Native, recognizer: Recognizer, tidy: (text: string) 
       accept();
       vad.flush();
       commit();
-      return final;
+      return recognizer ? final : JSON.stringify(regions);
     },
   };
 }

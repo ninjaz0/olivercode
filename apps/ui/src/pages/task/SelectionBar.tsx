@@ -8,6 +8,7 @@ import { Button, Icon } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
 import { citeRange, pasteQuote, quoted } from "./citations.ts";
+import { ReadSelection } from "./ReadAloud.tsx";
 import { askAbout, sideThread, workspaceReady } from "./side.ts";
 import { t } from "./text.ts";
 
@@ -40,6 +41,7 @@ function selected(view: HTMLElement) {
   return {
     text,
     side: !!body.closest(".oc-side-log"),
+    readable: !!body.closest(".oc-answer")?.querySelector(".oc-read-anchor"),
     top,
     left: Math.max(6, Math.min(rect.left, history.right - 196, innerWidth - 196)),
   };
@@ -151,6 +153,7 @@ export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLE
             {t.side}
           </Button>
         )}
+        {value.readable && <ReadSelection />}
       </fieldset>
     </div>,
     document.querySelector(".win") ?? document.body,

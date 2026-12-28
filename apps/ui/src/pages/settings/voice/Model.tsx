@@ -30,7 +30,7 @@ function Sources({ model }: { model: SpeechModel }) {
   }
   return (
     <small className="voice-sources">
-      <span>{w[model.provider ?? "modelscope"]}</span>
+      <span>{model.provider === "local" ? w.savedLocal : w[model.provider ?? "modelscope"]}</span>
       {model.author && <span>{model.author}</span>}
       {model.original && link(w.source, model.original)}
       {link(model.converter ?? details.link, model.source)}
@@ -50,14 +50,24 @@ export function Model({ model, retry }: ReturnType<typeof useSpeechModel>) {
   const toast = useToast();
   const [removing, setRemoving] = useState(false);
   const [busy, setBusy] = useState(false);
-  async function run(action: "download" | "cancelDownload" | "removeModel") {
+  async function run(
+    action: "download" | "cancelDownload" | "removeModel" | "importModel" | "preload" | "unload",
+  ) {
     if (busy) return;
     setBusy(true);
     try {
-      await speech[action]({});
+      await speech[action]({ model: model?.id });
+      if (action === "preload" || action === "unload" || action === "importModel") await retry();
       setRemoving(false);
     } catch (error) {
-      toast(errorCode(error) === "speech_busy" ? w.busy : w.failed);
+      if (errorCode(error) !== "cancelled")
+        toast(
+          errorCode(error) === "speech_busy"
+            ? w.busy
+            : action === "importModel"
+              ? w.importFailed
+              : w.failed,
+        );
       await retry();
     } finally {
       setBusy(false);
@@ -92,7 +102,7 @@ export function Model({ model, retry }: ReturnType<typeof useSpeechModel>) {
   return (
     <div className="sr voice-model">
       <div className="f">
-        {w.model}
+        {model.id === "melo" ? w.speaker : w.model}
         <span className="v">
           <span className="k2">
             {model.name}，
@@ -108,6 +118,15 @@ export function Model({ model, retry }: ReturnType<typeof useSpeechModel>) {
           ) : (
             <>
               {ready && <span className="k2">{w.ready}</span>}
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void run(ready ? (model.loaded ? "unload" : "preload") : "importModel")
+                }
+              >
+                {ready ? (model.loaded ? w.unload : w.load) : w.import}
+              </Button>
               {!ready && (
                 <Button size="sm" disabled={busy} onClick={() => void run("download")}>
                   {model.state === "broken" ? w.repair : received ? w.resume : w.download}
@@ -131,7 +150,12 @@ export function Model({ model, retry }: ReturnType<typeof useSpeechModel>) {
       <Sources model={model} />
       {removing && (
         <Confirm
-          info={{ title: w.removeTitle, body: w.removeBody, confirm: w.remove, danger: true }}
+          info={{
+            title: model.id === "melo" ? w.removeReader : w.removeTitle,
+            body: w.removeBody,
+            confirm: w.remove,
+            danger: true,
+          }}
           busy={busy}
           onClose={() => setRemoving(false)}
           onConfirm={() => void run("removeModel")}

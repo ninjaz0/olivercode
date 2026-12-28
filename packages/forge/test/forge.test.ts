@@ -1,0 +1,510 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { ForgeApi, forgeLayers, type Task } from "@olivercode/contracts";
+import { createGit } from "@olivercode/git";
+import type { Runner } from "../src/cli.ts";
+import { obj, stackOf } from "../src/github.ts";
+import { createForge, type Host } from "../src/index.ts";
+import { change } from "../src/links.ts";
+
+const repo = { host: "github.com", owner: "cat", name: "demo" },
+  scope = { repo, account: "cat" },
+  pull = { ...scope, number: 7 };
+const head = "a".repeat(40),
+  base = "b".repeat(40),
+  revision = { number: 7, head, base };
+const version = (v: { planId: string; version: string }) => ({
+  actionId: randomUUID(),
+  planId: v.planId,
+  version: v.version,
+});
+async function fixture(t: TestContext) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "oc-forge-")));
+  const workDir = join(dir, "本地"),
+    remote = join(dir, "remote");
+  await mkdir(workDir);
+  const win = process.platform === "win32";
+  const gitPath =
+    execFileSync(win ? "where.exe" : "which", ["git"], { encoding: "utf8" })
+      .trim()
+      .split(/\r?\n/)[0] ?? "";
+  const env = {
+    HOME: dir,
+    USERPROFILE: dir,
+    PATH: process.env.PATH,
+    SystemRoot: process.env.SystemRoot,
+    GIT_CONFIG_GLOBAL: win ? "NUL" : "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_AUTHOR_NAME: "offline",
+    GIT_AUTHOR_EMAIL: "demo@example.invalid",
+    GIT_COMMITTER_NAME: "offline",
+    GIT_COMMITTER_EMAIL: "demo@example.invalid",
+  };
+  const run = (...args: string[]) =>
+    execFileSync(gitPath, args, { cwd: workDir, encoding: "utf8", env }).trim();
+  run("init", "--quiet", "--initial-branch=topic", "--template=");
+  run("init", "--quiet", "--bare", "--template=", remote);
+  const git = await createGit({
+    gitPath,
+    isTrusted: async (x) => x === workDir,
+    copyOwner: async () => undefined,
+    tasks: async () => [],
+    exclusive: async (_root, fn) => fn(),
+    async *snapshots() {},
+    backup: async () => {},
+    testRemoteRoot: dir,
+  });
+  const p = {
+    id: "P",
+    number: 7,
+    title: "<script>伪标题</script>",
+    author: { login: "other" },
+    state: "OPEN",
+    updatedAt: "2026-01-01",
+    headRefOid: head,
+    baseRefOid: base,
+    headRefName: "topic",
+    baseRefName: "main",
+    body: "",
+    headRef: { id: "ref" },
+    headRepository: { nameWithOwner: "cat/demo" },
+    repository: { nameWithOwner: "cat/demo" },
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "CLEAN",
+    viewerCanUpdate: true,
+    viewerCanComment: true,
+    additions: 1,
+    deletions: 0,
+    files: { nodes: [{ path: "a.ts", viewerViewedState: "UNVIEWED" }] },
+  };
+  const r = {
+    id: "R",
+    nameWithOwner: "cat/demo",
+    isArchived: false,
+    isPrivate: true,
+    viewerPermission: "WRITE",
+    squashMergeAllowed: true,
+    defaultBranchRef: { name: "main" },
+    pullRequest: p,
+    pullRequests: { nodes: [] as (typeof p)[] },
+    base: { target: { oid: base } },
+    source: { target: { oid: undefined as string | undefined } },
+  };
+  const control = {
+    login: "cat",
+    created: false,
+    lost: false,
+    dropped: false,
+    patch: "@@ -0,0 +1 @@\n+hello",
+    reads: 0,
+    writes: [] as unknown[],
+    calls: [] as string[][],
+    side: 0,
+    notices: [] as string[],
+  };
+  const fake: Runner = async (args, opt) => {
+    control.calls.push(args);
+    const path = args.at(-1) ?? "",
+      method = args[args.indexOf("--method") + 1];
+    const reply = (v: unknown) => ({ out: JSON.stringify(v), code: 0, error: "offline" });
+    if (path === "user") return reply({ login: control.login });
+    if (path === "graphql" && String(obj(opt.input).query).startsWith("query")) {
+      control.reads++;
+      return reply({ data: { viewer: { login: control.login }, repository: r, nodes: [p] } });
+    }
+    if (method === "GET") {
+      if (path === "repos/cat/demo")
+        return control.created
+          ? reply({ node_id: r.id, private: true, full_name: r.nameWithOwner })
+          : { code: 1, error: "not_found", out: "" };
+      if (path.includes("/pulls?")) return reply([{ node_id: p.id }]);
+      if (path.includes("/files?"))
+        return reply([
+          {
+            filename: "a.ts",
+            sha: head,
+            additions: 1,
+            deletions: 0,
+            patch: control.patch,
+          },
+        ]);
+      if (path.includes("/runs?"))
+        return reply({
+          workflow_runs: [
+            { id: 3, run_attempt: 1, head_sha: head, name: "check", conclusion: "failure" },
+          ],
+        });
+      if (path.includes("/artifacts?")) return reply({ artifacts: [] });
+      return reply([]);
+    }
+    control.writes.push(opt.input);
+    if (control.dropped) return { out: "", error: "timeout", code: 1 };
+    if (path === "user/repos") {
+      control.created = true;
+      if (control.lost) return { out: "", error: "timeout", code: 1 };
+      return reply({ node_id: r.id });
+    }
+    if (path.endsWith("/pulls")) {
+      r.pullRequests.nodes.push(p);
+      if (!control.lost)
+        return reply({
+          number: p.number,
+          head: { sha: p.headRefOid },
+          base: { sha: p.baseRefOid },
+        });
+    }
+    if (path.endsWith("/merge")) p.state = "MERGED";
+    if (control.lost) return { out: "", error: "timeout", code: 1 };
+    return reply({ merged: true });
+  };
+  const task = {
+    taskId: "t",
+    workDir,
+    projectDir: workDir,
+    state: "completed",
+    box: "active",
+    agentId: "fake",
+  } as Task;
+  const host: Host = {
+    gitPath,
+    dir,
+    home: dir,
+    env: {},
+    projects: [workDir],
+    git: git.handlers,
+    exclusive: async (_root, fn) => fn(),
+    isTrusted: async (x) => x === workDir,
+    fake,
+    fixture: { repo, remote },
+    engine: {
+      subscribe: () => () => {},
+      async request(q) {
+        if (q.type === "tasks") return { type: "tasks", tasks: [task] };
+        if (q.type === "agents") return { type: "agents", agents: [] };
+        if (q.type === "mark_read")
+          return { type: "receipt", commandId: q.commandId, status: "done" };
+        if (q.type === "ask_side") control.side++;
+        if (q.type === "branch" && q.copy?.base) {
+          assert.equal(run("rev-parse", q.copy.base), p.headRefOid);
+          return { type: "receipt", commandId: q.commandId, status: "done" };
+        }
+        throw new Error("unexpected request");
+      },
+    },
+  };
+  let service = await createForge(host);
+  service.subscribe((e) => {
+    if (e.type === "notice") control.notices.push(e.reason);
+  });
+  t.after(async () => {
+    await service.close();
+    await git.close();
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  return {
+    f: service.handlers,
+    p,
+    r,
+    control,
+    workDir,
+    run,
+    remote,
+    async restart() {
+      await service.close();
+      service = await createForge(host);
+      return service.handlers;
+    },
+  };
+}
+test("确认前无写入，提交或账号变动、重复使用确认都会停下", async (t) => {
+  const { f, p, control } = await fixture(t);
+  const action = { kind: "comment" as const, ...revision, body: "--opt <b>$(echo)</b>" };
+  const first = await f.plan({ ...scope, action });
+  assert.equal(control.writes.length, 0);
+  p.headRefOid = "c".repeat(40);
+  await assert.rejects(f.execute(version(first)), { code: "stale_plan" });
+  p.headRefOid = head;
+  const second = await f.plan({ ...scope, action });
+  control.login = "dog";
+  await assert.rejects(f.execute(version(second)), { code: "account_mismatch" });
+  control.login = "cat";
+  const third = await f.plan({ ...scope, action });
+  await f.execute(version(third));
+  await assert.rejects(f.execute(version(third)), { code: "stale_plan" });
+  assert.equal(control.writes.length, 1);
+  assert.ok(control.calls.every((a) => !a.some((v) => v.includes("<") || v.includes("$(echo)"))));
+});
+test("超时会回查，未知评论跨重启也不重复发，合并按提交号确认", async (t) => {
+  const { f, control, restart } = await fixture(t);
+  control.lost = true;
+  const action = { kind: "comment" as const, ...revision, body: "test" };
+  const plan = await f.plan({ ...scope, action });
+  assert.equal((await f.execute(version(plan))).outcome, "unknown");
+  const other = await restart();
+  assert.equal(
+    (await other.execute(version(await other.plan({ ...scope, action })))).outcome,
+    "unknown",
+  );
+  assert.equal(control.writes.length, 1);
+  const merge = await other.plan({
+    ...scope,
+    action: { kind: "merge", ...revision, method: "squash" },
+  });
+  assert.equal((await other.execute(version(merge))).outcome, "merged");
+  assert.deepEqual(control.writes[1], { sha: head, merge_method: "squash" });
+});
+test("看改动时代码原样显示，只改标题不会重写说明，真的令牌发不出去", async (t) => {
+  const { f, p, control } = await fixture(t);
+  const code = "@@ -0,0 +1 @@\n+const token = await read(); // password: none";
+  control.patch = code;
+  p.body = "本机先设 `API_KEY=demo`，password: 见内部文档";
+  const d = await f.detail(pull);
+  assert.equal(d.files[0]?.patch, code);
+  assert.equal(d.body, p.body);
+  const edit = { kind: "edit" as const, ...revision, title: "新标题", body: d.body };
+  await f.execute(version(await f.plan({ ...scope, action: edit })));
+  assert.deepEqual(control.writes, [{ title: "新标题" }]);
+  await assert.rejects(f.plan({ ...scope, action: { ...edit, body: `ghp_${"a".repeat(36)}` } }), {
+    code: "sensitive",
+  });
+});
+test("合并时断线且没有合上，用户重新确认后能再试，不会一直卡在待核实", async (t) => {
+  const { f, control } = await fixture(t);
+  const action = { kind: "merge" as const, ...revision, method: "squash" as const };
+  control.dropped = true;
+  assert.equal((await f.execute(version(await f.plan({ ...scope, action })))).outcome, "unknown");
+  control.dropped = false;
+  assert.equal((await f.execute(version(await f.plan({ ...scope, action })))).outcome, "merged");
+  assert.equal(control.writes.length, 2);
+});
+test("评审只接受这次改动的行，重跑核对次数，权限变化不能合并", async (t) => {
+  const { f, r, control } = await fixture(t);
+  const d = ForgeApi.methods.detail.output.parse(await f.detail(pull));
+  assert.equal(d.title, "<script>伪标题</script>");
+  const action = {
+    kind: "review" as const,
+    ...revision,
+    body: "",
+    lines: [{ path: "a.ts", side: "RIGHT" as const, line: 3, body: "这里" }],
+    verdict: "COMMENT" as const,
+  };
+  await assert.rejects(f.plan({ ...scope, action }), { code: "stale_plan" });
+  await assert.rejects(
+    f.plan({ ...scope, action: { kind: "rerun", ...revision, runId: 3, attempt: 2 } }),
+    { code: "forbidden" },
+  );
+  action.lines = [{ path: "a.ts", side: "RIGHT", line: 1, body: "这里" }];
+  await f.execute(version(await f.plan({ ...scope, action })));
+  assert.equal(obj(control.writes[0]).commit_id, head);
+  const plan = await f.plan({ ...scope, action: { kind: "merge", ...revision, method: "squash" } });
+  r.viewerPermission = "READ";
+  await assert.rejects(f.execute(version(plan)), { code: "forbidden" });
+});
+test("建库后单独确认上传，扫描已删除的敏感文件，用本机裸仓库核对回执、创建副本", async (t) => {
+  const { f, run, workDir, remote, p, control } = await fixture(t);
+  await writeFile(join(workDir, ".env.old"), "fixture");
+  run("add", ".");
+  run("commit", "-qm", "first");
+  run("rm", "--quiet", ".env.old");
+  await writeFile(join(workDir, "a.ts"), "hello");
+  run("add", ".");
+  run("commit", "-qm", "second");
+  const head = run("rev-parse", "HEAD"),
+    taskId = "t";
+  const publish = { kind: "publish" as const, taskId, head, public: true };
+  const a = await f.plan({ ...scope, action: publish });
+  assert.deepEqual(a.sensitive, [".env.old"]);
+  assert.equal(a.commits.length, 2);
+  await assert.rejects(f.execute({ ...version(a), checkedSensitive: true }), {
+    code: "confirmation_required",
+  });
+  publish.public = false;
+  const b = await f.plan({ ...scope, action: publish });
+  assert.equal((await f.execute({ ...version(b), checkedSensitive: true })).outcome, "created");
+  assert.equal(control.writes.length, 1);
+  assert.equal(run("remote"), "");
+  const upload = await f.plan({ ...scope, action: { kind: "upload", taskId, head } });
+  assert.equal(upload.bind, true);
+  assert.equal(
+    (await f.execute({ ...version(upload), checkedSensitive: true })).outcome,
+    "uploaded",
+  );
+  assert.equal(run(`--git-dir=${remote}`, "rev-parse", "refs/heads/topic"), head);
+  p.headRefOid = head;
+  const copy = await f.plan({ ...scope, action: { kind: "copy", number: 7, head, base, taskId } });
+  assert.equal((await f.execute(version(copy))).outcome, "copied");
+  assert.equal(run("branch", "--show-current"), "topic");
+});
+test("已有仓库沿用 Git 的上传计划，账号或版本改变后不发，重新预览后核实上传", async (t) => {
+  const { f, run, workDir, remote, r, control } = await fixture(t);
+  run("remote", "add", "origin", remote);
+  await writeFile(join(workDir, "a.ts"), "first");
+  run("add", ".");
+  run("commit", "-qm", "first");
+  const head = run("rev-parse", "HEAD");
+  const action = { kind: "upload" as const, taskId: "t", head };
+  const target = await f.target({ taskId: "t" });
+  assert.equal(target.url, remote);
+  assert.deepEqual(target.repo, repo);
+  const plan = await f.plan({ ...scope, action });
+  assert.equal(plan.bind, false);
+  assert.equal(plan.commits.length, 1);
+  control.login = "dog";
+  await assert.rejects(f.execute(version(plan)), { code: "account_mismatch" });
+  control.login = "cat";
+  const next = await f.plan({ ...scope, action });
+  r.source.target.oid = base;
+  await assert.rejects(f.execute(version(next)), { code: "stale_plan" });
+  assert.equal(run(`--git-dir=${remote}`, "for-each-ref"), "");
+  r.source.target.oid = undefined;
+  const approved = await f.plan({ ...scope, action });
+  assert.equal((await f.execute(version(approved))).outcome, "uploaded");
+  assert.equal(run(`--git-dir=${remote}`, "rev-parse", "refs/heads/topic"), head);
+  r.source.target.oid = head;
+  await assert.rejects(f.plan({ ...scope, action }), { code: "up_to_date" });
+  await writeFile(join(workDir, "a.ts"), "second");
+  run("commit", "-qam", "second");
+  const second = run("rev-parse", "HEAD");
+  const incremental = await f.plan({ ...scope, action: { ...action, head: second } });
+  assert.equal(incremental.previous, head);
+  assert.deepEqual(
+    incremental.commits.map((c) => c.oid),
+    [second],
+  );
+  assert.equal((await f.execute(version(incremental))).outcome, "uploaded");
+  assert.equal(run(`--git-dir=${remote}`, "rev-parse", "refs/heads/topic"), second);
+});
+test("从任务开合并请求，未上传或目标改变时停下，丢失回执按两端版本找回并关联", async (t) => {
+  const { f, p, r, run, workDir, remote, control } = await fixture(t);
+  run("remote", "add", "origin", remote);
+  await writeFile(join(workDir, "a.ts"), "first");
+  run("add", ".");
+  run("commit", "-qm", "first");
+  const head = run("rev-parse", "HEAD");
+  const action = {
+    kind: "open",
+    taskId: "t",
+    head,
+    baseBranch: "main",
+    title: "--title 预约",
+    body: "<text>",
+    draft: true,
+  } as const;
+  await assert.rejects(f.plan({ ...scope, action }), { code: "upload_first" });
+  const upload = await f.plan({ ...scope, action: { kind: "upload", taskId: "t", head } });
+  assert.equal((await f.execute(version(upload))).outcome, "uploaded");
+  p.headRefOid = head;
+  r.source.target.oid = head;
+  const stale = await f.plan({ ...scope, action });
+  r.base.target.oid = "c".repeat(40);
+  await assert.rejects(f.execute(version(stale)), { code: "stale_plan" });
+  assert.deepEqual(control.writes, []);
+  r.base.target.oid = base;
+  control.lost = true;
+  const plan = await f.plan({ ...scope, action });
+  assert.deepEqual(await f.execute(version(plan)), { outcome: "opened", number: 7, linked: true });
+  assert.equal((await f.links({})).links[0]?.taskId, "t");
+  assert.equal(control.calls.flat().includes(action.title), false);
+  assert.equal(obj(control.writes[0]).draft, true);
+  const again = await f.plan({ ...scope, action });
+  assert.equal(again.existing, 7);
+  assert.equal((await f.execute(version(again))).outcome, "existing");
+  assert.equal(control.writes.length, 1);
+});
+test("堆叠顺序同时核对分支与版本，合并只包含本层及下层，遇到分叉停止", async (t) => {
+  const { f } = await fixture(t);
+  const current = await f.detail(pull);
+  const lower = {
+    ...current,
+    number: 6,
+    head: current.base,
+    headBranch: current.baseBranch,
+    base: "1".repeat(40),
+    baseBranch: "release",
+  };
+  const upper = {
+    ...current,
+    number: 8,
+    base: current.head,
+    baseBranch: current.headBranch,
+    head: "2".repeat(40),
+    headBranch: "follow",
+  };
+  const chain = stackOf(current, [upper, current, lower], repo);
+  assert.deepEqual(
+    chain.map((x) => x.number),
+    [6, 7, 8],
+  );
+  assert.deepEqual(
+    forgeLayers(chain, current.number, "merge").map((x) => x.number),
+    [6, 7],
+  );
+  assert.deepEqual(
+    forgeLayers(chain, current.number, "auto").map((x) => x.number),
+    [6, 7, 8],
+  );
+  assert.deepEqual(forgeLayers(chain, 100, "merge"), []);
+  assert.deepEqual(stackOf(current, [{ ...upper, base: current.base }], repo), []);
+  assert.deepEqual(stackOf(current, [upper, { ...upper, number: 9 }], repo), []);
+});
+test("假时钟验证安静轮询只查概要，次数用完、到期或取消后不再读取", async (t) => {
+  const { f, p, control } = await fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const s = { ...pull, taskId: "t" };
+  const advance = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  await f.link({ ...s, remove: false });
+  await f.watch({ ...s, watch: { until: Date.now() + 720000, budget: 1, mode: "notify" } });
+  const calls = control.calls.length;
+  await advance(60000);
+  assert.equal(control.calls.length - calls, 2);
+  assert.deepEqual(control.notices, []);
+  p.mergeable = "CONFLICTING";
+  await advance(60000);
+  assert.deepEqual(control.notices, ["conflict"]);
+  assert.equal((await f.links({})).links[0]?.watch, undefined);
+  const ended = control.calls.length;
+  await advance(120000);
+  assert.equal(control.calls.length, ended);
+  await f.watch({ ...s, watch: { until: Date.now() + 30000, budget: 2, mode: "read" } });
+  await advance(30000);
+  assert.equal((await f.links({})).links[0]?.reason, "expired");
+  await f.watch({ ...s, watch: { until: Date.now() + 720000, budget: 2, mode: "read" } });
+  await f.watch({ ...s, watch: null });
+  const stopped = control.calls.length;
+  await advance(90000);
+  assert.equal(control.calls.length, stopped);
+  assert.equal(control.side, 0);
+});
+test("监听记录按账号分开，重启只提醒，无只读能力退回文件摘要", async (t) => {
+  const { f, control, restart } = await fixture(t);
+  const s = { ...pull, taskId: "t" };
+  await f.link({ ...s, remove: false });
+  await f.watch({ ...s, watch: { until: Date.now() + 300000, mode: "read", budget: 2 } });
+  assert.equal((await f.assist({ ...s, head, base, kind: "guide" })).source, "files");
+  assert.equal(control.side, 0);
+  const g = await restart();
+  assert.equal((await g.links({})).links[0]?.watch?.mode, "notify");
+  const mark = {
+    feedback: "a",
+    state: "open",
+    checks: "passed",
+    decision: "approved",
+    conflict: false,
+    head,
+  };
+  assert.equal(change(mark, mark), undefined);
+  assert.equal(change(mark, { ...mark, conflict: true }), "conflict");
+  assert.equal(change(mark, { ...mark, feedback: "b" }), "feedback");
+  assert.equal(change(mark, { ...mark, checks: "failed" }), "failed");
+});

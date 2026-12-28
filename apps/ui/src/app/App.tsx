@@ -50,6 +50,7 @@ import { noticeOf, titleInsets } from "./window.ts";
 // One file per page, loaded when opened. Each page fills the grid cells it needs itself.
 const TabBar = lazy(() => import("./tabs/index.tsx"));
 const CopyProvider = lazy(() => import("../pages/task/CopyActions.tsx"));
+const PrPage = lazy(() => import("../pages/pr/PrPage.tsx"));
 const TaskPage = lazy(() => import("../pages/task/TaskPage.tsx"));
 const NewPage = lazy(() => import("../pages/start/NewPage.tsx"));
 const WelcomePage = lazy(() => import("../pages/start/WelcomePage.tsx"));
@@ -76,6 +77,8 @@ function Page() {
       </main>
     );
   switch (route.page) {
+    case "pr":
+      return <PrPage route={route} key={JSON.stringify(route)} />;
     case "task":
       return <TaskPage key={route.taskId} taskId={route.taskId} />;
     case "new":
@@ -227,7 +230,12 @@ function Workspace({
   const route = useRoute();
   const { page } = route;
   const taskArea =
-    page === "new" || page === "task" || page === "batch" || page === "auto" || page === "usage";
+    page === "new" ||
+    page === "task" ||
+    page === "batch" ||
+    page === "auto" ||
+    page === "usage" ||
+    page === "pr";
   const toast = useToast();
   // Keep pending receipts and the undo history alive across page changes.
   const [copiesLoaded, keepCopies] = useState(false);

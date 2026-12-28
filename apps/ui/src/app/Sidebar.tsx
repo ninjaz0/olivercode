@@ -14,6 +14,8 @@ import {
 import { Button, Empty, Icon, IconButton, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
+import { TaskLink, useLinks } from "../pages/pr/shared.tsx";
+import { t as pr } from "../pages/pr/text.ts";
 import { direction } from "../pages/task/direction.ts";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { relativeLabel } from "../pages/task/path.ts";
@@ -95,7 +97,10 @@ const TaskRow = memo(function TaskRow({
           title={task.title}
           dir={direction(task.title)}
         >
-          {relativeLabel(task.workDir, task.title || text.untitled)}
+          <span className="pr-side-title">
+            <span className="el">{relativeLabel(task.workDir, task.title || text.untitled)}</span>
+            <TaskLink id={id} small />
+          </span>
         </span>
         <TaskTime task={task} />
         <TaskStatus task={task} />
@@ -133,6 +138,7 @@ interface SidebarProps {
 export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
   const keys = useKeys();
   const route = useRoute();
+  const pulls = useLinks().length > 0;
   const { settings } = useSettings();
   const save = useSave();
   const { sidebar } = settings;
@@ -357,6 +363,17 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
             {text[page]}
           </button>
         ))}
+        {(route.page === "pr" || pulls) && (
+          <button
+            type="button"
+            className={cx("pr-tile", route.page === "pr" && "on")}
+            aria-current={route.page === "pr" ? "page" : undefined}
+            onClick={() => go({ page: "pr" })}
+          >
+            <Icon name="merge" />
+            {pr.title}
+          </button>
+        )}
       </nav>
       <div className="lst" ref={area}>
         {!rows.length && <Empty>{hidden.size ? text.noVisible : text.noTask}</Empty>}

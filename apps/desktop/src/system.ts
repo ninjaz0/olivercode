@@ -287,6 +287,30 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
       }
       refresh();
     },
+    pull(taskId: string, number: number, reason: string) {
+      if (!tasks.has(taskId)) return;
+      const detail: Record<string, string> = {
+        conflict: "有冲突待解决",
+        failed: "检查没有通过",
+        feedback: "有新的评审意见",
+        approval: "检查需要批准",
+        closed: "已关闭",
+        merged: "已合并",
+      };
+      const kind =
+        reason === "closed" || reason === "merged"
+          ? "finished"
+          : reason === "failed" || reason === "conflict"
+            ? "failed"
+            : "waiting";
+      queue.push({
+        taskId,
+        kind,
+        title: `合并请求 #${number}`,
+        body: detail[reason] ?? "有新进展",
+        action: "打开任务",
+      });
+    },
     notify(taskId: string, title: string, body: string) {
       const task = tasks.get(taskId);
       if (!task) return;

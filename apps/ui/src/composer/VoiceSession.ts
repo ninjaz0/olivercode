@@ -1,9 +1,9 @@
-import type { AppClient, AppSettings } from "@olivercode/contracts";
+import type { AppClient, AppSettings, Recording } from "@olivercode/contracts";
 import { pathKey } from "../pages/settings/operations.ts";
 import type { Capture, Input } from "./VoiceCapture.ts";
 
 export type State = {
-  phase: "preparing" | "listening" | "finishing";
+  phase: "preparing" | "listening" | "finishing" | "formatting";
   seconds: number;
   levels: number[];
   partial: string;
@@ -19,12 +19,26 @@ export function record(options: {
   settings: VoiceSettings;
   dir?: string;
   meterOnly: boolean;
+  taskId?: string;
+  trial?: boolean;
+  preview?: (frames: ArrayBuffer[]) => void;
+  format?: (text: string) => Promise<string | undefined>;
+  timeout?: number;
   open: (input: Input) => Promise<Capture>;
   update: (state: State) => void;
-  complete: (text: string, heard: boolean) => void;
+  complete: (
+    text: string,
+    heard: boolean,
+    original?: string,
+    clip?: Recording,
+    notSaved?: boolean,
+  ) => void;
   failed: (error: unknown) => void;
 }) {
   const { speech, settings, dir, meterOnly, open, update, complete, failed } = options;
+  const frames: ArrayBuffer[] = [];
+  const limit = (meterOnly ? 10 : 300) * 32000;
+  const skip = Promise.withResolvers<undefined>();
   const sessionId = crypto.randomUUID();
   const abort = new AbortController(),
     signal = abort.signal;
@@ -48,6 +62,8 @@ export function record(options: {
   function close(cancel: boolean) {
     if (signal.aborted) return;
     abort.abort();
+    skip.resolve(undefined);
+    frames.length = 0;
     stop();
     clearTimeout(timer);
     mic?.close();
@@ -72,17 +88,37 @@ export function record(options: {
       await mic.flush();
       await queue;
       if (signal.aborted) return;
-      const text = meterOnly ? "" : (await speech.finish({ sessionId })).text;
+      const result = meterOnly ? { text: "" } : await speech.finish({ sessionId });
+      if (signal.aborted) return;
+      if (meterOnly) options.preview?.([...frames]);
+      let text = result.text;
+      if (text && options.format) {
+        change({ phase: "formatting", partial: text });
+        timer = setTimeout(() => skip.resolve(undefined), options.timeout ?? 8000);
+        text =
+          (await Promise.race([
+            Promise.resolve()
+              .then(() => options.format?.(result.text))
+              .catch(() => undefined),
+            skip.promise,
+          ])) || result.text;
+      }
       if (signal.aborted) return;
       close(false);
-      complete(text, heard);
+      complete(
+        text,
+        heard,
+        text !== result.text ? result.text : undefined,
+        result.recording,
+        result.notSaved,
+      );
     } catch (error) {
       fail(error);
     }
   }
   function audio(data: ArrayBuffer) {
     if (signal.aborted) return;
-    const frame = new Uint8Array(data, 0, Math.min(data.byteLength, 300 * 32000 - bytes));
+    const frame = new Uint8Array(data, 0, Math.min(data.byteLength, limit - bytes));
     if (!frame.length) return;
     bytes += frame.length;
     let peak = 0;
@@ -94,6 +130,7 @@ export function record(options: {
       seconds: Math.floor(bytes / 32000),
       levels: [...state.levels.slice(-35), Math.min(1, peak / 9000)],
     });
+    if (meterOnly && options.preview) frames.push(frame.slice().buffer);
     if (!meterOnly) {
       const pcm = btoa(String.fromCharCode(...frame));
       queue = queue
@@ -102,10 +139,23 @@ export function record(options: {
         })
         .catch(fail);
     }
-    if (bytes === 300 * 32000) void finish();
+    if (bytes === limit) void finish();
   }
   change({});
-  void open({ signal, microphone: settings.microphone, audio, failed: fail })
+  async function prepare() {
+    if (!meterOnly && settings.destination !== "local") {
+      await speech.prepareOnline({ provider: settings.destination });
+      signal.throwIfAborted();
+    }
+    return open({
+      signal,
+      microphone: settings.microphone,
+      backups: settings.backupMicrophones,
+      audio,
+      failed: fail,
+    });
+  }
+  void prepare()
     .then((capture) => {
       if (signal.aborted) return capture.close();
       mic = capture;
@@ -113,13 +163,20 @@ export function record(options: {
       if (!meterOnly) {
         started = true;
         queue = speech
-          .start({ sessionId, language: settings.language, words: vocabularyFor(settings, dir) })
+          .start({
+            sessionId,
+            taskId: options.taskId,
+            trial: options.trial,
+            destination: settings.destination,
+            language: settings.language,
+            words: vocabularyFor(settings, dir),
+          })
           .then(() => {})
           .catch(fail);
       }
       change({ phase: "listening" });
-      timer = setTimeout(() => void finish(), 300000);
+      timer = setTimeout(() => void finish(), limit / 32);
     })
     .catch(fail);
-  return { cancel: () => close(true), finish };
+  return { cancel: () => close(true), finish, skip: () => skip.resolve(undefined) };
 }

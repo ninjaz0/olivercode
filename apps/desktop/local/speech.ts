@@ -2,8 +2,9 @@ import { createHash } from "node:crypto";
 import { copyFile, cp, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { supported } from "@olivercode/speech";
-import { files, modelInfo, silero } from "../../../packages/speech/src/model.ts";
+import { catalog, modelInfo, silero } from "../../../packages/speech/src/model.ts";
 
 const fromSpeech = createRequire(
   join(import.meta.dirname, "../../../packages/speech/package.json"),
@@ -75,6 +76,19 @@ const notices = [
   ],
 ] as const;
 
+// Shared build machines are often turned away for a moment. The digest is checked anyway.
+async function notice(name: string, path: string) {
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(`https://raw.githubusercontent.com/${path}`, {
+      redirect: "error",
+      signal: AbortSignal.timeout(30000),
+    }).catch(() => undefined);
+    const data = res?.ok ? await res.arrayBuffer().catch(() => undefined) : undefined;
+    if (data) return Buffer.from(data);
+    if (attempt === 4) throw new Error(`无法获取许可 ${name} ${res?.status ?? ""}`);
+    await setTimeout(attempt * 3000);
+  }
+}
 export async function speechLicenses(stage: string, cache: string, app: string) {
   const out = join(app, "licenses", "speech");
   await mkdir(out, { recursive: true });
@@ -87,12 +101,7 @@ export async function speechLicenses(stage: string, cache: string, app: string) 
     const matches = (bytes: Uint8Array) =>
       createHash("sha256").update(bytes).digest("hex") === hash;
     if (!data || !matches(data)) {
-      const res = await fetch(`https://raw.githubusercontent.com/${path}`, {
-        redirect: "error",
-        signal: AbortSignal.timeout(30000),
-      });
-      if (!res.ok) throw new Error(`无法获取许可 ${name}`);
-      data = Buffer.from(await res.arrayBuffer());
+      data = await notice(name, path);
       if (!matches(data)) throw new Error(`许可摘要不符 ${name}`);
       const tmp = join(stage, hash);
       await writeFile(tmp, data, { flag: "wx" });
@@ -109,14 +118,19 @@ export async function speechLicenses(stage: string, cache: string, app: string) 
       "https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.4",
       "Microsoft ONNX Runtime 1.28.2 · MIT",
       "pinyin-pro 3.29.5 · MIT · https://github.com/zh-lx/pinyin-pro",
-      "以上 npm 包没有安装脚本。SenseVoiceSmall 由用户选择下载，人声检测模型随软件提供。",
+      "以上 npm 包没有安装脚本。SenseVoiceSmall（INT8、FP32）与 MeloTTS 由用户选择下载，人声检测模型随软件提供。",
       `${modelInfo.name} · ${modelInfo.author} · ${modelInfo.original}`,
       `ONNX 转换 · ${modelInfo.converter} · ${modelInfo.source}`,
       `${modelInfo.license.name} · ${modelInfo.license.url}`,
       "第 3 条关于参考和学习的措辞见作者说明。第 6 条规定修订自动生效。",
       `Silero VAD · MIT · ${modelInfo.vad.license}`,
       `${silero.url} SHA-256 ${silero.sha256}`,
-      ...files.flatMap((f) => f.sources.map((s) => `${s.url} SHA-256 ${f.sha256}`)),
+      "MeloTTS · MyShell.ai 2024 · MIT · https://huggingface.co/myshell-ai/MeloTTS-Chinese",
+      ...new Set(
+        Object.values(catalog)
+          .flat()
+          .flatMap((f) => f.sources.map((s) => `${s.url} SHA-256 ${f.sha256}`)),
+      ),
       "",
     ].join("\n"),
   );

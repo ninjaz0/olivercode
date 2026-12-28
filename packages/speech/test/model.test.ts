@@ -302,3 +302,42 @@ test("磁盘不足时不会换源或写入数据", async (t) => {
   assert.equal(request.mock.callCount(), 1);
   assert.equal((await readFile(join(dir, "model.part"))).length, 0);
 });
+
+test("本机复用按文件清单验证每个摘要后才启用，失败不留临时文件，不改动原目录", async (t) => {
+  const source = await mkdtemp(join(tmpdir(), "已有 模型"));
+  t.after(() => rm(source, { recursive: true, force: true }));
+  const dest = join(source, "副本");
+  const signal = new AbortController().signal;
+  const model = modelStore(dest, () => {}, [asset, { ...asset, name: "tokens.txt" }]);
+  await writeFile(join(source, "model"), bytes);
+  await writeFile(join(source, "tokens.txt"), Buffer.alloc(bytes.length));
+  await assert.rejects(model.reuse(source, signal));
+  assert.deepEqual(await readdir(dest), []);
+  await writeFile(join(source, "tokens.txt"), bytes);
+  await model.reuse(source, signal);
+  assert.equal((await model.status()).provider, "local");
+  assert.equal((await model.status()).state, "ready");
+  await model.remove();
+  assert.deepEqual(await readFile(join(source, "tokens.txt")), bytes);
+  assert.equal((await model.status()).state, "missing");
+});
+
+test("复用朗读模型支持上游文件名和应用内文件名，不把识别模型当成朗读模型", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "朗读 复用"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const signal = new AbortController().signal;
+  const reader = (folder: string) =>
+    modelStore(
+      join(root, folder),
+      () => {},
+      [{ ...asset, name: "melo-model.int8.onnx" }],
+      undefined,
+      "melo",
+    );
+  await writeFile(join(root, "model.int8.onnx"), bytes);
+  await reader("甲").reuse(root, signal);
+  await writeFile(join(root, "甲", "model.int8.onnx"), Buffer.alloc(bytes.length));
+  const other = reader("乙");
+  await other.reuse(join(root, "甲"), signal);
+  assert.equal((await other.status()).state, "ready");
+});
