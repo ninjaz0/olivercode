@@ -30,7 +30,7 @@ import { home } from "./pages.ts";
 import { savePaste } from "./paste.ts";
 import { fileTarget, inside, localPath, saveName, selectedFolder, webAddress } from "./policy.ts";
 import type { createPreview } from "./preview.ts";
-import type { LocalLog } from "./storage.ts";
+import { atomic, type LocalLog } from "./storage.ts";
 import type { createSystem } from "./system.ts";
 import { text } from "./text.ts";
 import type { Grants } from "./transport.ts";
@@ -49,6 +49,7 @@ interface Options {
   quit(): void;
   quitReady(id: number, showing: boolean): void;
   quitSheet(shown: boolean, dirty: boolean): void;
+  appearanceReady(): void;
   accepting(): boolean;
 }
 
@@ -153,6 +154,15 @@ export function attachBridge(options: Options) {
   }
 
   const handlers: Handlers<typeof ShellApi> = {
+    async appearanceReady() {
+      options.appearanceReady();
+      return ok;
+    },
+    async exportPreferences(data) {
+      const path = await save("bindings" in data ? "OliverCode-keys" : "OliverCode-theme", "json");
+      if (path) await atomic(path, JSON.stringify(data, null, 2));
+      return { saved: !!path };
+    },
     async info() {
       const platform =
         process.platform === "darwin" || process.platform === "win32" ? process.platform : "linux";
@@ -562,8 +572,18 @@ export function attachBridge(options: Options) {
       return { ok: false, code };
     }
   });
+  // Card answers are never passed to command logging or replay, even on rejection.
+  ipcMain.handle(channel.secret, async (event, raw: unknown) => {
+    if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
+    return respond(raw, (call) => {
+      if (call.service !== "secrets") throw new ServiceError("invalid_service");
+      return host.call(call);
+    });
+  });
   ipcMain.handle(channel.call, async (event, raw: unknown) => {
     if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
+    if (raw && typeof raw === "object" && "service" in raw && raw.service === "secrets")
+      return { ok: false, code: "access_denied" };
     const reply = await respond(raw, route);
     if (!reply.ok) void log.rejected(raw, new ServiceError(reply.code));
     else {
@@ -612,5 +632,8 @@ export function attachBridge(options: Options) {
   });
   // No outstanding picker, native prompt, or validated call may carry a
   // grant from this document over to the replacement worker.
-  return { canSwitch: () => switchingPage === navigation && pending === 0 };
+  return {
+    modal: () => !!latest?.modal,
+    canSwitch: () => switchingPage === navigation && pending === 0,
+  };
 }

@@ -1,0 +1,182 @@
+.win[data-theme] {
+  font-family: var(--ui-family);
+  accent-color: var(--blue);
+}
+.win[data-smoothing="off"] {
+  -webkit-font-smoothing: auto;
+}
+.win[data-theme] .side.pn {
+  background: color-mix(in srgb, var(--sidebar) var(--glass), var(--canvas));
+}
+.win[data-theme] :is(.pop, .sheet, .pal) {
+  background: var(--raise);
+}
+.win[data-theme] .seg button[aria-pressed="true"] {
+  background: var(--raise);
+  color: var(--ink);
+}
+.win[data-theme="dark"] .seg button[aria-pressed="true"] {
+  background: var(--bg4);
+}
+.win[data-theme] .btn.r {
+  background: var(--danger);
+  color: var(--on-danger);
+}
+.win[data-theme] .btn.p,
+.win[data-theme] .send:not(.x, :disabled) {
+  background: var(--btn);
+  color: var(--on-btn);
+}
+.win[data-theme] .btn:is(.r, .p):enabled:hover {
+  opacity: 1;
+  box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 28%, transparent);
+}
+.win[data-theme] .btn:is(.p, .r) .kbd {
+  opacity: 1;
+}
+.win[data-theme] :is(.need pre, .log pre, .tm, .pn.dk .ph, .pn.dk .ph .ib, .term-peek .none) {
+  color: var(--tm-ink);
+  border-color: var(--tm-line);
+}
+.win[data-theme] .pn.dk .ph .ib:hover {
+  background: var(--tm-line);
+}
+/* xterm leaves the viewport visible below the last complete row. */
+.win[data-theme] .xterm :is(.xterm-viewport, .composition-view) {
+  background-color: var(--tm);
+  color: var(--tm-ink);
+}
+.win[data-theme] .tm b {
+  color: var(--tm-blue);
+}
+.win[data-theme] .tm i {
+  color: var(--tm-green);
+}
+.win[data-theme] .tm s {
+  color: var(--tm-yellow);
+}
+.win[data-theme] .tm u {
+  color: var(--tm-gray);
+}
+.win[data-theme] .tm em {
+  color: var(--tm-red);
+}
+.win[data-theme] .oc-diff .com {
+  color: var(--com);
+}
+.win[data-theme] ::highlight(find) {
+  color: var(--amberink);
+  background: var(--amberbg);
+}
+.win[data-theme] ::highlight(findc) {
+  color: var(--on-btn);
+  background: var(--btn);
+}
+.win[data-theme] .oc-scroll {
+  background-image:
+    linear-gradient(
+      color-mix(in srgb, var(--raise) var(--picture-veil), transparent),
+      color-mix(in srgb, var(--raise) var(--picture-veil), transparent)
+    ),
+    var(--picture);
+  background-size: cover, var(--picture-fit);
+  background-repeat: no-repeat;
+  background-position: center;
+}
+.win[data-theme] .oc-scroll .col {
+  max-width: var(--chat-width);
+}
+.win[data-theme] .oc-task .dock {
+  max-width: calc(var(--chat-width) + 48px);
+}
+.win[data-theme] :is(.say, .me > div, .comp textarea, .dsp input) {
+  font-family: var(--chat-family);
+  font-size: var(--chat-size);
+}
+.win[data-theme] :is(.m, code, pre, .cl, .fe) {
+  font-family: var(--code-family);
+  font-variant-ligatures: none;
+}
+.win[data-theme]
+  :is(.cl, .cl.one > span:nth-child(2), .fe, .oc-diff .cl, .say code, .outp, .log pre, .need pre) {
+  font-size: var(--code-size);
+  line-height: 1.667;
+}
+.win[data-theme] .tm.m {
+  font-family: var(--terminal-family);
+  font-size: var(--terminal-size);
+}
+.win .oc-scroll .say,
+.win .look-sample .say {
+  line-height: var(--user-reply-line-height, 1.7);
+  font-weight: var(--user-reply-font-weight, 400);
+}
+.win .oc-scroll .me > div,
+.win .look-sample .me > div {
+  border-radius: var(--user-bubble-border-radius, 18px);
+  background-color: var(--user-bubble-background-color, var(--bluebg));
+  line-height: var(--user-bubble-line-height, 1.6);
+  font-weight: var(--user-bubble-font-weight, 400);
+}
+.win .oc-side .row,
+.win .look-sample .row {
+  border-radius: var(--user-task-border-radius, 12px);
+}
+.win .oc-scroll .chip,
+.win .look-sample .chip {
+  border-radius: var(--user-chip-border-radius, 6px);
+  background-color: var(--user-chip-background-color, var(--bg3));
+  color: var(--ink);
+}
+.win[data-contrast="high"] :is(.btn, .sw, .seg, .sheet, .pop, .need) {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+.win[data-contrast="high"] :focus-visible {
+  outline: 3px solid var(--blueink);
+  outline-offset: 2px;
+}
+.win[data-vision]:not([data-vision="normal"]) :is(.cl.d, .tag.D) {
+  border-left: 3px dashed var(--redink);
+}
+.win[data-vision]:not([data-vision="normal"]) :is(.cl.a, .tag.A) {
+  border-left: 3px solid var(--greenink);
+}
+@media (forced-colors: active) {
+  .win .oc-scroll {
+    background-image: none;
+  }
+  .win :is(.btn, .ib, .sw, .seg, .sheet, .need, .pop, .pn) {
+    border: 1px solid ButtonText;
+  }
+  .win :is([aria-pressed="true"], .nav.on, .row.on) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .win .sw::after {
+    background: ButtonText;
+  }
+}
+.win[data-details]:not([data-details~="steps"]) .oc-overview > .oc-steps,
+.win[data-details]:not([data-details~="changes"]) .oc-overview > .oc-changes,
+.win[data-details]:not([data-details~="terminal"]) .oc-overview > :is(.term-peek, .oc-mini-term) {
+  display: none;
+}
+.win[data-page="task"][data-expanded]:not(.noright) {
+  --rw: clamp(280px, 65vw, calc(100vw - var(--sw) - 420px));
+}
+.win[data-theme] :is(.ok, .bad, .cb, .cl .cm-b, .tic) {
+  color: var(--on-btn);
+}
+.win[data-theme] .sw:after {
+  background: var(--on-btn);
+}
+.win[data-theme] :is(.cl .cm-b, [aria-checked="true"] > .cb, [aria-checked="true"].cb) {
+  background: var(--btn);
+}
+.win[data-theme] .look-pair .gr {
+  color: var(--greenink);
+}
+.win[data-theme] .look-pair .rd {
+  color: var(--redink);
+}

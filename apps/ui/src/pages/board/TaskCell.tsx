@@ -34,6 +34,8 @@ import { baseName, issue } from "../settings/operations.ts";
 import { shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
 import { canPut, PickButton } from "../task/CopyActions.tsx";
+import { HelpersBadge } from "../task/Helpers/index.tsx";
+import { h } from "../task/Helpers/text.ts";
 import { PlanActions } from "../task/PlanActions.tsx";
 import { relativeLabel } from "../task/path.ts";
 import { t as taskText } from "../task/text.ts";
@@ -251,7 +253,7 @@ const Footer = memo(function Footer({
         <b className={cx("el", failure ? "rd" : "am")}>{statusOf(task).text}</b>
         <span className="sp" />
         <Button size="sm" onClick={open}>
-          {state === "login_required" ? t.login : t.open}
+          {task.secret ? h.fill : state === "login_required" ? t.login : t.open}
         </Button>
       </>
     );
@@ -370,6 +372,7 @@ export const TaskCell = memo(function TaskCell({
           </span>
         </button>
         <span className="sp" />
+        <HelpersBadge task={task} />
         <Badge task={task} />
         <TaskTime task={task} />
         <IconButton

@@ -1,10 +1,10 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ConfigOption } from "@olivercode/contracts";
+import { AppSettings, ConfigOption, DraftBody, type EnginePort } from "@olivercode/contracts";
 import { createMockClient } from "../mock/client.ts";
 import { droppedPart } from "./attachments.ts";
-import { attachment, DraftStore, draftFor, message } from "./draft.ts";
+import { attachment, copyChoice, DraftStore, draftFor, message } from "./draft.ts";
 import { choices, isComposing, triggerAt, validSettings } from "./model.ts";
 
 test("不同任务、不同窗口的草稿互不覆盖，暂放和改队列保留选区与附件", () => {
@@ -271,3 +271,98 @@ test("从磁盘还原文字和选区，保存时去掉临时菜单和仅本次�
   assert.equal(saved.startMenu, undefined);
   assert.equal(saved.setup, undefined);
 });
+
+test("新任务草稿保存文件夹与已有副本选择，切换文件夹按各自的默认位置", async () => {
+  const client = createMockClient();
+  const d = new DraftStore(client);
+  await d.ready;
+  const dir = "项目一";
+  const existingCopy = { dir, taskId: "source" };
+  const copies = AppSettings.parse({
+    copies: { place: "folder", projects: { 项目二: { place: "copy" } } },
+  }).copies;
+  d.patch({ text: "开始", placeDir: dir, place: "folder", existingCopy });
+  assert.equal(await d.flush(), true);
+  const result = await client.engine.request({ type: "draft", key: "main" });
+  assert.equal(result.type, "draft");
+  const body = DraftBody.parse(result.body);
+  assert.equal(body.kind, "composer");
+  assert.deepEqual(body.existingCopy, existingCopy);
+  assert.equal(body.placeDir, dir);
+  const loaded = new DraftStore(client);
+  await loaded.ready;
+  assert.equal(copyChoice(loaded.get(), dir, copies).fromTaskId, "source");
+  assert.equal(copyChoice(loaded.get(), "项目二", copies).separate, true);
+  assert.equal(copyChoice(loaded.get(), "项目三", copies).separate, false);
+  loaded.sent(loaded.get());
+  assert.equal(loaded.get().existingCopy, undefined);
+  assert.equal(loaded.get().placeDir, undefined);
+  await loaded.flush();
+});
+
+for (const action of [
+  "切任务",
+  "换文件夹",
+  "丢弃",
+  "清空文字",
+  "暂放",
+  "编辑排队消息",
+  "发送",
+] as const)
+  test(`${action}时只取消当前草稿的提前准备，旧清理回调不影响新一份`, async () => {
+    const cancelled: string[] = [];
+    const engine: EnginePort = {
+      subscribe: () => () => {},
+      async request(c) {
+        assert.ok(c.type === "prepare_copy" || c.type === "cancel_prepare_copy");
+        if (c.type === "cancel_prepare_copy") cancelled.push(c.draftId);
+        return { type: "receipt", commandId: c.commandId, status: "done" };
+      },
+    };
+    const draft = new DraftStore();
+    const disconnect = draft.connect(() => {});
+    draft.insert("草稿");
+    const request = draft.prepareCopy(engine, "甲");
+    await request.ready;
+    const id = draft.preparedFor("甲");
+    assert.ok(id);
+    assert.equal(draft.preparedFor("乙"), undefined);
+    switch (action) {
+      case "切任务":
+        disconnect();
+        break;
+      case "换文件夹":
+        draft.leaveFolder("甲");
+        break;
+      case "丢弃":
+        draft.discard();
+        break;
+      case "清空文字":
+        draft.patch({ text: " " });
+        break;
+      case "暂放":
+        draft.stash();
+        break;
+      case "编辑排队消息":
+        draft.edit({
+          queueId: "q",
+          taskId: "t",
+          when: "next_turn",
+          paused: false,
+          at: 1,
+          text: "排队",
+        });
+        break;
+      case "发送":
+        draft.sent(draft.get());
+        break;
+    }
+    assert.equal(draft.preparedFor("甲"), undefined);
+    assert.deepEqual(cancelled, [id]);
+    const next = draft.prepareCopy(engine, "甲");
+    await next.ready;
+    request.cancel();
+    assert.ok(draft.preparedFor("甲") && draft.preparedFor("甲") !== id);
+    assert.deepEqual(cancelled, [id]);
+    next.cancel();
+  });

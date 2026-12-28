@@ -119,3 +119,14 @@
 .settings-main :focus-visible:active {
   transform: none;
 }
+.settings-content .text-limit {
+  width: 6em;
+  padding: 4px 6px;
+  text-align: right;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}

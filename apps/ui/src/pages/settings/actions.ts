@@ -17,6 +17,11 @@ export function applyAction(
     !current ||
     current.name !== previous.name ||
     current.command !== previous.command ||
+    current.icon !== previous.icon ||
+    current.previewUrl !== previous.previewUrl ||
+    current.stopOnSettle !== previous.stopOnSettle ||
+    current.source?.file !== previous.source?.file ||
+    current.source?.key !== previous.source?.key ||
     current.openPreview !== previous.openPreview
   )
     return;

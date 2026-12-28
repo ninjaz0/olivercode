@@ -39,7 +39,12 @@ export function sessionScope(id: string, revision?: string) {
 export function instanceFactory(launch: Launch, instance: Instance): AgentFactory {
   const build = acpFactory(launch);
   const scope = sessionScope(launch.id, instance.revision);
-  const create = (cwd: string, emit: AgentSink): Agent => {
+  const create = (
+    cwd: string,
+    emit: AgentSink,
+    options?: { suggestions?: boolean },
+    factory: AgentFactory = build,
+  ): Agent => {
     let closed = false;
     let client: Agent;
     let opening: Promise<void> | undefined;
@@ -51,13 +56,23 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
     const open = async () => {
       await instance.beforeStart();
       if (closed) throw new AgentError("cancelled");
-      client = build(cwd, (event, draining) => {
-        if (event.type === "config") {
-          discovered = event.configOptions;
-          event = { ...event, configOptions: instance.display(discovered, false) };
-        }
-        output(event, draining);
-      });
+      client = factory(
+        cwd,
+        (event, draining) => {
+          if (event.type === "config") {
+            discovered = event.configOptions;
+            event = { ...event, configOptions: instance.display(discovered, false) };
+          }
+          if (event.type === "child_updated") {
+            event = {
+              ...event,
+              child: { ...event.child, sessionId: scope.wrap(event.child.sessionId) },
+            };
+          }
+          output(event, draining);
+        },
+        options,
+      );
     };
     const filter = (settings: Settings) => {
       if (discovered.length) checkSettings(instance.display(discovered, false), settings);
@@ -147,6 +162,10 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
         if (instance.custom) throw new AgentError("unsupported");
         await client.logout();
       },
+      bindTools:
+        !instance.custom && factory === build
+          ? (binding) => client.bindTools?.(binding)
+          : undefined,
       prompt: (text, attachments) => client.prompt(text, attachments),
       async steer(text, attachments) {
         if (instance.custom) throw new AgentError("unsupported");
@@ -155,7 +174,7 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
       review: (approval) => client.review(approval),
       approve: (request, option) => client.approve(request, option),
       cancelPermission: (id) => client.cancelPermission(id),
-      answer: (id, answer) => client.answer(id, answer),
+      answer: (id, answer, attachments) => client.answer(id, answer, attachments),
       quota: async () => redact(await client.quota(), instance.secrets),
       async stop() {
         if (!client) closed = true;
@@ -167,5 +186,17 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
       },
     };
   };
-  return Object.assign(create, { label: build.label, modes: build.modes });
+  const textOnly = !instance.custom && build.textOnly;
+  // Older built-in sessions and grants carry no generation until the first login change.
+  const identity = instance.custom ? undefined : build.grantIdentity;
+  return Object.assign(create, {
+    label: build.label,
+    modes: build.modes,
+    nativeSuggestions: !instance.custom && build.nativeSuggestions,
+    // Scope both ends of a persistent grant to this account's login generation.
+    grantIdentity: instance.revision && identity ? scope.wrap(identity) : identity,
+    textOnly: textOnly
+      ? (cwd: string, emit: AgentSink) => create(cwd, emit, undefined, textOnly)
+      : undefined,
+  });
 }

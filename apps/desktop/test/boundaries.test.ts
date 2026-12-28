@@ -31,6 +31,7 @@ import {
   webAddress,
 } from "../src/policy.ts";
 import { cleanLog, createSettings, LocalLog } from "../src/storage.ts";
+import { HostMessage } from "../src/transport.ts";
 import { errorCode, makeClient, parseCall, parseEvent, parseResult, respond } from "../src/wire.ts";
 
 async function temp(t: TestContext) {
@@ -38,6 +39,23 @@ async function temp(t: TestContext) {
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5 }));
   return root;
 }
+
+test("密钥不能走普通调用，专用通道拒绝其他服务和文件授权，失败只返回固定代码", async () => {
+  const input = { taskId: "t", turnId: "r", requestId: "1", value: "fake-sentinel" };
+  const call = { service: "secrets", method: "submit", input };
+  const envelope = { type: "secret", id: 1, call };
+  assert.ok(HostMessage.safeParse(envelope).success);
+  assert.ok(!HostMessage.safeParse({ ...envelope, grants: {} }).success);
+  assert.ok(!HostMessage.safeParse({ ...envelope, type: "call", grants: {} }).success);
+  assert.ok(!HostMessage.safeParse({ ...envelope, call: { ...call, service: "files" } }).success);
+  assert.throws(() => parseEvent({ service: "secrets", event: input }));
+  assert.deepEqual(
+    await respond(call, async () => {
+      throw new Error(input.value);
+    }),
+    { ok: false, code: "operation_failed" },
+  );
+});
 
 test("the bridge only exposes the contract and checks both directions", async () => {
   const sent: unknown[] = [];
@@ -52,10 +70,13 @@ test("the bridge only exposes the contract and checks both directions", async ()
     },
   );
   assert.deepEqual(Object.keys(client).sort(), [
+    "appearance",
+    "delegates",
     "engine",
     "files",
     "git",
     "schedules",
+    "secrets",
     "settings",
     "setup",
     "shell",

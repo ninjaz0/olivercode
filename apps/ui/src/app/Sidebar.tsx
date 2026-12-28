@@ -16,6 +16,7 @@ import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { relativeLabel } from "../pages/task/path.ts";
+import { useKeys } from "../shortcuts/useKeys.ts";
 import { BatchRow } from "./BatchRow.tsx";
 import { folders, itemKey, pathKey, selectRange, taskList, toggle } from "./list.ts";
 import { go, useRoute } from "./route.ts";
@@ -121,6 +122,7 @@ interface SidebarProps {
   onSaveTool?: SaveTool;
 }
 export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
+  const keys = useKeys();
   const route = useRoute();
   const { settings } = useSettings();
   const save = useSave();
@@ -156,6 +158,23 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
     onFinished: (ids) => setSelection(new Set(ids)),
   });
   const { busy } = actions;
+  useEffect(() => {
+    if (!current || busy || !keys.map.settle) return;
+    function settle(event: globalThis.KeyboardEvent) {
+      if (
+        !current ||
+        hasLayer() ||
+        event.defaultPrevented ||
+        !keys.match(event, "settle") ||
+        (event.target instanceof Element && event.target.closest(".xterm"))
+      )
+        return;
+      event.preventDefault();
+      actions.move([current], { box: "settled" });
+    }
+    window.addEventListener("keydown", settle);
+    return () => window.removeEventListener("keydown", settle);
+  });
   const list = useVirtualizer({
     count: rows.length,
     getScrollElement: () => area.current,
@@ -266,8 +285,9 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
       setSelection(toggle(new Set(selected), id));
     } else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))
       rowAction(id, e, "context");
-    else if (e.key === "Delete") actions.open("delete", selecting ? selected : [id], at);
-    else if (e.key === "F2" && !selecting) actions.open("rename", [id], at);
+    else if (keys.match(e.nativeEvent, "remove"))
+      actions.open("delete", selecting ? selected : [id], at, keys.map.remove !== keys.base.remove);
+    else if (keys.match(e.nativeEvent, "rename") && !selecting) actions.open("rename", [id], at);
     else if (["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) {
       const next =
         ids[

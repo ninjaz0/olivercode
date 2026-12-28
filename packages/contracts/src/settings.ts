@@ -1,12 +1,25 @@
 // App settings, one JSON file. Every field has a default, so an old or partial file still opens.
 import { z } from "zod";
+import { Appearance, KeyMap, Sounds } from "./appearance.ts";
+import {
+  CopyCleanup,
+  CopyDays,
+  CopyPlace,
+  NoticePolicy,
+  PermissionMode,
+  PrepareCommand,
+  ProjectCopies,
+  ProjectSettings,
+  ResponseMode,
+  TaskSettings,
+} from "./project-settings.ts";
 import { id, none, type ServiceDef } from "./service.ts";
 import { SpeechLanguage } from "./speech.ts";
+import { TerminalAction } from "./terminal.ts";
 
 // ask: every edit and command. edit: edits inside the folder run, everything else asks.
 // auto: the adapter's own review decides what to ask. all: never ask.
-export const PermissionMode = z.enum(["ask", "edit", "auto", "all"]);
-export type PermissionMode = z.infer<typeof PermissionMode>;
+export { PermissionMode };
 export const SnoozePresets = z
   .array(
     z.strictObject({
@@ -28,6 +41,23 @@ export const TextPurpose = z.enum([
   "suggestion",
 ]);
 export type TextPurpose = z.infer<typeof TextPurpose>;
+export const maxTextCalls = 1000;
+const daily = z.int().min(0).max(maxTextCalls);
+const TextLimits = z.object({
+  title: daily.default(100),
+  branch: daily.default(50),
+  commit: daily.default(50),
+  pull_request: daily.default(50),
+  speech: daily.default(200),
+  suggestion: daily.default(100),
+});
+// Local midnight to local midnight, including 23- and 25-hour days.
+export function textDay(at: number) {
+  const date = new Date(at);
+  const from = date.setHours(0, 0, 0, 0);
+  const to = date.setDate(date.getDate() + 1);
+  return { from, to };
+}
 export const TextModel = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("off") }),
   z.strictObject({ mode: z.literal("cheap") }),
@@ -37,7 +67,15 @@ export type TextModel = z.infer<typeof TextModel>;
 export const AppSettings = z.object({
   // Enabling a purpose can send a short excerpt to a model and consume quota.
   textModels: z.partialRecord(TextPurpose, TextModel).default({}),
+  textLimits: TextLimits.prefault({}),
   snoozePresets: SnoozePresets.default([]),
+  projectSettings: z.record(id, ProjectSettings).optional(),
+  taskSettings: z.record(id, TaskSettings).optional(),
+  responseMode: ResponseMode.default("stream"),
+  prepareCommand: PrepareCommand.default(""),
+  noticePolicy: NoticePolicy.default("normal"),
+  scratchCleanupDays: CopyDays.default(0),
+  showTabs: z.boolean().default(false),
   language: z.enum(["zh-CN"]).default("zh-CN"),
   launchAtLogin: z.boolean().default(false),
   keepInTray: z.boolean().default(true),
@@ -45,8 +83,14 @@ export const AppSettings = z.object({
   folderOrder: z.enum(["recent", "manual"]).default("recent"),
   confirmDelete: z.boolean().default(true),
   confirmCloseTerminal: z.boolean().default(true),
+  terminalActions: z.array(TerminalAction).max(50).optional(),
   quitShortcut: z.enum(["hold", "twice", "once"]).default("hold"),
   theme: z.enum(["light", "dark", "system"]).default("system"),
+  appearance: Appearance.optional(),
+  // A recovery switch independent of both the CSS file and theme selection.
+  cssEnabled: z.boolean().optional(),
+  shortcuts: z.object({ win: KeyMap.optional(), mac: KeyMap.optional() }).optional(),
+  sounds: Sounds.optional(),
   textSize: z.enum(["small", "normal", "large"]).default("normal"),
   codeFont: z.string().default(""),
   wrapCode: z.boolean().default(false),
@@ -88,11 +132,12 @@ export const AppSettings = z.object({
   copies: z
     .object({
       // Where new tasks work unless the user picks otherwise.
-      place: z.enum(["folder", "copy"]).default("folder"),
+      place: CopyPlace.default("folder"),
       // Absent means OliverCode's own folder.
       dir: id.optional(),
-      removeAfterDays: z.union([z.literal(0), z.literal(7), z.literal(30)]).default(0),
-      removeWithTask: z.boolean().default(true),
+      ...CopyCleanup.shape,
+      prepareWhileTyping: z.boolean().optional(),
+      projects: z.record(id, ProjectCopies).optional(),
     })
     .prefault({}),
   voice: z

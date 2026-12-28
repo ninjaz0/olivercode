@@ -1,5 +1,6 @@
 // One wording for a task's state, used by the sidebar, the board and the task page.
 import type { Task } from "@olivercode/contracts";
+import { h } from "../pages/task/Helpers/text.ts";
 
 import { relativeLabel } from "../pages/task/path.ts";
 import { text } from "./text.ts";
@@ -56,6 +57,7 @@ function summary(task: Task, label: string) {
   return [dir.slice(0, 6).join(""), "…", name.slice(-12).join("")].join("");
 }
 export function statusOf(t: Task): { tone: Tone; text: string } {
+  if (t.secret) return { tone: "wait", text: h.request };
   if (t.workspace.kind === "copy") {
     if (t.workspace.state === "preparing") return { tone: "run", text: text.copying };
     if (t.workspace.state !== "ready") return { tone: "bad", text: text.copyMissing };

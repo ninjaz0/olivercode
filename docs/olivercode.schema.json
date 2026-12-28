@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OliverCode 项目建议",
+  "description": "只用于显示图标和建议新任务的位置。不会执行命令，也不能授予权限。",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "编辑器读取的本地说明文件"
+    },
+    "icon": {
+      "title": "项目图标",
+      "type": "string",
+      "enum": [
+        "folder",
+        "web",
+        "spark",
+        "term",
+        "branch",
+        "img",
+        "cube"
+      ]
+    },
+    "place": {
+      "title": "建议的新任务位置",
+      "type": "string",
+      "enum": [
+        "folder",
+        "copy"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

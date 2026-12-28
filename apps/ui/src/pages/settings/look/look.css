@@ -1,0 +1,149 @@
+.look-swatches {
+  justify-content: flex-start;
+  align-items: center;
+}
+.look-swatches .ths {
+  flex: 1;
+}
+.look-swatches .seg {
+  margin-right: 14px;
+}
+.look-swatches .ths button {
+  max-width: 94px;
+  overflow-wrap: anywhere;
+}
+.look-sample {
+  border-radius: 14px;
+  background: var(--raise);
+  box-shadow: inset 0 0 0 1px var(--line);
+  padding: 12px;
+  color: var(--ink);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.look-editor h3 {
+  margin-top: 0;
+}
+.look-editor .fg {
+  margin: 12px 0;
+}
+.look-sample .me {
+  margin: 0 0 8px;
+}
+.look-sample .row {
+  margin-top: 10px;
+}
+.look-editor .look-sample .say,
+.look-editor .look-sample .me > div {
+  font-size: calc(13px * var(--scale));
+}
+.look-sample .look-code {
+  background: var(--bg2);
+  padding: 6px 8px;
+  margin-top: 8px;
+  border-radius: 8px;
+  user-select: text;
+}
+.look-grid {
+  display: grid;
+  grid-template-columns: minmax(190px, 0.76fr) minmax(0, 1.24fr);
+  gap: 16px;
+}
+.look-pair {
+  gap: 8px;
+  margin-top: 9px;
+  flex-wrap: wrap;
+}
+.look-pair span:is(.gr, .rd) {
+  border-radius: 6px;
+  padding: 3px 7px;
+}
+.look-pair .gr {
+  background: var(--greenbg);
+}
+.look-pair .rd {
+  background: var(--redbg);
+}
+.look-console {
+  color: var(--tm-ink);
+  background: var(--tm);
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.look-color {
+  gap: 8px;
+  min-height: 44px;
+  border-bottom: 1px solid var(--line2);
+  margin-bottom: 10px;
+}
+.look-color input {
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--edge);
+  background: var(--bg);
+  padding: 3px;
+  border-radius: 9px;
+}
+.look-color input::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+.look-color input::-webkit-color-swatch {
+  border: none;
+  border-radius: 6px;
+}
+.look-warning {
+  background: var(--amberbg);
+  color: var(--amberink);
+  padding: 8px 12px;
+  border-radius: 12px;
+  margin-top: 12px;
+}
+.look-report {
+  max-height: 148px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+  padding: 8px 12px;
+  background: var(--bg2);
+  border-radius: 12px;
+  margin: 12px 0;
+}
+.look-report summary {
+  line-height: 26px;
+  font-weight: 600;
+}
+.look-editor .fld.m {
+  max-height: 28vh;
+  margin-bottom: 12px;
+}
+.look-editor .look-sample + p {
+  margin-top: 10px;
+}
+.look-percent {
+  width: 42px;
+  text-align: right;
+}
+.look-thumbnail {
+  width: 56px;
+  height: 32px;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.look-font {
+  display: grid;
+  gap: 2px;
+  max-width: 45%;
+}
+.look-font .el {
+  line-height: 1.65;
+}
+.look-inline {
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.win .look-color input:focus-visible,
+.win input[type="range"]:focus-visible {
+  outline: 2px solid var(--blueink);
+  outline-offset: 1px;
+}

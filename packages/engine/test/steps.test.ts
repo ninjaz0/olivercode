@@ -163,3 +163,69 @@ test("changing retention interrupts a sweep between pages, a later sweep repairs
   );
   clock.mock.restore();
 });
+
+test("estimate yields between pages, cancels without a partial total, and matches only the steps cleanup can really trim", async (t) => {
+  const step = {
+    op: "tool",
+    status: "completed",
+    details: true,
+    input: { command: "大段原文".repeat(256) },
+  } as const;
+  const f = await fixture(t, {
+    turns: [
+      Array.from({ length: 37 }, (_, i) => ({ ...step, toolId: String(i) })),
+      [step, { op: "crash" }],
+      [step, { op: "question" }],
+    ],
+  });
+  await f.trust();
+  await f.create();
+  const before = await f.wait("completed");
+  const tools = before.entries.filter((e) => e.kind === "tool");
+  assert.equal(tools.length, 37);
+  await f.create("failed");
+  const failed = await f.wait("failed", "failed");
+  await f.create("pending");
+  const pending = await f.wait("awaiting_answer", "pending");
+  const now = Date.now.bind(Date);
+  const clock = t.mock.method(Date, "now", () => now() + 45 * day);
+  const query = { type: "step_estimate", requestId: "preview" } as const;
+  const never = await f.send(query);
+  assert.ok(
+    never.type === "step_estimate" && never.count === 0 && never.days === 0 && !never.oldestAt,
+  );
+  const far = await f.send({ ...query, days: 90 });
+  assert.ok(far.type === "step_estimate" && far.count === 0 && !far.bytes);
+  const events: EngineEvent[] = [];
+  const off = f.engine.subscribe((e) => events.push(e));
+  const running = f.send({ ...query, days: 30 });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const stop = await f.send({ type: "cancel_step_estimate", requestId: query.requestId });
+  assert.ok(stop.type === "cancel_step_estimate" && stop.cancelled);
+  const cancelled = await running;
+  assert.ok(
+    cancelled.type === "step_estimate" &&
+      cancelled.cancelled &&
+      !cancelled.count &&
+      !cancelled.bytes,
+  );
+  const actual = await f.send({ ...query, days: 30 });
+  assert.ok(actual.type === "step_estimate" && !actual.cancelled && actual.bytes > 0);
+  assert.equal(actual.count, tools.length);
+  assert.equal(actual.oldestAt, Math.min(...tools.map((s) => s.at)));
+  assert.deepEqual(await f.conversation(), before);
+  assert.deepEqual(events, []);
+  off();
+  await f.engine.updateSettings({ keepStepsDays: 30 });
+  const trimmed = (await f.conversation()).entries.filter((e) => e.kind === "tool" && e.trimmed);
+  assert.equal(trimmed.length, actual.count);
+  assert.equal(
+    actual.bytes,
+    Buffer.byteLength(JSON.stringify(tools)) - Buffer.byteLength(JSON.stringify(trimmed)),
+  );
+  assert.deepEqual((await f.conversation("failed")).entries, failed.entries);
+  assert.deepEqual((await f.conversation("pending")).entries, pending.entries);
+  const after = await f.send(query);
+  assert.ok(after.type === "step_estimate" && after.days === 30 && after.count === 0);
+  clock.mock.restore();
+});

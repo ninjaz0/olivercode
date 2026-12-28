@@ -5,10 +5,14 @@ import { z } from "zod";
 import { DraftExchange, DraftResult } from "./drafts.ts";
 
 export * from "./app.ts";
+export * from "./appearance.ts";
+export * from "./delegates.ts";
 export * from "./drafts.ts";
 export * from "./files.ts";
 export * from "./git.ts";
+export * from "./project-settings.ts";
 export * from "./schedules.ts";
+export * from "./secrets.ts";
 export * from "./service.ts";
 export * from "./settings.ts";
 export * from "./setup.ts";
@@ -17,7 +21,10 @@ export * from "./speech.ts";
 export * from "./terminal.ts";
 export * from "./tools.ts";
 
+import { ChildLink, NativeHelper, ToolScope } from "./delegates.ts";
+import { SecretRequest } from "./secrets.ts";
 import { PermissionMode, TextPurpose } from "./settings.ts";
+import { actionOptions, canSaveAction } from "./terminal.ts";
 
 const id = z.string().min(1);
 const text = z.string().refine((s) => s.trim().length > 0);
@@ -105,6 +112,7 @@ export const Capabilities = z.object({
   compact: z.boolean().default(false),
   // The adapter has its own planning mode: it reads, writes a plan and changes nothing.
   plan: z.boolean().default(false),
+  mcp: z.boolean().optional(),
   // The adapter can hold a whole session to reading. Side questions need it.
   readOnly: z.boolean().default(false),
   textOnly: z.boolean().optional(),
@@ -183,6 +191,8 @@ export const Approval = z.object({
   title: z.string(),
   options: z.array(PermissionOption),
   selected: id.optional(),
+  // Only the engine can set this. A vendor option is never an OliverCode grant.
+  scope: ToolScope.optional(),
   // Answered by the task's permission mode instead of the user.
   automatic: z.boolean().optional(),
 });
@@ -316,6 +326,7 @@ export const Turn = z.object({
   mode: TurnMode.default("do"),
   // Which round of the task's goal this turn was. Absent for turns the user started.
   goalRound: z.int().positive().optional(),
+  helperNotice: z.boolean().optional(),
   // The user asked only to be told about something worth telling, and there was nothing.
   nothingToReport: z.boolean().optional(),
   state: TaskState,
@@ -374,6 +385,7 @@ export const ProjectAction = z.strictObject({
   name: text,
   command: text,
   openPreview: z.boolean().default(false),
+  ...actionOptions,
 });
 export type ProjectAction = z.infer<typeof ProjectAction>;
 // "Keep going until this is true." The engine starts the next round, never the adapter.
@@ -388,6 +400,38 @@ export const Goal = z.object({
 export type Goal = z.infer<typeof Goal>;
 // Where the task works. A copy starts as the folder is now, including unsaved Git changes.
 // worktree: a Git worktree on its own branch. files: a plain copy, for folders without Git.
+const PutBackRecord = z.object({
+  id,
+  taskId: id,
+  batchId: id.optional(),
+  peers: z.array(id).optional(),
+  at: time,
+  written: time,
+  partial: z.boolean(),
+  settled: z.array(id),
+  unchangedPeers: z.array(id),
+});
+export type PutBackRecord = z.infer<typeof PutBackRecord>;
+const PickPeer = z.object({ taskId: id, turnId: id, updatedAt: time });
+const CachePreview = z.object({ version: id, files: z.array(id), bytes: time });
+const CopyRestore = z.object({
+  cause: z.enum(["removed", "offline", "moved", "lost", "changed", "found", "interrupted"]),
+  action: z.enum(["reconnect", "snapshot", "none"]),
+  version: id,
+  path: id,
+  tasks: time,
+  snapshot: id.optional(),
+  savedAt: time.optional(),
+  files: time,
+  skipped: z.array(id),
+  stage: z.enum(["folder", "files", "verify"]).optional(),
+});
+export type CopyRestore = z.infer<typeof CopyRestore>;
+export const ProjectAdvice = z.object({
+  icon: z.enum(["folder", "web", "spark", "term", "branch", "img", "cube"]).optional(),
+  place: z.enum(["folder", "copy"]).optional(),
+});
+export type ProjectAdvice = z.infer<typeof ProjectAdvice>;
 export const Workspace = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("folder") }),
   z.object({
@@ -401,6 +445,7 @@ export const Workspace = z.discriminatedUnion("kind", [
     leftOut: z.array(id).default([]),
     // Set after put_back, cleared when the copy changes again or the put back is undone.
     putBackAt: time.optional(),
+    lastPutBack: PutBackRecord.optional(),
     canUndoPutBack: z.boolean().default(false),
   }),
 ]);
@@ -434,6 +479,8 @@ export const Task = z.object({
   // Identifies the automatic batch until the task is moved manually or reopened.
   settledBy: id.optional(),
   settledAt: time.optional(),
+  // Only undo_put_back may reopen a peer settled by a put-back.
+  settledByPutBack: id.optional(),
   wakeAt: time.optional(),
   wakeOnQuota: z.boolean().default(false),
   // What most recently moved the task out of "snoozed". Cleared by set_box.
@@ -475,6 +522,9 @@ export const Task = z.object({
   workspace: Workspace.default({ kind: "folder" }),
   // A side question about another task. Kept out of every list and count.
   sideOf: id.optional(),
+  delegate: ChildLink.optional(),
+  nativeHelpers: z.array(NativeHelper).optional(),
+  secret: SecretRequest.optional(),
   // The same words given to several AIs at once.
   batchId: id.optional(),
   // Started by a schedule.
@@ -536,7 +586,19 @@ export const Command = z.discriminatedUnion("type", [
     mode: TurnMode.optional(),
     goal: z.strictObject({ text, maxRounds: z.int().min(1).max(50).optional() }).optional(),
     // Absent means the folder itself. `base` is a Git branch, only for folders with Git.
-    copy: z.strictObject({ base: id.optional(), setupPlanId: z.uuid().optional() }).optional(),
+    copy: z
+      .strictObject({
+        base: id.optional(),
+        fromTaskId: id.optional(),
+        setupPlanId: z.uuid().optional(),
+        draftId: z.uuid().optional(),
+      })
+      .refine(
+        ({ fromTaskId, base, setupPlanId, draftId }) =>
+          fromTaskId ? !base && !setupPlanId && !draftId : !base || !draftId,
+        "invalid_copy",
+      )
+      .optional(),
     batchId: id.optional(),
     scheduleId: id.optional(),
     report: Report.optional(),
@@ -606,16 +668,37 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("put_back"),
+    pick: z.strictObject({ batchId: id, peers: z.array(PickPeer).min(1) }).optional(),
     paths: z.array(id).min(1).optional(),
     overwrite: z.array(id).optional(),
   }),
   z.strictObject({
     ...taskCommand,
     type: z.literal("undo_put_back"),
+    putBackId: id.optional(),
     overwrite: z.array(id).optional(),
   }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("restore_copy"),
+    version: id,
+    fresh: z.boolean().optional(),
+  }),
+  z.strictObject({ ...taskCommand, type: z.literal("clean_copy_cache"), version: id }),
+  z.strictObject({
+    ...command,
+    type: z.literal("prepare_copy"),
+    projectDir: id,
+    draftId: z.uuid().optional(),
+  }),
+  z.strictObject({ ...command, type: z.literal("cancel_prepare_copy"), draftId: z.uuid() }),
   // Fails with "unsaved_copy" while it holds changes that were not put back, unless `force`.
-  z.strictObject({ ...taskCommand, type: z.literal("remove_copy"), force: z.boolean().optional() }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("remove_copy"),
+    force: z.boolean().optional(),
+    cleanup: z.boolean().optional(),
+  }),
   z.strictObject({ ...taskCommand, type: z.literal("set_config"), settings: Settings }),
   z.strictObject({ ...sidebarCommand, type: z.literal("rename"), title: text }),
   z.strictObject({
@@ -692,7 +775,7 @@ export const Command = z.discriminatedUnion("type", [
     type: z.literal("save_project"),
     projectDir: id,
     pinned: z.boolean().optional(),
-    actions: z.array(ProjectAction).max(50).optional(),
+    actions: z.array(ProjectAction.refine(canSaveAction)).max(50).optional(),
   }),
   z.strictObject({ ...command, type: z.literal("untrust"), projectDir: id }),
   z.strictObject({ ...command, type: z.literal("cleanup") }),
@@ -749,6 +832,8 @@ export const Query = z.discriminatedUnion("type", [
     bucket: z.enum(["hour", "day"]),
   }),
   // What put_back would do now, in the original folder.
+  z.strictObject({ type: z.literal("restore_copy_preview"), taskId: id }),
+  z.strictObject({ type: z.literal("project_advice"), projectDir: id }),
   z.strictObject({ type: z.literal("put_back_preview"), taskId: id }),
   z.strictObject({ type: z.literal("copies") }),
   // Whether a folder can be copied, and the Git branches a copy can start from.
@@ -814,7 +899,7 @@ export const WorkflowCommand = z.discriminatedUnion("type", [
     groupId: id.nullable(),
     anchor,
   }),
-  z.strictObject({ ...taskCommand, type: z.literal("set_auto_settle"), enabled: z.boolean() }),
+  z.strictObject({ ...sidebarCommand, type: z.literal("set_auto_settle"), enabled: z.boolean() }),
   z.strictObject({ ...command, type: z.literal("confirm_settlement"), previewId: id }),
   z.strictObject({ ...command, type: z.literal("undo_settlement"), batchId: id }),
 ]);
@@ -868,6 +953,7 @@ export const Receipt = z.object({
   settlementId: id.optional(),
   affected: z.array(id).optional(),
   error: z.string().optional(),
+  putBack: PutBackRecord.optional(),
   taskId: id.optional(),
 });
 export type Receipt = z.infer<typeof Receipt>;
@@ -951,6 +1037,10 @@ export const CopyInfo = z.object({
   bytes: time.optional(),
   lastUsedAt: time,
   unsaved: z.boolean(),
+  status: z.enum(["unchanged", "returned", "unsaved", "unknown"]).optional(),
+  keep: z.enum(["shared", "busy", "protected", "offline", "preparing", "interrupted"]).optional(),
+  cache: CachePreview.optional(),
+  settledAt: time.optional(),
 });
 export type CopyInfo = z.infer<typeof CopyInfo>;
 const agent = { status: AgentStatus, quota: Quota };
@@ -1099,6 +1189,8 @@ export const Response = z.discriminatedUnion("type", [
     files: z.array(PutBackFile),
     skipped: z.array(Skip),
   }),
+  z.object({ type: z.literal("restore_copy_preview"), ...CopyRestore.shape }),
+  z.object({ type: z.literal("project_advice"), advice: ProjectAdvice.optional() }),
   z.object({ type: z.literal("copies"), copies: z.array(CopyInfo) }),
   z.object({
     type: z.literal("copy_options"),

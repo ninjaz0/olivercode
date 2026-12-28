@@ -4,8 +4,14 @@ import { fileURLToPath } from "node:url";
 import { acpFactory, claude, codex } from "@olivercode/agents";
 
 export type Step =
+  | { op: "mcp"; name: string; args?: Record<string, unknown>; count?: number }
+  | { op: "answerHelper" }
+  | { op: "checkStatus"; offset?: number; result: string; total: number; hasMore: boolean }
+  | { op: "tokens"; input: number; output: number; cached: number }
+  | { op: "native"; childId: string; delayMs?: number; state: "running" | "completed" | "failed" }
   | { op: "text" | "thought"; text: string; messageId?: string }
-  | { op: "markdown" | "exitPlan" | "suggestion"; text: string }
+  | { op: "markdown" | "exitPlan"; text: string }
+  | { op: "suggestion"; text: string; delayMs?: number }
   | { op: "modeDrift" }
   | { op: "marker"; value: "MET" | "QUIET" | "BOTH"; quote?: boolean; thought?: boolean }
   | { op: "write"; name: string; text: string }
@@ -30,7 +36,8 @@ export type Step =
   | { op: "burst"; end: "bad" | "bad-exit" | "crash" | "exit" | "complete" | "stop" }
   | { op: "commands"; names: string[] }
   | { op: "plan"; done?: boolean }
-  | { op: "usage" | "config" }
+  | { op: "usage"; used?: number; size?: number }
+  | { op: "config" }
   | {
       op:
         | "question"
@@ -57,6 +64,7 @@ export interface Script {
   basic?: boolean;
   ignoreMode?: boolean;
   noModes?: boolean;
+  mcp?: boolean;
   noFork?: boolean;
   refuseFork?: boolean;
   noSteer?: boolean;
@@ -66,6 +74,7 @@ export interface Script {
   review?: "allow" | "reject" | "defer";
   reviewAfter?: "permission" | "steer";
   compact?: boolean;
+  hideCompactOnResume?: boolean;
   noQuotaData?: boolean;
   usedPercent?: number;
   hangOnInit?: boolean;
@@ -88,14 +97,14 @@ export const testingModes = {
   textOnlyMeta: { testing: { tools: [] } },
   exit: { allow: ["start-work"], reject: "keep-plan" },
 };
-export function testingAgent(
+export function testingLaunch(
   dir: string,
   script: Script,
   requestMs: number | "default" = "default",
 ) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
-  return acpFactory({
+  return {
     id: script.agentId ?? "test",
     nativeSuggestions: script.nativeSuggestions,
     modes: script.basic || script.noModes ? undefined : testingModes,
@@ -103,7 +112,10 @@ export function testingAgent(
     args: [fileURLToPath(new URL("./child.ts", import.meta.url)), dir],
     env: { HOME: dir, USERPROFILE: dir, ELECTRON_RUN_AS_NODE: "1" },
     requestMs: requestMs === "default" ? undefined : requestMs,
-  });
+  };
+}
+export function testingAgent(...args: Parameters<typeof testingLaunch>) {
+  return acpFactory(testingLaunch(...args));
 }
 export function trace(dir: string): string[] {
   try {

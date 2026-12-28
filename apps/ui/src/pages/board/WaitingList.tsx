@@ -8,6 +8,7 @@ import { text } from "../../app/text.ts";
 import { Button, Empty, IconButton, LineCount } from "../../kit/basic.tsx";
 import { RecoveryBanner, useRestoreStatus } from "../../panels/ChangesPanel.tsx";
 import { shared } from "../settings/text.ts";
+import { h } from "../task/Helpers/text.ts";
 import { MarkdownText } from "../task/MarkdownText.tsx";
 import { PlanActions } from "../task/PlanActions.tsx";
 import { relativeLabel } from "../task/path.ts";
@@ -35,6 +36,7 @@ export const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
   return (
     <div className="todo">
       <button type="button" className="k3 t12 el" title={task.title} onClick={open}>
+        {task.delegate && `${h.help} · `}
         {task.batchId && `${text.batchHint(task.batchId)} · `}
         {relativeLabel(task.workDir, task.title || shared.untitled)}
       </button>
@@ -52,6 +54,13 @@ export const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
         <RecoveryBanner projectDir={task.projectDir} />
       ) : !detail ? (
         <Reading failed={failed} retry={retry} />
+      ) : task.secret ? (
+        <>
+          <h4>{h.request}</h4>
+          <Button size="sm" kind="primary" onClick={open}>
+            {h.fill}
+          </Button>
+        </>
       ) : plan?.markdown ? (
         <>
           <h4>{taskText.planReady}</h4>
@@ -152,14 +161,14 @@ export function WaitingList({
         </div>
       )}
       <div className="pb">
-        {waiting.map((task) =>
+        {groups.cards.map((task) =>
           "members" in task ? (
             <BatchRow key={task.id} batch={task} />
           ) : (
             <Todo
               key={task.taskId}
               task={task}
-              restore={selected.has(task.taskId) ? undefined : add}
+              restore={task.delegate || selected.has(task.taskId) ? undefined : add}
               saving={saving}
             />
           ),

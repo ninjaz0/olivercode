@@ -1,6 +1,6 @@
-import type { EnginePort, PutBackFile, Response, Task } from "@olivercode/contracts";
+import type { PutBackFile, Response, Task } from "@olivercode/contracts";
 import { completed } from "../../app/batches.ts";
-import { command, failure } from "../../app/commands.ts";
+import { failure } from "../../app/commands.ts";
 import { isBusy, isWaiting } from "../../app/status.ts";
 import type { AppState } from "../../app/store.ts";
 import { words } from "../../composer/text.ts";
@@ -69,6 +69,10 @@ export function copyError(e: unknown) {
       return w.changed;
     case "accepted":
       return w.pending;
+    case "protected_copy":
+      return w.protectedCopy;
+    case "shared_copy":
+      return w.sharedCopy;
     case "unsaved_copy":
       return w.unsaved;
     default:
@@ -103,41 +107,10 @@ export function checkTask(state: AppState, expected: Task, action: Operation) {
   if (
     expected.workspace.kind !== "copy" ||
     task.workspace.putBackAt !== expected.workspace.putBackAt ||
+    task.workspace.lastPutBack?.id !== expected.workspace.lastPutBack?.id ||
     task.workspace.canUndoPutBack !== expected.workspace.canUndoPutBack ||
     (action === "undo" ? !task.workspace.canUndoPutBack : !completed(task))
   )
     throw new Error("changed");
   return task;
-}
-
-// Stop at the first failed receipt. Retrying a partial result must never write files again.
-export async function movePeers(
-  engine: EnginePort,
-  read: () => AppState,
-  peers: Task[],
-  restore: boolean,
-) {
-  const moved: Task[] = [];
-  const box = restore ? "active" : "settled";
-  for (const [i, peer] of peers.entries()) {
-    try {
-      const state = read();
-      const task = state.tasks.get(peer.taskId);
-      if (
-        !task ||
-        state.syncError ||
-        task.batchId !== peer.batchId ||
-        task.workDir !== peer.workDir ||
-        task.turnId !== peer.turnId ||
-        task.box !== (restore ? "settled" : "active")
-      )
-        throw new Error("changed");
-      if (!restore && (isBusy(task) || isWaiting(task))) throw new Error("task_busy");
-      await command(engine, { type: "set_box", taskId: task.taskId, box });
-      moved.push(task);
-    } catch (error) {
-      return { moved, remaining: peers.slice(i), error: copyError(error) };
-    }
-  }
-  return { moved, remaining: [], error: undefined };
 }

@@ -2,6 +2,7 @@ import type { FileContent } from "@olivercode/contracts";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Spinner } from "../../kit/basic.tsx";
 import { Sheet, useToast } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import type { Draft } from "./draft.ts";
 import { t } from "./text.ts";
 
@@ -17,6 +18,7 @@ export function Editor({
   wrap: boolean;
 }) {
   const state = useSyncExternalStore(draft.subscribe, draft.get);
+  const keys = useKeys();
   const input = useRef<HTMLTextAreaElement>(null);
   const [view, setView] = useState<"compare" | "discard">();
   const conflict = state.conflict;
@@ -96,11 +98,7 @@ export function Editor({
         }}
         onChange={(e) => draft.edit(e.currentTarget.value)}
         onKeyDown={(e) => {
-          if (
-            (e.ctrlKey || e.metaKey) &&
-            e.key.toLowerCase() === "s" &&
-            !e.nativeEvent.isComposing
-          ) {
+          if (keys.match(e.nativeEvent, "saveFile") && !draft.composing) {
             e.preventDefault();
             e.stopPropagation();
             if (conflict) setView("compare");

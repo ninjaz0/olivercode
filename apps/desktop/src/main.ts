@@ -1,4 +1,5 @@
 import { join, resolve } from "node:path";
+import { isRescue, palette, preset } from "@olivercode/appearance";
 import { AppSettings, EngineEvent, SettingsApi, type ShellApi } from "@olivercode/contracts";
 import {
   app,
@@ -11,6 +12,7 @@ import {
   type WebContents,
 } from "electron";
 import type { z } from "zod";
+import { prepareAppearance, windowColors } from "./appearance.ts";
 import { attachBridge } from "./bridge.ts";
 import { appDirectory, devDirectory, runtime } from "./config.ts";
 import { Host } from "./host.ts";
@@ -75,9 +77,10 @@ function shutdown() {
 }
 
 function overlay(dark: boolean) {
+  const colors = palette(preset("default", dark ? "dark" : "light"), {}, "default");
   return {
-    color: dark ? "#0e0f11" : "#e6e8ed",
-    symbolColor: dark ? "#f1f2f5" : "#17181c",
+    color: colors.canvas,
+    symbolColor: colors.ink,
     height: 34,
   };
 }
@@ -90,7 +93,9 @@ async function start() {
   });
   if (process.platform === "win32")
     app.setAppUserModelId(app.isPackaged ? "OliverCode" : "OliverCode.Dev");
-  await serveUI(resolve(__dirname, "ui"));
+  const appearance = await prepareAppearance(dataDir);
+  let canvas = overlay(nativeTheme.shouldUseDarkColors).color;
+  await serveUI(resolve(__dirname, "ui"), () => canvas);
   if (closing) return;
   const path = join(dataDir, "window.json");
   const saved = await readJson(path, placement.nullable(), null);
@@ -103,6 +108,7 @@ async function start() {
     title: text.app,
     titleBarStyle: "hidden",
     show: false,
+    backgroundColor: canvas,
     autoHideMenuBar: true,
     ...(mac
       ? { trafficLightPosition: { x: 12, y: 17 } }
@@ -128,16 +134,74 @@ async function start() {
     if (!win.isDestroyed())
       shell({ type: "window", focused: win.isFocused(), visible: win.isVisible() });
   }
-  function applyTheme() {
+  let generation = 0;
+  async function applyTheme() {
+    const revision = ++generation;
     const dark = nativeTheme.shouldUseDarkColors;
-    if (!mac)
-      win.setTitleBarOverlay(
-        overlay(settings.theme === "system" ? dark : settings.theme === "dark"),
-      );
+    const colors = await windowColors(settings, dark, (id) =>
+      host.call({ service: "appearance", method: "get", input: { id } }),
+    );
+    if (win.isDestroyed() || revision !== generation) return;
+    canvas = colors.canvas;
+    win.setBackgroundColor(canvas);
+    if (!mac) win.setTitleBarOverlay({ color: canvas, symbolColor: colors.ink, height: 34 });
     shell({ type: "system_theme", dark });
+  }
+  let rescuing = false;
+  async function disableStyle(startup = false) {
+    if (rescuing || closing || (!startup && !settings.cssEnabled)) return;
+    rescuing = true;
+    const selected = () =>
+      settings.appearance?.styleMode === "advanced"
+        ? settings.appearance.advancedCss
+        : settings.appearance?.css;
+    const original = selected();
+    const set = (cssEnabled: boolean) =>
+      host.call({ service: "settings", method: "set", input: { cssEnabled } });
+    let undo = false;
+    try {
+      if (!startup) await set(false);
+      await appearance.healthy();
+      if (closing || !original) return;
+      // The renderer may be unusable. Keep both the action and undo native.
+      const result = await prompt({
+        type: "info",
+        message: text.rescued,
+        detail: text.rescueHelp,
+        buttons: [text.rescueKeep, text.rescueUndo],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true,
+      });
+      if (result.response === 1 && !closing && selected() === original) {
+        undo = true;
+        await set(true);
+      }
+    } catch {
+      if (!closing)
+        await prompt({ type: "error", message: undo ? text.rescueUndoFailed : text.rescueFailed });
+    } finally {
+      rescuing = false;
+    }
+  }
+  function rescue() {
+    void disableStyle();
   }
   function attachKeys(contents: WebContents) {
     contents.on("before-input-event", (event, input) => {
+      if (input.isComposing) {
+        keys.reset();
+        return;
+      }
+      if (isRescue(input)) {
+        event.preventDefault();
+        rescue();
+        return;
+      }
+      if (bridge.modal()) {
+        keys.reset();
+        return;
+      }
       if (keys.handle(input, settings.quitShortcut, requestExit)) event.preventDefault();
     });
     contents.on("blur", () => keys.reset());
@@ -196,6 +260,10 @@ async function start() {
       void show(route);
     },
     quit: requestExit,
+    rescue,
+    sound(event) {
+      shell({ type: "sound", event, at: Date.now() });
+    },
     notice(title, body, taskId) {
       shell({ type: "notice", title, body, taskId });
     },
@@ -310,7 +378,12 @@ async function start() {
     preview.close();
     // modes.close() has synchronously barred any new launch. Do not wait
     // for an in-progress start() to become ready before sending close.
-    const results = await Promise.allSettled([save(), switching, host.close()]);
+    const results = await Promise.allSettled([
+      save(),
+      switching,
+      host.close(),
+      appearance.healthy(),
+    ]);
     if (results.some((result) => result.status === "rejected")) {
       await log.write("shutdown_failed");
       if (!shuttingDown)
@@ -379,7 +452,19 @@ async function start() {
     void quitFlow.lost();
     dirty = false;
     quitSheet = false;
-    if (!closing && !replacing) rendererRecovery.crashed();
+    const restart = () => {
+      if (!closing && !replacing) rendererRecovery.crashed();
+    };
+    if (
+      !closing &&
+      !replacing &&
+      settings.cssEnabled &&
+      settings.appearance?.styleMode === "advanced"
+    ) {
+      void host
+        .call({ service: "settings", method: "set", input: { cssEnabled: false } })
+        .then(restart, restart);
+    } else restart();
   });
   win.webContents.on("did-finish-load", () => {
     unresponsive = false;
@@ -448,6 +533,9 @@ async function start() {
       quitSheet = visible;
       quitFlow.sheet(visible);
     },
+    appearanceReady() {
+      void appearance.healthy().catch(() => {});
+    },
     accepting: () => accepting,
   });
   const remembered = app.isPackaged && (await readRealAI(dataDir));
@@ -466,6 +554,8 @@ async function start() {
     }
   } else await host.start();
   if (closing) return;
+  await applyTheme();
+  if (closing) return;
   accepting = true;
   await win.loadURL(home);
   if (closing) return;
@@ -473,6 +563,7 @@ async function start() {
   if (saved?.maximized) win.maximize();
   win.show();
   mainWindow.resolve(show);
+  if (appearance.disabled) void disableStyle(true);
   void log.write("window_open");
 }
 

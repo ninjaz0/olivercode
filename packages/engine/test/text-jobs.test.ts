@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { AppSettings, textDay } from "@olivercode/contracts";
 import { trace } from "@olivercode/testing-agent";
 import { fixture } from "./fixture.ts";
 
@@ -126,4 +129,96 @@ test("cheap mode uses the least expensive advertised priced model, no automatic 
   assert.ok(result.type === "generate_text" && result.text === "fix/title");
   assert.ok(trace(dir).includes("config model claude-haiku-5-5"));
   assert.equal(trace(dir).filter((l) => l === "prompt").length, 1);
+});
+
+test("各用途独立限次，重试不扣，调整上限和重启不清空，跨本机零点重置", async (t) => {
+  const defaults = AppSettings.parse({}).textLimits;
+  assert.deepEqual(defaults, {
+    title: 100,
+    branch: 50,
+    commit: 50,
+    pull_request: 50,
+    speech: 200,
+    suggestion: 100,
+  });
+  assert.equal(AppSettings.safeParse({ textLimits: { commit: -1 } }).success, false);
+  assert.equal(AppSettings.safeParse({ textLimits: { title: 1.5 } }).success, false);
+  const limits = { ...defaults, commit: 1, speech: 1, branch: 0 };
+  const f = await fixture(
+    t,
+    { turns: [], readTurn: [{ op: "text", text: "valid" }] },
+    3,
+    undefined,
+    {
+      textModels: { commit: model, speech: model, branch: model },
+      textLimits: limits,
+    },
+  );
+  let at = new Date(2026, 2, 29, 23, 59, 58).getTime();
+  t.mock.method(Date, "now", () => at);
+  async function run(purpose: "speech" | "commit" | "branch", requestId: string) {
+    const answer = await f.send({ ...request, purpose, requestId });
+    assert.ok(answer.type === "generate_text");
+    return answer.source;
+  }
+  assert.equal(await run("speech", "s1"), "model");
+  assert.equal(await run("speech", "s2"), "local");
+  assert.equal(await run("branch", "b1"), "local");
+  assert.deepEqual(await Promise.all([run("commit", "c1"), run("commit", "c2")]), [
+    "model",
+    "local",
+  ]);
+  await f.reopen();
+  assert.equal(await run("speech", "s3"), "local");
+  assert.equal(await run("commit", "c3"), "local");
+  await f.engine.updateSettings({ textLimits: { ...limits, speech: 2 } });
+  assert.equal(await run("speech", "s1"), "local");
+  assert.equal(await run("speech", "s2"), "model");
+  assert.equal(await run("speech", "s4"), "local");
+  const today = textDay(at);
+  const usage = await f.send({ ...report, ...today });
+  assert.ok(usage.type === "usage");
+  assert.deepEqual(
+    usage.smallJobs?.map((r) => [r.purpose, r.calls]),
+    [
+      ["speech", 2],
+      ["commit", 1],
+    ],
+  );
+  at = today.to;
+  assert.equal(await run("commit", "c3"), "model");
+  assert.equal(await run("speech", "s4"), "model");
+  assert.deepEqual(await f.send({ ...report, ...today }), usage);
+  assert.equal(trace(f.agentDir).filter((x) => x === "prompt").length, 5);
+});
+
+test("旧版共享限额按当日真实调用拆分，用完一种不占另一种", async (t) => {
+  const limits = AppSettings.parse({ textLimits: { speech: 1, commit: 1 } }).textLimits;
+  const f = await fixture(
+    t,
+    { turns: [], readTurn: [{ op: "text", text: "valid" }] },
+    3,
+    undefined,
+    {
+      textModels: { commit: model, speech: model },
+      textLimits: limits,
+    },
+  );
+  await f.engine.close();
+  const raw = new DatabaseSync(join(f.root, "data", "engine.sqlite"));
+  const at = Date.now();
+  const insert = raw.prepare("INSERT INTO records(bucket,id,body) VALUES(?,?,?)");
+  insert.run("smallLimits", String(Math.floor(at / 86400000)), "30");
+  insert.run(
+    "smallJobs",
+    "old",
+    JSON.stringify({ purpose: "speech", agentId: "test", modelId: "default", at }),
+  );
+  raw.close();
+  await f.reopen();
+  const full = await f.send({ ...request, purpose: "speech" });
+  assert.ok(full.type === "generate_text" && full.source === "local");
+  const allowed = await f.send({ ...request, requestId: "2" });
+  assert.ok(allowed.type === "generate_text" && allowed.source === "model");
+  assert.equal(trace(f.agentDir).filter((x) => x === "prompt").length, 1);
 });

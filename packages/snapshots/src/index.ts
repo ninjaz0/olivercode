@@ -10,6 +10,7 @@ import {
   canonical,
   host,
   keyForRoot,
+  localLink,
   localNtfsDevice,
   native,
   physicalPath,
@@ -33,6 +34,7 @@ import { installSeed, removeEmptySeedDirs, type Seed } from "./seed.ts";
 import { identity } from "./worktree.ts";
 
 export * from "./copy.ts";
+export * from "./copy-care.ts";
 export type { CaptureOptions, Seed, Snapshot };
 
 export { canonical, keyForRoot, physicalPath, prepareDataDir, validPath };
@@ -200,6 +202,7 @@ const journalSchema = z.object({
   seedDirs: z.array(z.string().refine(validPath)).optional(),
   createdDirs: z.array(z.string().refine(validPath)).optional(),
   completeCopy: z.boolean().optional(),
+  written: z.int().nonnegative().optional(),
   rootIdentity: z.string().optional(),
 });
 export type Journal = z.infer<typeof journalSchema>;
@@ -229,6 +232,7 @@ export interface RestoreOptions {
   progress?: CaptureOptions["onProgress"];
   include?: ReadonlySet<string>;
   completeCopy?: boolean;
+  renames?: [string, string][];
   onApplied?: (journal: Journal, direction: "finish" | "rollback") => void;
 }
 export type RestoreResult =
@@ -289,6 +293,56 @@ export class Snapshots {
     } finally {
       this.busy = false;
     }
+  }
+  async rebuildCopy(id: string, directoryId: string, guard: () => void) {
+    return this.exclusive(async () => {
+      const snapshot = await this.get(id);
+      const verify = async () => {
+        guard();
+        if ((await identity(this.root)) !== directoryId) throw new Error("invalid_copy");
+      };
+      for (const dir of snapshot.directories ?? []) {
+        await verify();
+        await this.parents(`${dir}/check`, true);
+      }
+      for (const item of snapshot.files) {
+        await verify();
+        const parent = await this.parents(item.path, true);
+        if (!parent) throw new Error("unsafe_parent");
+        const local = join(this.root, item.path);
+        const current = await inspect(local, item.path, this.max);
+        if (current) {
+          if (!same(current.item, item)) throw new Error("source_changed");
+          continue;
+        }
+        const bytes = await this.blob(item);
+        await verify();
+        if (!(await this.parents(item.path, false))) throw new Error("unsafe_parent");
+        if (item.mode === "120000") {
+          if (!localLink(this.root, local, bytes)) throw new Error("unsupported");
+          await symlink(bytes, native(local));
+        } else {
+          const out = await open(native(local), "wx", 0o600);
+          try {
+            await out.writeFile(bytes);
+            if (host.posixMode)
+              await out.chmod(item.permissions ?? (item.mode === "100755" ? 0o755 : 0o644));
+            await out.sync();
+          } finally {
+            await out.close();
+          }
+        }
+        await syncDir(parent);
+        this.options.afterFile?.(item.path);
+      }
+      await verify();
+      const actual = await this.view({
+        include: new Set(snapshot.files.map((f) => f.path)),
+        localLinksOnly: true,
+      });
+      if (actual.skipped.length || compare({ ...snapshot, skipped: [] }, actual).changes.length)
+        throw new Error("source_changed");
+    });
   }
   async pending() {
     if (!(await stat(this.journalPath))) return;
@@ -686,6 +740,9 @@ export class Snapshots {
           selection: undefined,
           paths: [...paths],
           overwrite: [...allowed],
+          renames: batch.flatMap((c): [string, string][] =>
+            c.oldPath ? [[c.oldPath, c.path]] : [],
+          ),
           completeCopy: batch.length === changes.length && skipped.every((s) => s.path === ".git"),
         },
         new Set(),
@@ -756,6 +813,10 @@ export class Snapshots {
       total: changes.length,
       seedDirs: options.seedDirs,
       completeCopy: options.completeCopy,
+      written: source
+        ? paths.length -
+          (options.renames ?? []).filter(([a, b]) => paths.includes(a) && paths.includes(b)).length
+        : undefined,
       createdDirs: createdDirs.length ? createdDirs : undefined,
       paths,
     };

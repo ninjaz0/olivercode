@@ -3,6 +3,8 @@ import { go, type Panel, type Route } from "../app/route.ts";
 import { draftFor } from "../composer/draft.ts";
 import { words } from "../composer/text.ts";
 import { t } from "../pages/task/text.ts";
+import { appearanceMock } from "./appearance.ts";
+import { helpersMock } from "./delegates.ts";
 import { MockEngine } from "./engine.ts";
 import { filesMock } from "./files.ts";
 import { gitMock } from "./git.ts";
@@ -14,6 +16,10 @@ import { terminalMock } from "./terminal.ts";
 import { toolsMock } from "./tools.ts";
 
 export function sceneRoute(scene: string, mac = false): Route | undefined {
+  if (scene === "helper-board") return { page: "board" };
+  if (scene === "team" || scene === "tsub" || scene === "helper-approval")
+    return { page: "task", taskId: "team", panel: scene === "tsub" ? "helpers" : undefined };
+  if (scene === "secret") return { page: "task", taskId: "form" };
   if (scene === "batch" || scene === "batchd" || scene === "batchs")
     return {
       page: "batch",
@@ -133,15 +139,18 @@ export function createMockClient(): AppClient {
     diff: { layout: scene === "split" ? "split" : "unified" },
     board: {
       columns: scene === "board3" ? 3 : 2,
-      taskIds: scene.startsWith("batch")
-        ? ["winter-a", "winter-b", "winter-c"]
-        : scene === "boardempty"
-          ? []
-          : scene === "board3"
-            ? ["form", "inv", "book", "ppt", "menu", "done"]
-            : scene === "boardnew"
-              ? ["home", "inv", "book", "done"]
-              : ["form", "inv", "book", "done"],
+      taskIds:
+        scene === "helper-board"
+          ? ["team", "form", "inv", "done"]
+          : scene.startsWith("batch")
+            ? ["winter-a", "winter-b", "winter-c"]
+            : scene === "boardempty"
+              ? []
+              : scene === "board3"
+                ? ["form", "inv", "book", "ppt", "menu", "done"]
+                : scene === "boardnew"
+                  ? ["home", "inv", "book", "done"]
+                  : ["form", "inv", "book", "done"],
     },
   });
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
@@ -152,7 +161,10 @@ export function createMockClient(): AppClient {
     terminal: loginWindow,
     external: params.has("external"),
   });
+  engine.copySettings = () => settings;
   const terminal = terminalMock({
+    engine,
+    defaults: () => settings.terminalActions ?? [],
     slow: params.has("slow"),
     failOnce: params.get("failure") === "login",
     signedIn: (id) => engine.signedIn(id),
@@ -169,7 +181,9 @@ export function createMockClient(): AppClient {
   }
   const client: AppClient = {
     engine,
+    appearance: appearanceMock(() => settings),
     git: gitMock(params),
+    ...helpersMock(engine.finishSecret.bind(engine)),
     files: filesMock(),
     terminal,
     tools: toolsMock(),

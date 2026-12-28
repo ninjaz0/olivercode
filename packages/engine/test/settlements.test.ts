@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { AppSettings } from "@olivercode/contracts";
 import { fixture } from "./fixture.ts";
@@ -98,4 +101,36 @@ test("unsaved copies remain active and a stale preview cannot conceal the next t
     /stale_preview/,
   );
   clock.mock.restore();
+});
+
+test("a legacy folder without workspace metadata survives preview and handoff without any data migration", async (t) => {
+  const f = await fixture(t, { turns: [[]] });
+  await f.trust();
+  await f.create();
+  const { task } = await f.wait("completed");
+  await f.send({ type: "mark_read", commandId: "read", taskId: "t", unread: false });
+  await f.engine.close();
+  const db = new DatabaseSync(join(f.root, "data", "engine.sqlite"));
+  try {
+    db.exec(
+      "UPDATE records SET body=json_remove(json_set(body,'$.updatedAt',1),'$.workspace') WHERE bucket='tasks' AND id='t'",
+    );
+  } finally {
+    db.close();
+  }
+  await f.reopen();
+  const preview = await f.send({ type: "settlement_preview", days: 7 });
+  assert.ok(preview.type === "settlement_preview" && preview.candidates[0]?.taskId === "t");
+  const other = join(f.root, "elsewhere");
+  mkdirSync(other);
+  await f.trust(other);
+  const moved = await f.send({
+    type: "move_task",
+    commandId: "move",
+    taskId: "t",
+    turnId: task.turnId,
+    newTaskId: "else",
+    projectDir: other,
+  });
+  assert.ok(moved.type === "receipt" && moved.status === "done");
 });

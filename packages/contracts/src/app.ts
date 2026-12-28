@@ -1,9 +1,12 @@
 // Everything the interface can talk to. The desktop app and the mock both provide this.
+import { AppearanceApi } from "./appearance.ts";
 
+import { DelegatesApi } from "./delegates.ts";
 import { FilesApi } from "./files.ts";
 import { GitApi } from "./git.ts";
 import type { EnginePort } from "./index.ts";
 import { SchedulesApi } from "./schedules.ts";
+import { SecretsApi } from "./secrets.ts";
 import type { Client } from "./service.ts";
 import { SettingsApi } from "./settings.ts";
 import { SetupApi } from "./setup.ts";
@@ -13,6 +16,9 @@ import { TerminalApi } from "./terminal.ts";
 import { ToolsApi } from "./tools.ts";
 
 export const services = {
+  appearance: AppearanceApi,
+  delegates: DelegatesApi,
+  secrets: SecretsApi,
   files: FilesApi,
   git: GitApi,
   terminal: TerminalApi,

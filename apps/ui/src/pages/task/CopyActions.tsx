@@ -20,25 +20,16 @@ import { clock } from "../../app/time.ts";
 import { issue } from "../../composer/model.ts";
 import { Button, Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
-import {
-  checkTask,
-  copyError,
-  movePeers,
-  type Operation,
-  type Review,
-  writeCount,
-} from "./copies.ts";
+import { checkTask, copyError, type Operation, type Review } from "./copies.ts";
 import { CopyProblem, type Problem, PutBack } from "./PutBack.tsx";
-import { pickedPeers, rememberPick } from "./picked.ts";
+import { RestoreCopy } from "./RestoreCopy.tsx";
 import { visible } from "./schema.ts";
 import { t, copyText as w } from "./text.ts";
 import "./copies.css";
 
-type Journal = { task: Task; count: number; partial: boolean; peers: Task[]; pick: boolean };
 interface Actions {
   busy: boolean;
   start: (task: Task, action: Operation) => void;
-  last: (id: string) => Journal | undefined;
 }
 const Context = createContext<Actions | null>(null);
 function useActions() {
@@ -53,8 +44,6 @@ export default function CopyProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const [review, show] = useState<Review>();
   const [problem, report] = useState<Problem>();
-  const journal = useRef(new Map<string, Journal[]>());
-  const last = (id: string) => journal.current.get(id)?.at(-1);
   const [busy, pending] = useState(false);
   const lock = useRef(false);
   const close = () => {
@@ -77,69 +66,29 @@ export default function CopyProvider({ children }: { children: ReactNode }) {
       pending(false);
     }
   }
-  async function finish(record: Journal, peers: Task[], undo: boolean) {
-    const { task } = record;
-    const { taskId, batchId } = task;
-    const { moved, remaining, error } = await movePeers(engine, store.get, peers, undo);
-    if (!undo && record.pick) {
-      record.peers.push(...moved);
-      const tasks = store.get().tasks;
-      const chosen = tasks.get(taskId);
-      if (chosen)
-        rememberPick(
-          chosen,
-          record.peers.map((peer) => tasks.get(peer.taskId) ?? peer),
-        );
-    }
-    if (error) {
-      if (!undo && record.pick) go({ page: "task", taskId });
-      report({
-        title: undo ? w.failedRestore : w.failedSettle,
-        message: error,
-        remaining,
-        retry: () => void run(undo ? "undo" : "pick", () => finish(record, remaining, undo)),
-      });
-      return;
-    }
-    report(undefined);
-    if (undo) {
-      if (record.pick && batchId && batches(store.get().tasks).has(batchId))
-        go({ page: "batch", batchId });
-      toast(record.pick && record.peers.length ? `${w.returned}，${w.restored}` : w.returned);
-      return;
-    }
-    if (record.pick) go({ page: "task", taskId });
-    const success = w.placed(visible(folderName(task.projectDir)));
-    const message = record.pick
-      ? `${visible(agentName(task.agentId))} 的${success}，${w.settled(record.peers.length)}`
-      : success;
-    toast({
-      text: record.partial ? `${message}，${w.remaining}` : message,
-      action: {
-        label: w.undo,
-        run: () => {
-          const current = store.get().tasks.get(taskId);
-          if (!current || record !== last(task.workDir)) return toast(w.changed);
-          start(current, "undo");
-        },
-      },
-    });
-  }
   async function apply(input: Review, paths: string[], overwrite: string[]) {
     const { action, task, preview } = input;
     const undo = action === "undo";
-    const { taskId, batchId, workDir } = task;
+    const { taskId, batchId } = task;
     const state = store.get();
     checkTask(state, task, action);
     const group = batchId ? batches(state.tasks).get(batchId) : undefined;
-    if (action === "pick" && !group) throw new Error("changed");
+    if (action === "pick" && !group?.picking) throw new Error("changed");
     const peers =
       action === "pick" && group ? group.members.filter((t) => t.taskId !== taskId) : [];
+    const putBackId = task.workspace.kind === "copy" ? task.workspace.lastPutBack?.id : undefined;
+    const pick =
+      action === "pick" && batchId
+        ? {
+            batchId,
+            peers: peers.map(({ taskId, turnId, updatedAt }) => ({ taskId, turnId, updatedAt })),
+          }
+        : undefined;
     const receipt = await issue(
       engine,
       undo
-        ? { type: "undo_put_back", taskId, overwrite }
-        : { type: "put_back", taskId, paths, overwrite },
+        ? { type: "undo_put_back", taskId, overwrite, putBackId }
+        : { type: "put_back", taskId, paths, overwrite, pick },
     );
     if (receipt.status === "conflict") {
       if (!receipt.conflicts?.length) throw new Error("changed");
@@ -160,29 +109,40 @@ export default function CopyProvider({ children }: { children: ReactNode }) {
     }
     if (receipt.status !== "done") throw new Error(receipt.status);
     show(undefined);
-    const history = journal.current.get(workDir) ?? [];
-    const record: Journal = {
-      task,
-      count: writeCount(input, paths),
-      partial: preview.files.length > paths.length || preview.skipped.length > 0,
-      pick: action === "pick",
-      peers: [],
-    };
+    const record = receipt.putBack;
     if (undo) {
-      const previous = history.pop();
-      if (!previous) {
-        record.peers = pickedPeers(task, state.tasks);
-        record.pick = record.peers.length > 0;
-      }
-      rememberPick(task, []);
-      if (!history.length) journal.current.delete(workDir);
-      const picked = previous ?? record;
-      await finish(picked, picked.peers, true);
-    } else {
-      history.push(record);
-      journal.current.set(workDir, history);
-      await finish(record, peers, false);
+      if (
+        record?.settled.length &&
+        record.batchId &&
+        batches(store.get().tasks).has(record.batchId)
+      )
+        go({ page: "batch", batchId: record.batchId });
+      return toast(w.returned);
     }
+    if (!record) return toast(w.noChange);
+    if (pick) go({ page: "task", taskId });
+    const success = w.placed(visible(folderName(task.projectDir)));
+    const message = pick
+      ? `${visible(agentName(task.agentId))} 的${success}，${w.settled(record.settled.length)}`
+      : success;
+    if (record.unchangedPeers.length)
+      report({
+        title: w.failedSettle,
+        message: w.peersChanged,
+        remaining: peers.filter((p) => record.unchangedPeers.includes(p.taskId)),
+      });
+    toast({
+      text: record.partial ? `${message}，${w.remaining}` : message,
+      action: {
+        label: w.undo,
+        run: () => {
+          const current = store.get().tasks.get(taskId);
+          if (current?.workspace.kind !== "copy" || current.workspace.lastPutBack?.id !== record.id)
+            return toast(w.changed);
+          start(current, "undo");
+        },
+      },
+    });
   }
   function start(task: Task, action: Operation) {
     const route = currentRoute();
@@ -233,7 +193,7 @@ export default function CopyProvider({ children }: { children: ReactNode }) {
     if (task) open(task);
   }, [ready, route, store]);
   return (
-    <Context.Provider value={{ busy, start, last }}>
+    <Context.Provider value={{ busy, start }}>
       {children}
       {review && (
         <PutBack
@@ -271,14 +231,14 @@ export function CopyControl({
   task: Task;
   where: "end" | "foot" | "status" | "removed";
 }) {
-  const { busy, start, last } = useActions();
+  const { busy, start } = useActions();
   const { settings } = useSettings();
   const { workspace } = task;
-  if (workspace.kind !== "copy" || task.sideOf) return null;
+  if (workspace.kind !== "copy" || task.sideOf || task.delegate?.copy === false) return null;
   const undo = workspace.canUndoPutBack && !isBusy(task) && !isWaiting(task);
   const placed = workspace.putBackAt;
   const can = canPut(task);
-  const record = last(task.workDir);
+  const record = workspace.lastPutBack;
   const back = undo && (
     <Button
       kind={where === "status" ? "outline" : undefined}
@@ -290,7 +250,13 @@ export function CopyControl({
       {w.undo}
     </Button>
   );
-  if (where === "removed") return back;
+  if (where === "removed")
+    return (
+      <>
+        {back}
+        <RestoreCopy task={task} disabled={busy} />
+      </>
+    );
   if (workspace.state !== "ready") return null;
   const put = can && (
     <Button
@@ -328,11 +294,12 @@ export function CopyControl({
       </span>
       <b className="el" title={visible(task.projectDir)}>
         {time ? w.placed(name) : changed}
+        {!time && record?.partial && `，${t.filesCount(record.written)}`}
       </b>
       {time && (
         <span className="k3 n">
           {time}
-          {record && `，${t.filesCount(record.count)}`}
+          {record && `，${t.filesCount(record.written)}`}
         </span>
       )}
       <span className="sp" />

@@ -238,7 +238,7 @@ test("旧库原地升级，用旧命令、分隔线、上下文记录和剩下�
   assert.deepEqual(reopened.usage.report(all), report);
   const raw = new DatabaseSync(path, { readOnly: true });
   cleanup.defer(() => raw.close());
-  assert.equal(raw.prepare("PRAGMA user_version").get()?.user_version, 7);
+  assert.equal(raw.prepare("PRAGMA user_version").get()?.user_version, 8);
   const items = raw.prepare("SELECT * FROM usage_turns").all();
   assert.equal(items.length, 4);
   assert.ok(!JSON.stringify(items).includes("private"));

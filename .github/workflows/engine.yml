@@ -9,7 +9,7 @@ jobs:
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,9 +25,11 @@ jobs:
         run: node packages/launcher/build.ts --arm64 --test
       - run: pnpm typecheck
       - run: pnpm lint
-      # A lint failure must not hide what the tests would have found.
+      # A lint failure must not hide what the tests would have found. A test that
+      # hangs fails its own step instead of using up the time of the later ones.
       - run: pnpm test
         if: ${{ !cancelled() }}
+        timeout-minutes: 12
       - run: pnpm dev:cli
         if: ${{ !cancelled() }}
       - name: Prepare Electron from the locked dependency
@@ -35,7 +37,9 @@ jobs:
         run: pnpm --filter @olivercode/desktop exec node -e "require('electron')"
       - name: Build the UI and desktop, then test the real Electron window
         if: ${{ !cancelled() }}
+        timeout-minutes: 12
         run: pnpm test:desktop
       - name: Build and exercise the local application without signing or publishing
         if: ${{ !cancelled() }}
+        timeout-minutes: 14
         run: pnpm test:app

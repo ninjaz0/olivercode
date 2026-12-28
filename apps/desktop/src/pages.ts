@@ -66,7 +66,7 @@ const mime: Record<string, string> = {
   ".webp": "image/webp",
 };
 
-export async function serveUI(dir: string) {
+export async function serveUI(dir: string, canvas?: () => string) {
   const main = session.defaultSession;
   lockSession(main);
   main.on("will-download", (event) => event.preventDefault());
@@ -83,7 +83,13 @@ export async function serveUI(dir: string) {
   main.protocol.handle(scheme, async (request) => {
     const resource = assets.get(request.url);
     if (request.method !== "GET" || !resource) return new Response(null, { status: 404 });
-    return new Response(new Uint8Array(await readFile(resource.path)), {
+    const file = await readFile(resource.path);
+    const color = canvas?.() ?? "";
+    const body =
+      request.url === home && /^#[0-9a-f]{6}$/i.test(color)
+        ? file.toString("utf8").replace("<head>", `<head><style>html{background:${color}}</style>`)
+        : new Uint8Array(file);
+    return new Response(body, {
       headers: {
         "Content-Type": resource.type,
         "Content-Security-Policy": csp,

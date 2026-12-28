@@ -3,12 +3,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Icon, Key, Spinner } from "../kit/basic.tsx";
 import { type IconName, icons } from "../kit/icons.ts";
 import { Sheet, useToast } from "../kit/overlay.tsx";
+import { h } from "../pages/task/Helpers/text.ts";
+import { useKeys } from "../shortcuts/useKeys.ts";
 import { useClient } from "./client.tsx";
 import { failure } from "./commands.ts";
 import { folderName, folders, pathKey } from "./list.ts";
 import { currentRoute, go } from "./route.ts";
 import { agentIcon, agentName, composing, useSave } from "./shared.tsx";
-import { type ShortcutId, shortcutKeys } from "./shortcuts.ts";
+import type { ShortcutId } from "./shortcuts.ts";
 import { type AppState, useApp, useStore } from "./store.ts";
 import { text } from "./text.ts";
 
@@ -133,17 +135,16 @@ type Result = {
   run: () => void;
 };
 export function Search({
-  mac,
   dark,
   close,
   onImport,
 }: {
-  mac: boolean;
   dark: boolean;
   close: () => void;
   onImport: () => void;
 }) {
   const [value, setValue] = useState("");
+  const keys = useKeys();
   const [attempt, retry] = useState(0);
   const [active, setActive] = useState<string>();
   const query = value.trim();
@@ -160,6 +161,7 @@ export function Search({
     const task = tasks.get(id);
     if (!task) return "";
     return [
+      task.delegate && h.help,
       task.planReady && text.planReady,
       task.batchId && text.batchHint(task.batchId),
       task.batchId && agentName(task.agentId),
@@ -238,6 +240,7 @@ export function Search({
     dark ? text.light : text.dark,
     "look",
     () => void save({ theme: dark ? "light" : "dark" }),
+    "cycle",
   );
   const index = Math.max(
     0,
@@ -313,9 +316,9 @@ export function Search({
                   <span className="el">{row.hint}</span>
                 </span>
               )}
-              {row.keys && (
+              {row.keys && !!keys.map[row.keys] && (
                 <span className="v">
-                  <Key>{shortcutKeys(row.keys, mac).join(" ")}</Key>
+                  <Key>{keys.keys(row.keys).join(" ")}</Key>
                 </span>
               )}
             </button>

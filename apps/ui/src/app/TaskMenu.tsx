@@ -6,6 +6,7 @@ import type { IconName } from "../kit/icons.ts";
 import { type Anchor, Popover, useToast } from "../kit/overlay.tsx";
 import { viewSchedule } from "../pages/auto/shared/text.ts";
 import { workspaceReady } from "../pages/task/side.ts";
+import { useKeys } from "../shortcuts/useKeys.ts";
 import { useClient } from "./client.tsx";
 import {
   batch,
@@ -20,7 +21,7 @@ import { Dialog } from "./Dialog.tsx";
 import { currentRoute, go } from "./route.ts";
 import { useSettings } from "./settings.tsx";
 import { composing, MenuItems, useOperation, useSave } from "./shared.tsx";
-import { shortcutKeys } from "./shortcuts.ts";
+
 import { useApp, useStore } from "./store.ts";
 import { branch } from "./taskActions.ts";
 import { text } from "./text.ts";
@@ -39,6 +40,7 @@ type Callbacks = {
 };
 
 export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callbacks) {
+  const keys = useKeys();
   const [layer, setLayer] = useState<Layer>();
   const { busy, run } = useOperation();
   const { settings } = useSettings();
@@ -120,10 +122,10 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
       toast(error ?? text.deleted);
     });
   }
-  function open(kind: Menu | Form, ids: string[], anchor: Anchor) {
+  function open(kind: Menu | Form, ids: string[], anchor: Anchor, confirm = false) {
     if (busy) return;
     if (kind === "context" && ids[0]) void store.open(ids[0]).catch(() => {});
-    if (kind === "delete" && !settings.confirmDelete) remove(ids);
+    if (kind === "delete" && !confirm && !settings.confirmDelete) remove(ids);
     else setLayer({ kind, ids, anchor });
   }
   function content(current: Layer) {
@@ -235,9 +237,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
           </span>
         )}
         {label === text.inside && (
-          <span className="v">
-            <Key>{shortcutKeys("find", mac).join(" ")}</Key>
-          </span>
+          <span className="v">{keys.map.find && <Key>{keys.keys("find").join(" ")}</Key>}</span>
         )}
       </button>
     );
@@ -554,7 +554,7 @@ function GroupDialog({
   const tasks = useApp((s) => s.tasks);
   const counts = new Map<string, number>();
   for (const t of tasks.values())
-    if (t.groupId) counts.set(t.groupId, (counts.get(t.groupId) ?? 0) + 1);
+    if (!t.delegate && t.groupId) counts.set(t.groupId, (counts.get(t.groupId) ?? 0) + 1);
   const create = () => {
     const name = value.trim();
     if (!name || busy) return;

@@ -155,9 +155,20 @@ test("only the last answer is the fallback plan and a separate acceptance clears
       (e) => e.kind === "message" && e.role === "assistant" && e.text.includes("先读再改"),
     ),
   );
+  assert.ok(source.task.unread && source.task.sidebarRevision !== undefined);
+  await assert.rejects(
+    f.send({
+      type: "mark_read",
+      taskId: "t",
+      commandId: "other-window",
+      unread: true,
+      expectedRevision: source.task.sidebarRevision,
+    }),
+    /changed/,
+  );
   delete source.task.planReady;
   source.task.unread = false;
-  source.task.sidebarRevision = (source.task.sidebarRevision ?? 0) + 1;
+  source.task.sidebarRevision += 1;
   assert.deepEqual(await f.conversation(), source);
   await f.reopen();
   assert.deepEqual(await f.conversation(), source);

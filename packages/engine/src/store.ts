@@ -19,7 +19,9 @@ import {
 } from "@olivercode/contracts";
 import type { Journal } from "@olivercode/snapshots";
 import type { CopyRecord } from "./copies.ts";
+import type { Notice } from "./delegates.ts";
 import type { SavedDraft } from "./drafts.ts";
+import { helperSchema, helperStore } from "./helperStore.ts";
 import { pageSchema, pages, taskSearch } from "./pages.ts";
 import { backfillUsage, type Measurements, usageSchema, usageStore } from "./usage.ts";
 export interface Status {
@@ -37,6 +39,8 @@ export interface Plan {
   seedId?: string;
   seedFolder?: string;
   compact?: boolean;
+  // Never replay an interrupted automatic compact or the message it released.
+  restartAction?: "compact" | "delivery";
   report?: Report;
   goalId?: string;
   acceptedAs?: string;
@@ -46,6 +50,10 @@ export interface Plan {
   automatic?: boolean;
   quotaChecked?: boolean;
   quotaCancelled?: boolean;
+  readNotice?: boolean;
+  notices?: Notice[];
+  awaitingPrompt?: boolean;
+  assignment?: boolean;
 }
 export interface TurnRecord {
   turn: Turn;
@@ -80,7 +88,7 @@ interface Records {
   agents: Status;
   projects: Project;
   snapshotReleases: string[];
-  resumes: [string, string][];
+  resumes: [string, string, string?][];
   commands: { command: Command; receipt: Receipt };
   retired: { digest: string; receipt: Receipt };
 }
@@ -90,6 +98,8 @@ type Step = Extract<Entry, { kind: "tool" }>;
 export interface Store {
   reply(taskId: string, entryId: string): string;
   pages: ReturnType<typeof pages>;
+  helpers: ReturnType<typeof helperStore>;
+  smallJobs(from: number, to: number): Records["smallJobs"][];
   usage: ReturnType<typeof usageStore>;
   stepPage(
     source: "entries" | "events",
@@ -108,6 +118,7 @@ export interface Store {
   search(text: string, limit: number): SearchHit[];
   find(taskId: string, text: string): { entryId: string; count: number }[];
   prompts(owner: string | undefined, before: string | undefined, limit: number): string[];
+  history(taskId: string, offset: number): { role: string; text: string }[];
   deleteTask(id: string): void;
   close(): void;
 }
@@ -142,6 +153,7 @@ const migrations = [
       ORDER BY rowid ON CONFLICT(stream) DO UPDATE SET content=content||excluded.content;`,
   usageSchema,
   pageSchema,
+  helperSchema,
 ];
 export function firstSentence(text: string) {
   const trimmed = text.trim();
@@ -149,7 +161,7 @@ export function firstSentence(text: string) {
     .slice(0, 80)
     .join("");
 }
-export function digest(command: Command) {
+export function digest(command: Command | QueuedMessage) {
   const json = JSON.stringify(command, (_key, v) =>
     v && typeof v === "object" && !Array.isArray(v)
       ? Object.fromEntries(
@@ -202,6 +214,15 @@ export function sqlite(
     transaction(() => {
       const version = Number(db.prepare("PRAGMA user_version").get()?.user_version);
       if (version > migrations.length) throw new Error("database_too_new");
+      // The helpers development branch also shipped a v7, with helper tables
+      // in place of the four page indexes. Repair it inside the same upgrade.
+      if (
+        version === 7 &&
+        db
+          .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='helper_dispatches'")
+          .get()
+      )
+        db.exec(pageSchema);
       migrations.forEach((sql, i) => {
         if (version <= i) db.exec(`${sql} PRAGMA user_version=${i + 1};`);
       });
@@ -280,6 +301,7 @@ export function sqlite(
       AND json_extract(e.body,'$.kind')='message'
       AND (json_extract(e.body,'$.role')='steering' OR
         (json_extract(e.body,'$.role')='user'
+         AND json_extract(t.body,'$.plan.assignment') IS NOT 1
          AND json_extract(t.body,'$.plan.goalId') IS NULL
          AND json_extract(t.body,'$.plan.automatic') IS NOT 1
          AND json_extract(c.body,'$.command.type') IN ('create','send','ask_side','continue','fork')
@@ -304,6 +326,14 @@ export function sqlite(
     "UPDATE events SET body=json_set(body,'$.entry',json(?)) WHERE seq=?",
   );
   return {
+    helpers: helperStore(db),
+    smallJobs(from, to) {
+      return db
+        .prepare(`SELECT body FROM records WHERE bucket='smallJobs'
+        AND json_extract(body,'$.at')>=? AND json_extract(body,'$.at')<? ORDER BY rowid`)
+        .all(from, to)
+        .map(decode);
+    },
     usage: usageStore(db),
     stepPage(source, after, limit) {
       return stepPages[source].all(after, limit).map((row) => ({
@@ -373,6 +403,21 @@ export function sqlite(
         .all(task, task, before ?? null, before ?? null, task, task, limit)
         .map((row) => String(row.id));
     },
+    history(id, offset) {
+      // Limit and slice before decoding. Do not read tools, thoughts, attachments or
+      // cleared/undone content into an MCP response, even after switching agents.
+      return db
+        .prepare(`SELECT json_extract(e.body,'$.role') role, substr(json_extract(e.body,'$.text'),1,600) text
+        FROM records e JOIN records t ON t.bucket='turns' AND t.id=json_extract(e.body,'$.turnId') AND t.owner=e.owner
+        WHERE e.bucket='entries' AND e.owner=? AND json_extract(e.body,'$.kind')='message'
+          AND json_extract(e.body,'$.role') IN ('assistant','user','steering')
+          AND json_extract(t.body,'$.turn.undone')=0 AND coalesce(json_array_length(t.body,'$.turn.undonePaths'),0)=0
+          AND e.rowid>coalesce((SELECT max(rowid) FROM records WHERE owner=? AND bucket='entries'
+            AND json_extract(body,'$.divider')='context_cleared'),0)
+        ORDER BY e.rowid DESC LIMIT 8 OFFSET ?`)
+        .all(id, id, offset)
+        .map((row) => ({ role: String(row.role), text: String(row.text) }));
+    },
     search(text, limit) {
       return lookup.all(text, text, limit).map((row) => ({
         taskId: String(row.task),
@@ -409,6 +454,7 @@ export function sqlite(
     },
     deleteTask(id) {
       if (!outgoing) throw new Error("transaction_required");
+      this.helpers.deleteTask(id);
       // Keep a small idempotency tombstone, without the prompt or attachments.
       for (const row of owned.all("commands", id)) {
         const { command, receipt } = decode(row);

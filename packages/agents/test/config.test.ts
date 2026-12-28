@@ -9,6 +9,7 @@ test("pinned adapters require manual permissions and supported sign-in methods",
   assert.equal(codexErrors?.field, "codexErrorInfo");
   assert.deepEqual(first, {
     id: "codex",
+    mcp: true,
     command: "codex-acp",
     adapterVersion: "2.18.0",
     minimumCliVersion: "0.166.0",
@@ -25,6 +26,7 @@ test("pinned adapters require manual permissions and supported sign-in methods",
   assert.equal(claudeErrors?.field, "errorKind");
   assert.deepEqual(second, {
     id: "claude",
+    mcp: true,
     command: "claude-agent-acp",
     adapterVersion: "0.120.1",
     nativeSuggestions: true,

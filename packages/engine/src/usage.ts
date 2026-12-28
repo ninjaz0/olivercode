@@ -13,7 +13,7 @@ import { modelPrice, priceBand, prices, quote } from "./prices.ts";
 import { active } from "./state.ts";
 import type { Store, TurnRecord } from "./store.ts";
 
-type Identity = Pick<Task, "agentId" | "sideOf" | "modelId" | "configOptions">;
+type Identity = Pick<Task, "agentId" | "modelId" | "configOptions" | "sideOf" | "delegate">;
 type UsageQuery = Extract<Query, { type: "usage" }>;
 interface Count {
   model?: string;
@@ -287,6 +287,7 @@ export function usageStore(db: DatabaseSync) {
 
   function finish(task: Identity, row: TurnRecord, state: TaskState) {
     const { turn, plan } = row;
+    if (plan.awaitingPrompt) return;
     const agentId = modelId(task.agentId) ?? "unknown";
     const meter = row.measurements ?? { snapshot: snapshot(turn.usage?.cumulativeUsage) };
     const session = turn.sessionId && key(turn.taskId, agentId, turn.sessionId);
@@ -298,7 +299,12 @@ export function usageStore(db: DatabaseSync) {
     }
     const counts = selectCounts(meter, baseline, agentId);
     const fallback = currentModel(task);
-    const done = state === "completed" && !task.sideOf && !plan.compact;
+    const done =
+      state === "completed" &&
+      !task.sideOf &&
+      !task.delegate &&
+      !turn.helperNotice &&
+      !plan.compact;
     const saved = insert.run(
       key(turn.turnId),
       key(turn.taskId),
@@ -379,7 +385,7 @@ export function backfillUsage(db: DatabaseSync) {
   }
   const current = new Map<string, { agentId: string; modelId?: string }>();
   for (const record of db
-    .prepare(`SELECT r.body, t.body->>'agentId' AS agent, t.body->>'modelId' AS model,
+    .prepare(`SELECT r.body, t.body->>'agentId' AS agent, t.body->>'modelId' AS model, t.body->>'sideOf' AS sideOf, t.body->'delegate' AS delegate,
     c.body->>'$.command.type' AS kind, c.body->>'$.command.agentId' AS initialAgent,
     c.body->>'$.command.modelId' AS initialModel FROM records r
     LEFT JOIN records t ON t.bucket='tasks' AND t.id=r.owner
@@ -406,7 +412,16 @@ export function backfillUsage(db: DatabaseSync) {
     row.measurements = { snapshot: snapshots.get(turnId) };
     const configOptions =
       running?.agentId === identity.agentId ? (running?.configOptions ?? []) : [];
-    usage.finish({ ...identity, configOptions }, row, state);
+    usage.finish(
+      {
+        ...identity,
+        configOptions,
+        sideOf: typeof record.sideOf === "string" ? record.sideOf : undefined,
+        delegate: typeof record.delegate === "string" ? JSON.parse(record.delegate) : undefined,
+      },
+      row,
+      state,
+    );
   }
 }
 

@@ -1,55 +1,102 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import {
   AppSettings,
   type Command,
   type CopyInfo,
+  type CopyRestore,
+  effectiveSettings,
   type Project,
+  type PutBackRecord,
   type Query,
   type Receipt,
   type Response,
+  type SnapshotProgress,
   type Task,
   type Workspace,
 } from "@olivercode/contracts";
 import {
   advanceCopy,
+  approveIncomplete,
   type CopyLocation,
   canonical,
   copyBytes,
+  copyCache,
   copyChanges,
   copyDirectory,
   copyGitChanged,
   copyOptions,
   disposeCopy,
   type Journal,
+  locateCopy,
   materialize,
   putBackPreview,
+  readAdvice,
+  reconnectCopy,
   relocateCopy,
+  reusableDraft,
   type Snapshot,
   Snapshots,
+  startRebuild,
   verifyCopy,
 } from "@olivercode/snapshots";
+import { resetSession } from "./context.ts";
+import { busyParents } from "./delegates.ts";
 import type { Ledger } from "./ledger.ts";
 import { overlaps, pathKey } from "./paths.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { active } from "./state.ts";
 import type { Store } from "./store.ts";
 
-type Settings = AppSettings["copies"];
+type Settings = Partial<Pick<AppSettings, "copies" | "taskSettings">>;
 type Copy = Extract<Workspace, { kind: "copy" }>;
-type CopyCommand = Extract<Command, { type: "put_back" | "undo_put_back" | "remove_copy" }>;
-type CopyQuery = Extract<Query, { type: "copies" | "copy_options" | "put_back_preview" }>;
+type TransferCommand = Extract<Command, { type: "put_back" | "undo_put_back" }>;
+type CopyCommand = Extract<
+  Command,
+  { type: "put_back" | "undo_put_back" | "remove_copy" | "clean_copy_cache" | "restore_copy" }
+>;
+type CopyQuery = Extract<
+  Query,
+  {
+    type:
+      | "copies"
+      | "copy_options"
+      | "put_back_preview"
+      | "restore_copy_preview"
+      | "project_advice";
+  }
+>;
 type Direction = "finish" | "rollback";
+
+type ReturnJournal = Journal & { record?: PutBackRecord };
+type Peer = { taskId: string; turnId: string; updatedAt: number };
+type PeerMove = { id: string; turnId: string; before?: number; after: number };
+
+export function trackSettlement(db: Store, task: Task) {
+  // set_box clears settledAt even when the user chooses the current box.
+  if (task.box !== "settled" || task.settledBy || task.settledAt === undefined)
+    task.settledByPutBack = undefined;
+  if (task.box === "settled" && task.workspace?.kind === "copy" && task.settledAt === undefined) {
+    const old = db.get("tasks", task.taskId);
+    task.settledAt = old?.box === "settled" ? (old.settledAt ?? Date.now()) : Date.now();
+  }
+}
 
 export interface CopyRecord extends CopyLocation {
   taskId: string;
   workspace: Copy;
   baseline?: string;
+  latest?: { id: string; at: number };
+  draft?: boolean;
+  draftId?: string;
+  invalidated?: boolean;
+  unfinished?: string[];
+  restoring?: { target: CopyLocation; id: string; stage: "folder" | "files" | "verify" };
   include?: string[];
   lastUsedAt: number;
   recoveryPending?: boolean;
-  stack: Journal[];
-  applied?: { id: string; previous?: Journal; previousAt?: number };
+  stack: ReturnJournal[];
+  applied?: { id: string; previous?: ReturnJournal; previousAt?: number; moves: PeerMove[] };
 }
 interface Runtime {
   data: string;
@@ -58,6 +105,7 @@ interface Runtime {
   snapshots: (root: string) => Promise<Snapshots>;
   changing: Set<string>;
   settings?: Settings;
+  inUse?: (workDir: string) => boolean;
 }
 const sameRoot = (a: string, b: string) => pathKey(a) === pathKey(b);
 const busy = (t: Task) => t.state === "queued" || active(t.state);
@@ -83,7 +131,12 @@ export function copyProject(db: Store, root: string): Project | undefined {
   const project = db.get("projects", pathKey(row.projectDir));
   return {
     projectDir: row.workDir,
-    trusted: !!project?.trusted && row.workspace.state === "ready",
+    trusted:
+      !!project?.trusted &&
+      row.workspace.state === "ready" &&
+      !row.draft &&
+      !row.restoring &&
+      !row.removing,
     recoveryPending: !!row.recoveryPending,
     missing: row.workspace.state !== "ready",
     pinned: false,
@@ -132,6 +185,9 @@ function errorCode(error: unknown) {
     "untrusted_project",
     "no_put_back",
     "not_a_copy",
+    "shared_copy",
+    "protected_copy",
+    "invalid_recovery",
   ].includes(reason)
     ? reason
     : "copy_failed";
@@ -142,31 +198,79 @@ export class Copies {
   private readonly ledger: Ledger;
   private readonly db: Store;
   private readonly runtime: Runtime;
-  private settings: Settings;
+  private settings: AppSettings;
+  private readonly preparing = new Map<
+    string,
+    { abort: AbortController; pending: Promise<void> }
+  >();
   private readonly creating = new Map<string, Promise<void>>();
   private readonly shutdown = new AbortController();
   constructor(ledger: Ledger, runtime: Runtime) {
     this.ledger = ledger;
     this.db = ledger.db;
     this.runtime = runtime;
-    this.settings = AppSettings.shape.copies.parse(runtime.settings);
+    this.settings = AppSettings.parse(runtime.settings);
   }
-  configure(settings?: Settings) {
-    if (settings) this.settings = AppSettings.shape.copies.parse(settings);
+  configure(settings: Settings) {
+    if (settings.copies || "taskSettings" in settings) {
+      this.settings = AppSettings.parse({
+        copies: settings.copies ?? this.settings.copies,
+        taskSettings:
+          "taskSettings" in settings ? settings.taskSettings : this.settings.taskSettings,
+      });
+    }
+  }
+  private timer?: NodeJS.Timeout;
+  private sweeping = false;
+  schedule(scheduler: Scheduler, track: <T>(result: Promise<T>) => Promise<T>) {
+    let next = Date.now() + 3600000;
+    this.timer = setInterval(() => {
+      if (this.sweeping || this.shutdown.signal.aborted) return;
+      const draftsOnly = Date.now() < next;
+      if (!draftsOnly) next = Date.now() + 3600000;
+      this.sweeping = true;
+      void track(this.cleanup(scheduler, draftsOnly))
+        .catch(() => {})
+        .finally(() => {
+          this.sweeping = false;
+        });
+    }, 60000).unref();
   }
   close() {
+    clearInterval(this.timer);
     this.shutdown.abort();
   }
   private get dir() {
-    return this.settings.dir ?? join(this.runtime.data, "copies");
+    return this.settings.copies.dir ?? join(this.runtime.data, "copies");
   }
   record(root: string) {
     return this.db.get("copies", pathKey(root));
   }
+  remember(task: Task, id: string) {
+    const row = this.record(task.workDir);
+    if (!row || task.sideOf) return;
+    row.latest = { id, at: Date.now() };
+    this.write(row);
+  }
+  async rememberRestore(root: string, store: Snapshots) {
+    const row = this.record(root);
+    if (!row || row.removing || row.restoring || row.workspace.state !== "ready") return;
+    try {
+      await verifyCopy(row, this.runtime.git);
+      const snapshot = await store.take({ localLinksOnly: true, include: new Set(row.include) });
+      const current = this.record(root);
+      if (current?.token !== row.token) return;
+      current.latest = { id: snapshot.id, at: Date.now() };
+      this.db.transaction(() => this.write(current));
+    } catch {
+      // A completed undo stays completed even if the new backup cannot be
+      // written. Recovery will show the timestamp of the earlier backup.
+    }
+  }
   private owned(taskId: string) {
     const task = this.db.get("tasks", taskId);
     const row = task ? this.record(task.workDir) : this.db.all("copies", taskId)[0];
-    if (!row || task?.sideOf) throw new Error("not_a_copy");
+    if (!row || task?.sideOf || task?.delegate?.copy === false) throw new Error("not_a_copy");
     return row;
   }
   private tasks(row: CopyRecord) {
@@ -189,7 +293,16 @@ export class Copies {
     }
   }
   protectProject(root: string) {
-    if (this.db.all("copies").some((r) => overlaps(dirname(r.workDir), root)))
+    if (
+      this.db
+        .all("copies")
+        .some(
+          (r) =>
+            overlaps(dirname(r.workDir), root) ||
+            (r.restoring && overlaps(dirname(r.restoring.target.workDir), root)) ||
+            r.unfinished?.some((dir) => overlaps(dirname(dir), root)),
+        )
+    )
       throw new Error("overlapping_data");
   }
   private destination(projectDir: string, token: string) {
@@ -198,7 +311,7 @@ export class Copies {
     if (
       this.db.all("projects").some((p) => overlaps(p.projectDir, parent)) ||
       this.db.all("copies").some((c) => overlaps(dirname(c.workDir), parent)) ||
-      (this.settings.dir && overlaps(this.runtime.data, parent))
+      (this.settings.copies.dir && overlaps(this.runtime.data, parent))
     )
       throw new Error("overlapping_data");
     return join(parent, "w");
@@ -209,37 +322,191 @@ export class Copies {
     task.workDir = task.projectDir;
     task.workspace = { kind: "folder" };
     if (!copy) return;
+    const row = this.newCopy(task.taskId, task.projectDir, copy.base);
+    task.workDir = row.workDir;
+    task.workspace = row.workspace;
+    this.write(row);
+  }
+  private newCopy(taskId: string, projectDir: string, base?: string): CopyRecord {
     const token = randomUUID();
-    const workDir = this.destination(task.projectDir, token);
+    const workDir = this.destination(projectDir, token);
     const workspace: Copy = {
       kind: "copy",
       state: "preparing",
       method: "files",
-      base: copy.base,
+      base,
       leftOut: [],
       canUndoPutBack: false,
     };
-    task.workDir = workDir;
-    task.workspace = workspace;
-    this.write({
-      taskId: task.taskId,
-      workDir,
-      projectDir: task.projectDir,
-      token,
-      workspace,
-      stack: [],
-      lastUsedAt: Date.now(),
+    return { taskId, projectDir, workDir, workspace, token, stack: [], lastUsedAt: Date.now() };
+  }
+  async prepareDraft(c: Extract<Command, { type: "prepare_copy" }>, scheduler: Scheduler) {
+    if (!this.settings.copies.prepareWhileTyping) throw new Error("unsupported");
+    // Register before the first await. Changing folders can cancel even the trust check.
+    const key = c.draftId ?? pathKey(c.projectDir);
+    let job = this.preparing.get(key);
+    if (!job) {
+      const abort = new AbortController();
+      const signal = AbortSignal.any([abort.signal, this.shutdown.signal]);
+      job = { abort, pending: this.warm(c, scheduler, signal) };
+      this.preparing.set(key, job);
+    }
+    try {
+      await job.pending;
+      return this.db.transaction(() => this.ledger.receipt(c, "done"));
+    } catch (error) {
+      return this.db.transaction(() =>
+        this.ledger.receipt(c, "failed", { error: errorCode(error) }),
+      );
+    } finally {
+      if (this.preparing.get(key) === job) this.preparing.delete(key);
+    }
+  }
+  private async warm(
+    c: Extract<Command, { type: "prepare_copy" }>,
+    scheduler: Scheduler,
+    signal: AbortSignal,
+  ) {
+    const root = await scheduler.trusted(await canonical(c.projectDir));
+    signal.throwIfAborted();
+    this.protectProject(root);
+    const drafts = this.db
+      .all("copies")
+      .filter(
+        (r) =>
+          r.draft &&
+          !r.invalidated &&
+          (r.workspace.state === "preparing" || r.workspace.state === "ready"),
+      );
+    const current = drafts.find((r) => sameRoot(r.projectDir, root));
+    if (current && current.draftId === c.draftId) return;
+    if (current || drafts.length >= 4) throw new Error("project_busy");
+    const row = this.newCopy(`draft-${randomUUID()}`, root);
+    row.draft = true;
+    row.draftId = c.draftId;
+    this.db.transaction(() => {
+      this.write(row);
+      this.ledger.receipt(c, "accepted");
     });
+    await this.build(row, signal, () => {});
+  }
+  async cancelDraft(c: Extract<Command, { type: "cancel_prepare_copy" }>, scheduler: Scheduler) {
+    const job = this.preparing.get(c.draftId);
+    job?.abort.abort();
+    // Do not wait for the builder while holding the lock it needs to unwind.
+    if (job) await job.pending.catch(() => {});
+    this.db.transaction(() => {
+      for (const row of this.db.all("copies")) {
+        if (!row.draft || row.draftId !== c.draftId || row.workspace.state === "removed") continue;
+        row.invalidated = true;
+        this.write(row);
+      }
+    });
+    await this.cleanup(scheduler, true, c.draftId);
+    return this.db.transaction(() => this.ledger.receipt(c, "done"));
+  }
+  async create(
+    command: Extract<Command, { type: "create" }>,
+    root: string,
+    enqueue: (root: string, prepared?: string) => Receipt,
+  ) {
+    const requested = command.copy;
+    if (requested?.fromTaskId) {
+      const task = this.ledger.task(requested.fromTaskId);
+      if (
+        requested.base ||
+        requested.setupPlanId ||
+        requested.draftId ||
+        command.batchId ||
+        task.sideOf ||
+        task.workspace.kind !== "copy" ||
+        !sameRoot(task.projectDir, root) ||
+        this.runtime.changing.has(task.taskId)
+      )
+        throw new Error("invalid_copy");
+      await this.ready(this.owned(task.taskId));
+      return enqueue(root);
+    }
+    if (!requested || requested.base || !this.settings.copies.prepareWhileTyping)
+      return enqueue(root);
+    // If Send races the first snapshot, let the same build finish first.
+    // Wait outside serialized() so the builder can still acquire the project lock.
+    await this.preparing
+      .get(requested.draftId ?? pathKey(command.projectDir))
+      ?.pending.catch(() => {});
+    return this.serialized(root, async () => {
+      const draft = this.db
+        .all("copies")
+        .find(
+          (r) =>
+            r.draft &&
+            !r.invalidated &&
+            r.draftId === requested.draftId &&
+            r.workspace.state === "ready" &&
+            sameRoot(r.projectDir, root),
+        );
+      if (
+        draft?.baseline &&
+        !draft.removing &&
+        !this.runtime.changing.has(draft.taskId) &&
+        Date.now() - draft.lastUsedAt < 300000 &&
+        sameRoot(dirname(dirname(draft.workDir)), copyDirectory(this.dir, root).root)
+      ) {
+        const valid = await this.validDraft(draft).catch(() => false);
+        if (
+          valid &&
+          !this.runtime.changing.has(draft.taskId) &&
+          !this.record(draft.workDir)?.invalidated
+        )
+          return enqueue(root, draft.workDir);
+      }
+      return enqueue(root);
+    });
+  }
+  private async validDraft(row: CopyRecord) {
+    if (!row.baseline) return false;
+    await this.original(row);
+    const work = await this.runtime.snapshots(row.workDir);
+    return reusableDraft(row, this.runtime.git, this.runtime.max(), await work.get(row.baseline));
   }
   // A task that carries on another one's work needs the files that work is about.
   share(task: Task, source: Task) {
+    if (this.runtime.changing.has(source.taskId) || !sameRoot(source.projectDir, task.projectDir))
+      throw new Error("task_busy");
     this.checkTask(source);
     task.workspace = source.workspace;
     task.workDir = source.workDir;
   }
-  start(task: Task, command: Command, old?: Task) {
-    if (command.type === "create") this.assign(task, command.copy);
-    else if (old && old.taskId !== task.taskId) this.share(task, old);
+  start(task: Task, command: Command, old?: Task, prepared?: string) {
+    if (old && old.taskId !== task.taskId) this.share(task, old);
+    else if (command.type === "create" && prepared) {
+      const candidate = this.record(prepared);
+      if (
+        !candidate?.draft ||
+        candidate.invalidated ||
+        candidate.draftId !== command.copy?.draftId ||
+        candidate.removing ||
+        candidate.workspace.state !== "ready" ||
+        !sameRoot(candidate.projectDir, task.projectDir)
+      )
+        throw new Error("invalid_copy");
+      candidate.taskId = task.taskId;
+      candidate.draft = undefined;
+      candidate.draftId = undefined;
+      task.workspace = candidate.workspace;
+      task.workDir = prepared;
+      this.write(candidate);
+    } else if (command.type === "create" && command.copy?.fromTaskId) {
+      const source = this.ledger.task(command.copy.fromTaskId);
+      if (
+        source.sideOf ||
+        source.workspace.kind !== "copy" ||
+        source.workspace.state !== "ready" ||
+        !sameRoot(source.projectDir, task.projectDir)
+      )
+        throw new Error("invalid_copy");
+      this.share(task, source);
+    } else if (command.type === "create") this.assign(task, command.copy);
     else this.checkTask(task);
     const row = this.record(task.workDir);
     if (row) {
@@ -252,7 +519,8 @@ export class Copies {
     if (task.workspace?.kind !== "copy") return;
     const row = this.record(task.workDir);
     if (!row || row.workspace.state === "removed" || row.removing) throw new Error("copy_removed");
-    if (row.workspace.state === "preparing") throw new Error("task_busy");
+    if (row.workspace.state === "preparing" || row.restoring || row.draft)
+      throw new Error("task_busy");
     if (!sameRoot(row.projectDir, task.projectDir)) throw new Error("invalid_copy");
     if (row.recoveryPending) throw new Error("recovery_pending");
   }
@@ -267,7 +535,12 @@ export class Copies {
     if (!valid) throw new Error("folder_missing");
   }
   async check(row: CopyRecord) {
-    if (row.removing || row.workspace.state === "removed" || row.workspace.state === "preparing")
+    if (
+      row.restoring ||
+      row.removing ||
+      row.workspace.state === "removed" ||
+      row.workspace.state === "preparing"
+    )
       return;
     await this.original(row);
     const valid = await verifyCopy(row, this.runtime.git).then(
@@ -276,7 +549,8 @@ export class Copies {
     );
     const state = valid ? "ready" : "missing";
     const current = this.record(row.workDir);
-    if (!current || current.removing || current.workspace.state === "removed") return;
+    if (!current || current.removing || current.workspace.state === "removed" || !current.baseline)
+      return;
     if (current.workspace.state !== state) {
       current.workspace.state = state;
       this.db.transaction(() => this.publish(current));
@@ -285,7 +559,14 @@ export class Copies {
   }
   async owner(root: string) {
     const row = this.record(root);
-    if (!row || !(await this.check(row).catch(() => undefined))) return;
+    if (
+      !row ||
+      row.draft ||
+      this.runtime.changing.has(row.taskId) ||
+      !(await this.check(row).catch(() => undefined)) ||
+      this.runtime.changing.has(row.taskId)
+    )
+      return;
     return row.projectDir;
   }
   async project(project: Project) {
@@ -310,9 +591,18 @@ export class Copies {
   async startup() {
     for (const row of this.db.all("copies")) {
       try {
+        // A renderer's draft ID never survives restarting the app.
+        if (row.draftId && row.draft && !row.invalidated) {
+          row.invalidated = true;
+          this.db.transaction(() => this.write(row));
+        }
         if (!this.ledger.project(row.projectDir).trusted) continue;
-        if (row.workspace.state === "preparing" || row.removing) await this.discard(row);
-        else await this.check(row);
+        await this.serialized(row.projectDir, async () => {
+          if (row.workspace.state === "preparing") await this.discard(row);
+          else if (!row.removing) await this.check(row);
+        });
+        // Approved removals resume in cleanup, under the normal reservation
+        // and the same usage checks as a new removal.
       } catch {
         // Unavailable media and uncertain ownership must survive a restart.
       }
@@ -338,45 +628,59 @@ export class Copies {
     if (task.workspace?.kind !== "copy" || task.workspace.state !== "preparing") return task;
     const row = this.owned(taskId);
     const cancel = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal;
-    try {
-      const checkpoint = () => this.db.transaction(() => this.write(row));
-      const plan = await this.serialized(row.projectDir, async () => {
+    await this.build(row, cancel, this.ledger.progress(taskId, task.turnId));
+    return this.ledger.task(taskId);
+  }
+  private async build(
+    row: CopyRecord,
+    cancel: AbortSignal,
+    progress: (step: SnapshotProgress) => void,
+  ) {
+    return this.serialized(row.projectDir, async () => {
+      try {
+        const checkpoint = () => this.db.transaction(() => this.write(row));
         cancel.throwIfAborted();
         await this.original(row);
-        return materialize(
+        const plan = await materialize(
           row,
           this.runtime.git,
           this.runtime.max(),
           row.workspace.base,
           cancel,
           checkpoint,
-          this.ledger.progress(taskId, task.turnId),
+          progress,
         );
-      });
-      row.include = plan.include;
-      checkpoint();
-      const store = await this.runtime.snapshots(row.workDir);
-      const baseline = await store.take({ signal: cancel });
-      if (baseline.skipped.some((s) => s.path !== ".git" || !row.tree))
-        throw new Error("unsupported");
-      await this.original(row);
-      await verifyCopy(row, this.runtime.git);
-      cancel.throwIfAborted();
-      row.baseline = baseline.id;
-      row.workspace = {
-        ...row.workspace,
-        state: "ready",
-        method: row.tree ? "worktree" : "files",
-        branch: row.tree?.branch,
-        base: plan.base,
-        leftOut: plan.leftOut,
-      };
-      this.db.transaction(() => this.publish(row));
-      return this.ledger.task(taskId);
-    } catch (error) {
-      await this.serialized(row.projectDir, () => this.discard(row)).catch(() => {});
-      throw new CopyError(errorCode(error));
-    }
+        row.include = plan.include;
+        checkpoint();
+        const store = await this.runtime.snapshots(row.workDir);
+        const baseline = await store.take({ signal: cancel });
+        if (baseline.skipped.some((s) => s.path !== ".git" || !row.tree))
+          throw new Error("unsupported");
+        await this.original(row);
+        await verifyCopy(row, this.runtime.git);
+        cancel.throwIfAborted();
+        if (
+          row.draft &&
+          !(await reusableDraft(row, this.runtime.git, this.runtime.max(), baseline))
+        )
+          throw new Error("source_changed");
+        cancel.throwIfAborted();
+        row.baseline = baseline.id;
+        row.latest = { id: baseline.id, at: Date.now() };
+        row.workspace = {
+          ...row.workspace,
+          state: "ready",
+          method: row.tree ? "worktree" : "files",
+          branch: row.tree?.branch,
+          base: plan.base,
+          leftOut: plan.leftOut,
+        };
+        this.db.transaction(() => this.publish(row));
+      } catch (error) {
+        await this.discard(row).catch(() => {});
+        throw new CopyError(errorCode(error));
+      }
+    });
   }
   async ready(row: CopyRecord) {
     if (!(await this.check(row)))
@@ -389,14 +693,30 @@ export class Copies {
     for (const id of ids) released.add(id);
     this.db.put("snapshotReleases", key, [...released]);
   }
-  private async discard(row: CopyRecord) {
+  private async discard(row: CopyRecord, guard?: () => void) {
+    if (!row.baseline && !row.removing && row.directoryId) {
+      try {
+        await this.original(row);
+        await approveIncomplete(row, this.runtime.git, this.runtime.max());
+      } catch {
+        row.workspace.state = "missing";
+        this.db.transaction(() => this.publish(row));
+        return;
+      }
+    }
     if (row.containerId)
-      await disposeCopy(row, this.runtime.git, () => this.db.transaction(() => this.write(row)));
+      await disposeCopy(
+        row,
+        this.runtime.git,
+        () => this.db.transaction(() => this.write(row)),
+        guard,
+      );
     row.approved = undefined;
+    row.approvedDirs = undefined;
     row.removing = false;
     row.workspace.state = "removed";
     this.db.transaction(() => {
-      if (row.baseline) this.releaseSnapshots(row.workDir, [row.baseline]);
+      if (!this.tasks(row).length) this.releaseSnapshots(row.workDir, this.ids(row));
       this.publish(row);
     });
   }
@@ -424,28 +744,39 @@ export class Copies {
   private included(row: CopyRecord, expected: Snapshot) {
     return new Set([...(row.include ?? []), ...expected.files.map((f) => f.path)]);
   }
-  private async unsaved(row: CopyRecord, forRemoval = false) {
-    if (row.workspace.state !== "ready" || row.removing || row.recoveryPending) return true;
+  private async status(
+    row: CopyRecord,
+    forRemoval = false,
+  ): Promise<NonNullable<CopyInfo["status"]>> {
+    if (row.workspace.state !== "ready" || row.removing || row.recoveryPending || row.restoring)
+      return "unknown";
     await this.ready(row);
-    if (await copyGitChanged(row, this.runtime.git)) return true;
+    if (await copyGitChanged(row, this.runtime.git)) return "unsaved";
     const work = await this.runtime.snapshots(row.workDir);
     const original = await this.runtime.snapshots(row.projectDir);
     const expected = await this.expected(row, work, original);
     const include = this.included(row, expected);
     const target = await work.view({ include, localLinksOnly: true });
     const dirs = new Set(target.directories);
-    if (target.skipped.some((s) => s.path !== ".git" || !row.tree)) return true;
+    if (target.skipped.some((s) => s.reason !== "ignored")) return "unknown";
+    if (target.skipped.some((s) => s.path !== ".git" || !row.tree)) return "unsaved";
     // An ignored file or a new empty folder can be the user's only copy.
     for (const item of [...target.files, ...expected.files]) {
       const parts = item.path.split("/");
       for (let i = 1; i < parts.length; i++) dirs.delete(parts.slice(0, i).join("/"));
     }
     for (const dir of expected.initial.directories ?? []) dirs.delete(dir);
-    if (dirs.size) return true;
-    if (forRemoval) row.approved = target.files.map((item) => [item.path, item.stamp ?? ""]);
-    if (!copyChanges(expected, target).changes.length) return false;
+    if (dirs.size) return "unsaved";
+    if (forRemoval) {
+      row.approved = target.files.map((item) => [item.path, item.stamp ?? ""]);
+      row.approvedDirs = target.directories;
+    }
+    if (!copyChanges(expected, target).changes.length)
+      return row.stack.length ? "returned" : "unchanged";
     const view = await original.view({ include });
-    return putBackPreview(expected, target, view).files.some((file) => !file.same);
+    if (view.skipped.some((s) => s.reason !== "ignored")) return "unknown";
+    if (putBackPreview(expected, target, view).files.some((file) => !file.same)) return "unsaved";
+    return "returned";
   }
   changed(task: Task) {
     if (task.workspace?.kind !== "copy" || !task.workspace.putBackAt) return;
@@ -455,10 +786,51 @@ export class Copies {
     task.workspace = row.workspace;
     this.publish(row);
   }
+  private policy(row: CopyRecord) {
+    const owner = this.tasks(row).find((t) => !t.sideOf)?.taskId ?? row.taskId;
+    return effectiveSettings(this.settings, row.projectDir, owner).cleanup;
+  }
+  private retain(row: CopyRecord, state: CopyInfo["status"]) {
+    if (row.draft) return false;
+    const policy = this.policy(row);
+    return (
+      (state === "returned" && policy.keepReturned) ||
+      (state === "unchanged" && policy.keepUnchanged)
+    );
+  }
+  private protected(row: CopyRecord, tasks = this.tasks(row)): CopyInfo["keep"] {
+    if (row.restoring || row.removing || row.recoveryPending) return "interrupted";
+    if (row.workspace.state === "preparing") return "preparing";
+    const parents = busyParents(this.db.all("tasks"), this.runtime.changing);
+    if (tasks.some((t) => parents.has(t.taskId))) return "busy";
+    if (tasks.filter((t) => !t.sideOf).length > 1) return "shared";
+    if (
+      this.runtime.inUse?.(row.workDir) ||
+      tasks.some(
+        (t) =>
+          busy(t) ||
+          t.state === "login_required" ||
+          t.planReady ||
+          t.goal?.state === "active" ||
+          t.recording ||
+          t.autoResume ||
+          this.ledger.queue(t.taskId).length,
+      )
+    )
+      return "busy";
+    if (!this.ledger.project(row.projectDir).trusted || row.workspace.state !== "ready")
+      return "offline";
+  }
+  private ensureUnused(row: CopyRecord) {
+    const keep = this.protected(row.removing ? { ...row, removing: false } : row);
+    if (keep === "shared") throw new Error("shared_copy");
+    if (keep) throw new Error("project_busy");
+  }
   private async list(): Promise<CopyInfo[]> {
     const result: CopyInfo[] = [];
     for (const row of this.db.all("copies")) {
-      if (row.workspace.state === "removed") continue;
+      if (row.workspace.state === "removed" || (row.draft && row.workspace.state === "preparing"))
+        continue;
       const { taskId, projectDir, workDir, lastUsedAt } = row;
       const info: CopyInfo = {
         taskId,
@@ -467,11 +839,20 @@ export class Copies {
         method: row.workspace.method,
         lastUsedAt,
         unsaved: true,
+        status: "unknown",
+        keep: this.protected(row),
+        settledAt: this.tasks(row).find((t) => !t.sideOf && t.box === "settled")?.settledAt,
       };
       try {
         await this.ready(row);
         info.bytes = await copyBytes(workDir);
-        info.unsaved = await this.unsaved(row);
+        info.status = await this.status(row);
+        info.unsaved = info.status === "unknown" || info.status === "unsaved";
+        info.keep =
+          this.protected(row) ?? (this.retain(row, info.status) ? "protected" : undefined);
+        if (!info.keep && info.status === "unsaved" && !row.draft)
+          info.cache = await copyCache(row, this.runtime.git);
+        if (row.draft && !info.unsaved) continue;
         if (info.unsaved && row.workspace.putBackAt) {
           const current = this.record(workDir);
           if (
@@ -491,6 +872,18 @@ export class Copies {
   }
   async query(q: CopyQuery, scheduler: Scheduler): Promise<Response> {
     if (q.type === "copies") return { type: q.type, copies: await this.list() };
+    if (q.type === "project_advice") {
+      const root = await scheduler.trusted(await canonical(q.projectDir));
+      this.protectProject(root);
+      return { type: q.type, advice: await readAdvice(root) };
+    }
+    if (q.type === "restore_copy_preview") {
+      const row = this.owned(q.taskId);
+      return this.serialized(row.projectDir, async () => ({
+        type: q.type,
+        ...(await this.restorePreview(this.owned(q.taskId))),
+      }));
+    }
     if (q.type === "copy_options") {
       const root = await scheduler.trusted(await canonical(q.projectDir));
       this.protectProject(root);
@@ -518,6 +911,93 @@ export class Copies {
       ...putBackPreview(expected, target, await original.view({ include })),
     };
   }
+  private peers(row: CopyRecord, batchId: string, taskId: string) {
+    return this.db
+      .all("tasks")
+      .filter(
+        (t) =>
+          !t.sideOf &&
+          t.taskId !== taskId &&
+          t.batchId === batchId &&
+          sameRoot(t.projectDir, row.projectDir),
+      );
+  }
+  private canSettle(task: Task, peer: Peer) {
+    return (
+      task.box === "active" &&
+      task.state === "completed" &&
+      !task.planReady &&
+      task.goal?.state !== "active" &&
+      !task.folderMissing &&
+      task.workspace.kind === "copy" &&
+      task.workspace.state === "ready" &&
+      !task.workspace.putBackAt &&
+      task.turnId === peer.turnId &&
+      task.updatedAt === peer.updatedAt &&
+      !this.runtime.changing.has(task.taskId) &&
+      !busyParents(this.db.all("tasks"), this.runtime.changing).has(task.taskId) &&
+      !this.ledger.queue(task.taskId).length
+    );
+  }
+  private confirmPick(row: CopyRecord, command: Extract<Command, { type: "put_back" }>) {
+    const pick = command.pick;
+    if (!pick) return;
+    const chosen = this.ledger.task(command.taskId);
+    const others = this.peers(row, pick.batchId, command.taskId).filter((t) => t.box === "active");
+    const selected = new Map(pick.peers.map((p) => [p.taskId, p]));
+    if (
+      chosen.batchId !== pick.batchId ||
+      chosen.box !== "active" ||
+      chosen.state !== "completed" ||
+      chosen.planReady ||
+      selected.size !== others.length ||
+      selected.size !== pick.peers.length ||
+      others.some(
+        (t) => !selected.has(t.taskId) || !this.canSettle(t, selected.get(t.taskId) as Peer),
+      )
+    )
+      throw new Error("source_changed");
+  }
+  // Called in exactly the transaction publishing both the receipt and the
+  // workspace. A replay can never settle an unrelated or newly active peer.
+  private movePeers(row: CopyRecord, record: PutBackRecord, settle: boolean, peers?: Peer[]) {
+    const moves: PeerMove[] = [];
+    if (!record.batchId) return moves;
+    const current = new Map(
+      this.peers(row, record.batchId, record.taskId).map((t) => [t.taskId, t]),
+    );
+    const wanted = settle
+      ? (peers ?? [])
+      : record.settled.map((taskId) => ({ taskId, turnId: "", updatedAt: 0 }));
+    for (const peer of wanted) {
+      const t = current.get(peer.taskId);
+      if (
+        !t ||
+        (settle
+          ? !this.canSettle(t, peer)
+          : t.box !== "settled" ||
+            t.settledByPutBack !== record.id ||
+            busy(t) ||
+            this.runtime.changing.has(t.taskId))
+      ) {
+        if (settle) record.unchangedPeers.push(peer.taskId);
+        continue;
+      }
+      const now = Date.now();
+      moves.push({ id: t.taskId, turnId: t.turnId, before: t.settledAt, after: now });
+      if (settle) record.settled.push(t.taskId);
+      this.ledger.saveTask(
+        {
+          ...t,
+          box: settle ? "settled" : "active",
+          settledByPutBack: settle ? record.id : undefined,
+          settledAt: settle ? now : undefined,
+        },
+        now,
+      );
+    }
+    return moves;
+  }
   recordRestore(
     command: Extract<Command, { type: "put_back" | "undo_put_back" }>,
     journal: Journal,
@@ -527,28 +1007,97 @@ export class Copies {
     this.db.transaction(() => {
       if (direction === "finish" && row.applied?.id !== journal.id) {
         const previous = command.type === "undo_put_back" ? row.stack.pop() : undefined;
-        row.applied = { id: journal.id, previous, previousAt: row.workspace.putBackAt };
-        if (command.type === "put_back" && journal.paths.length) row.stack.push(journal);
+        const applied = {
+          id: journal.id,
+          previous,
+          previousAt: row.workspace.putBackAt,
+          moves: [] as PeerMove[],
+        };
+        row.applied = applied;
+        if (command.type === "put_back" && journal.paths.length) {
+          const batchId = command.pick?.batchId ?? this.db.get("tasks", command.taskId)?.batchId;
+          const record: PutBackRecord = {
+            id: journal.id,
+            taskId: command.taskId,
+            batchId,
+            peers: batchId
+              ? [
+                  ...new Set([
+                    ...this.peers(row, batchId, command.taskId).map((t) => t.taskId),
+                    ...(command.pick?.peers.map((p) => p.taskId) ?? []),
+                  ]),
+                ]
+              : undefined,
+            at: Date.now(),
+            written: journal.written ?? journal.paths.length,
+            partial: !journal.completeCopy,
+            settled: [],
+            unchangedPeers: [],
+          };
+          applied.moves = this.movePeers(row, record, true, command.pick?.peers);
+          row.stack.push({ ...journal, record });
+        }
+        if (previous?.record) applied.moves = this.movePeers(row, previous.record, false);
         row.workspace.putBackAt =
           command.type === "put_back" && journal.completeCopy ? Date.now() : undefined;
       } else if (direction === "rollback" && row.applied?.id === journal.id) {
-        if (command.type === "put_back" && journal.paths.length) row.stack.pop();
+        const record =
+          command.type === "put_back"
+            ? journal.paths.length
+              ? row.stack.pop()?.record
+              : undefined
+            : row.applied.previous?.record;
+        if (record)
+          for (const move of row.applied.moves ?? []) {
+            const task = this.db.get("tasks", move.id);
+            if (
+              !task ||
+              task.turnId !== move.turnId ||
+              task.updatedAt !== move.after ||
+              busy(task) ||
+              task.batchId !== record.batchId ||
+              !sameRoot(task.projectDir, row.projectDir)
+            )
+              continue;
+            if (
+              command.type === "put_back"
+                ? task.settledByPutBack !== record.id
+                : task.box !== "active"
+            )
+              continue;
+            this.ledger.saveTask({
+              ...task,
+              box: move.before === undefined ? "active" : "settled",
+              settledAt: move.before,
+              settledByPutBack: move.before === undefined ? undefined : record.id,
+            });
+          }
         if (row.applied.previous) row.stack.push(row.applied.previous);
         row.workspace.putBackAt = row.applied.previousAt;
         row.applied = undefined;
       }
+      row.workspace.lastPutBack = row.stack.at(-1)?.record;
       row.lastUsedAt = Date.now();
       row.workspace.canUndoPutBack = row.stack.length > 0;
       this.publish(row);
-      this.ledger.receipt(command, direction === "finish" ? "done" : "interrupted");
+      const putBack =
+        command.type === "put_back"
+          ? journal.paths.length
+            ? row.workspace.lastPutBack
+            : undefined
+          : row.applied?.previous?.record;
+      this.ledger.receipt(
+        command,
+        direction === "finish" ? "done" : "interrupted",
+        direction === "finish" && putBack ? { putBack } : {},
+      );
     });
   }
-  private async transfer(
-    row: CopyRecord,
-    command: Exclude<CopyCommand, { type: "remove_copy" }>,
-    scheduler: Scheduler,
-  ) {
+  private async transfer(row: CopyRecord, command: TransferCommand, scheduler: Scheduler) {
     const { projectDir, workDir } = row;
+    if (command.type === "put_back") this.confirmPick(row, command);
+    else if (command.putBackId && command.putBackId !== row.stack.at(-1)?.id)
+      throw new Error("source_changed");
     await scheduler.trusted(projectDir);
     await scheduler.discardProject(projectDir);
     await scheduler.discardProject(workDir);
@@ -568,6 +1117,7 @@ export class Copies {
       const expected = await this.expected(row, work, original);
       options.include = this.included(row, expected);
       const target = await work.take({ include: options.include, localLinksOnly: true });
+      if (task) this.db.transaction(() => this.remember(task, target.id));
       if (
         target.skipped.some((s) => s.reason !== "ignored") &&
         command.type === "put_back" &&
@@ -609,31 +1159,220 @@ export class Copies {
       );
     }
   }
-  private async remove(row: CopyRecord, scheduler: Scheduler, force = false) {
-    if (row.workspace.state === "removed") return;
-    if (row.removing) {
-      await this.original(row);
-      return this.serialized(row.projectDir, () => this.discard(row));
+  private ids(row: CopyRecord) {
+    const ids = new Set<string>();
+    if (row.baseline) ids.add(row.baseline);
+    if (row.latest) ids.add(row.latest.id);
+    for (const task of this.tasks(row))
+      for (const record of this.db.all("turns", task.taskId)) {
+        if (record.turn.before) ids.add(record.turn.before);
+        if (record.turn.after) ids.add(record.turn.after);
+        for (const journal of record.undoStack ?? []) {
+          ids.add(journal.target);
+          ids.add(journal.backup);
+        }
+      }
+    return [...ids];
+  }
+  private async restorePreview(row: CopyRecord): Promise<CopyRestore> {
+    await this.original(row);
+    const tasks = this.tasks(row);
+    if (!tasks.length || row.draft || row.workspace.state === "preparing")
+      throw new Error("invalid_copy");
+    const found = await locateCopy(row, this.runtime.git, row.workspace.state === "removed");
+    const interrupted =
+      row.restoring && found.cause !== "found" && found.cause !== "moved"
+        ? row.restoring
+        : undefined;
+    const result: CopyRestore = {
+      cause: interrupted ? "interrupted" : found.cause,
+      action: "none",
+      version: "",
+      path: interrupted?.target.workDir ?? found.path,
+      tasks: tasks.filter((t) => !t.sideOf).length,
+      files: 0,
+      skipped: [],
+      stage: interrupted?.stage,
+    };
+    if (!row.removing && !row.recoveryPending) {
+      if (result.cause === "moved" || result.cause === "found") result.action = "reconnect";
+      else if (["removed", "lost", "interrupted"].includes(result.cause)) {
+        try {
+          const archive = await Snapshots.archived({
+            root: row.workDir,
+            dataDir: join(this.runtime.data, "snapshots"),
+            gitPath: this.runtime.git,
+          });
+          const fallback = tasks
+            .flatMap((t) => this.db.all("turns", t.taskId).map((r) => r.turn))
+            .filter((t) => t.after)
+            .sort((a, b) => (b.endedAt ?? b.startedAt) - (a.endedAt ?? a.startedAt))[0];
+          const id = row.restoring?.id ?? row.latest?.id ?? fallback?.after ?? row.baseline;
+          if (id && row.baseline) {
+            await archive.get(row.baseline);
+            const snapshot = await archive.get(id);
+            result.snapshot = id;
+            result.savedAt = row.latest?.at ?? fallback?.endedAt;
+            result.files = snapshot.files.length;
+            result.skipped = snapshot.skipped.map((f) => f.path);
+            result.action = "snapshot";
+          }
+        } catch {
+          /* An unreadable archive cannot authorize a fresh start. */
+        }
+      }
     }
+    result.version = createHash("sha256")
+      .update(
+        JSON.stringify([
+          row.token,
+          row.projectDir,
+          this.dir,
+          result,
+          tasks.map((t) => [t.taskId, t.turnId, t.workDir]),
+        ]),
+      )
+      .digest("hex");
+    return result;
+  }
+  private async restoreCopy(row: CopyRecord, version: string, scheduler: Scheduler, fresh = false) {
+    const preview = await this.restorePreview(row);
+    if (preview.version !== version || preview.action === "none") throw new Error("source_changed");
+    if (this.runtime.inUse?.(row.workDir)) throw new Error("project_busy");
     await scheduler.discardProject(row.workDir);
-    await this.ready(row);
+    if (fresh && !preview.stage) throw new Error("invalid_selection");
+    if (row.restoring && (fresh || preview.action === "reconnect")) {
+      // Keep an interrupted attempt intact, including any edits made since.
+      row.unfinished ??= [];
+      row.unfinished.push(row.restoring.target.workDir);
+      row.restoring = undefined;
+    }
+    if (preview.action === "reconnect") {
+      await reconnectCopy(row, this.runtime.git, preview.path);
+      row.workspace.state = "ready";
+      row.lastUsedAt = Date.now();
+      this.db.transaction(() => this.publish(row));
+      return;
+    }
+    if (!preview.snapshot) throw new Error("invalid_recovery");
+    const token = randomUUID();
+    row.restoring ??= {
+      target: {
+        projectDir: row.projectDir,
+        token,
+        workDir: this.destination(row.projectDir, token),
+      },
+      id: preview.snapshot,
+      stage: "folder",
+    };
+    const progress = row.restoring;
+    const checkpoint = () => this.db.transaction(() => this.write(row));
+    checkpoint();
+    const target = progress.target;
+    await startRebuild(target, checkpoint);
+    if (!target.directoryId) throw new Error("invalid_copy");
+    progress.stage = "files";
+    checkpoint();
+    const store = await Snapshots.open({
+      root: target.workDir,
+      dataDir: join(this.runtime.data, "snapshots"),
+      gitPath: this.runtime.git,
+      requireCanonical: true,
+      maxBytes: this.runtime.max(),
+    });
+    const ids = this.ids(row);
+    await store.importStored(row.workDir, new Set([...ids, progress.id]));
+    await store.rebuildCopy(progress.id, target.directoryId, () =>
+      this.shutdown.signal.throwIfAborted(),
+    );
+    progress.stage = "verify";
+    checkpoint();
+    await this.original(row);
+    await verifyCopy(target, this.runtime.git);
+    const next: CopyRecord = {
+      ...row,
+      token: target.token,
+      workDir: target.workDir,
+      containerId: target.containerId,
+      directoryId: target.directoryId,
+      storageId: target.storageId,
+      tree: undefined,
+      restoring: undefined,
+      approved: undefined,
+      removing: false,
+      lastUsedAt: Date.now(),
+      workspace: {
+        ...row.workspace,
+        state: "ready",
+        method: "files",
+        branch: undefined,
+        putBackAt: undefined,
+      },
+    };
+    this.db.transaction(() => {
+      const tasks = this.tasks(row);
+      this.db.remove("copies", pathKey(row.workDir));
+      this.write(next);
+      for (const task of tasks) {
+        task.workDir = next.workDir;
+        task.workspace = next.workspace;
+        task.permission = "ask";
+        task.folderMissing = false;
+        resetSession(this.ledger, task, "history");
+        this.ledger.saveTask(task);
+      }
+    });
+  }
+  private async remove(row: CopyRecord, scheduler: Scheduler, force = false, cleanup = false) {
+    if (row.workspace.state === "removed") return;
     await this.serialized(row.projectDir, async () => {
-      if (!force && (await this.unsaved(row, true))) throw new Error("unsaved_copy");
+      const current = this.record(row.workDir);
+      if (!current || current.taskId !== row.taskId || current.workspace.state === "removed")
+        return;
+      if (row.removing) {
+        await this.original(row);
+        this.ensureUnused(row);
+        return this.discard(row, () => this.ensureUnused(row));
+      }
+      await scheduler.discardProject(row.workDir);
       await this.ready(row);
-      await this.discard(row);
+      let state: CopyInfo["status"];
+      const guard = () => {
+        this.ensureUnused(row);
+        if (cleanup && this.retain(row, state)) throw new Error("protected_copy");
+        if (!this.ledger.project(row.projectDir).trusted) throw new Error("untrusted_project");
+      };
+      guard();
+      state = force ? undefined : await this.status(row, true);
+      if (state === "unsaved" || state === "unknown" || (row.draft && state !== "unchanged"))
+        throw new Error("unsaved_copy");
+      if (cleanup && this.retain(row, state)) throw new Error("protected_copy");
+      if (!force && this.tasks(row).length) {
+        const work = await this.runtime.snapshots(row.workDir);
+        const last = await work.take({
+          include: new Set(row.approved?.map(([path]) => path)),
+          localLinksOnly: true,
+        });
+        if (last.skipped.some((s) => s.path !== ".git" || !row.tree))
+          throw new Error("unsaved_copy");
+        row.latest = { id: last.id, at: Date.now() };
+      }
+      await this.ready(row);
+      guard();
+      await this.discard(row, guard);
     });
   }
   private assertIdle(row: CopyRecord, original: boolean) {
     if (this.ledger.project(row.projectDir).recoveryPending || row.recoveryPending)
       throw new Error("recovery_pending");
+    const tasks = this.db.all("tasks");
+    const parents = busyParents(tasks, this.runtime.changing);
     if (
-      this.db
-        .all("tasks")
-        .some(
-          (t) =>
-            (busy(t) || this.runtime.changing.has(t.taskId)) &&
-            (overlaps(t.workDir, row.workDir) || (original && overlaps(t.workDir, row.projectDir))),
-        )
+      tasks.some(
+        (t) =>
+          (busy(t) || this.runtime.changing.has(t.taskId) || parents.has(t.taskId)) &&
+          (overlaps(t.workDir, row.workDir) || (original && overlaps(t.workDir, row.projectDir))),
+      )
     )
       throw new Error("project_busy");
   }
@@ -642,14 +1381,31 @@ export class Copies {
     const ids: string[] = [];
     try {
       const row = this.owned(command.taskId);
-      const original = command.type !== "remove_copy";
+      const original =
+        command.type === "put_back" ||
+        command.type === "undo_put_back" ||
+        command.type === "clean_copy_cache";
       this.assertIdle(row, original);
       unlock = scheduler.reserve(row.workDir, false, original ? row.projectDir : undefined);
-      ids.push(...this.tasks(row).map((t) => t.taskId));
+      ids.push(...new Set([row.taskId, ...this.tasks(row).map((t) => t.taskId)]));
       for (const id of ids) this.runtime.changing.add(id);
       this.db.transaction(() => this.ledger.receipt(command, "accepted"));
       if (command.type === "remove_copy") {
-        await this.remove(row, scheduler, command.force);
+        if (command.cleanup && command.force) throw new Error("invalid_selection");
+        await this.remove(row, scheduler, command.force, command.cleanup);
+        return this.db.transaction(() => this.ledger.receipt(command, "done"));
+      }
+      if (command.type === "restore_copy" || command.type === "clean_copy_cache") {
+        await this.serialized(row.projectDir, async () => {
+          if (command.type === "restore_copy")
+            return this.restoreCopy(row, command.version, scheduler, command.fresh);
+          await this.ready(row);
+          this.ensureUnused(row);
+          await copyCache(row, this.runtime.git, {
+            version: command.version,
+            guard: () => this.ensureUnused(row),
+          });
+        });
         return this.db.transaction(() => this.ledger.receipt(command, "done"));
       }
       return await this.serialized(row.projectDir, () => this.transfer(row, command, scheduler));
@@ -662,15 +1418,26 @@ export class Copies {
       unlock?.();
     }
   }
-  async cleanup(scheduler: Scheduler) {
-    const days = this.settings.removeAfterDays;
+  private expired(row: CopyRecord, tasks: Task[]) {
+    if (row.draft) return row.invalidated || Date.now() - row.lastUsedAt >= 300000;
+    const policy = this.policy(row);
+    if (!tasks.length && policy.removeWithTask) return true;
+    const settled = tasks.find((t) => !t.sideOf && t.box === "settled");
+    const days = settled ? policy.removeSettledAfterDays : policy.removeAfterDays;
+    const from = settled ? settled.settledAt : row.lastUsedAt;
+    return !!days && from !== undefined && Date.now() - from >= days * 86400000;
+  }
+  async cleanup(scheduler: Scheduler, draftsOnly = false, draftId?: string) {
     for (const item of this.db.all("copies")) {
+      if (this.shutdown.signal.aborted) return;
+      if (draftsOnly && (!item.draft || (draftId && item.draftId !== draftId))) continue;
       let unlock: (() => void) | undefined;
       const ids: string[] = [];
       try {
         const row = this.record(item.workDir);
         if (
           !row ||
+          (draftsOnly && (!row.draft || (draftId && row.draftId !== draftId))) ||
           !this.ledger.project(row.projectDir).trusted ||
           row.workspace.state === "removed"
         )
@@ -678,15 +1445,14 @@ export class Copies {
         this.assertIdle(row, false);
         const tasks = this.tasks(row);
         if (
-          !row.removing &&
-          !(this.settings.removeWithTask && !tasks.length) &&
-          (!days || Date.now() - row.lastUsedAt < days * 86400000)
+          row.restoring ||
+          (!row.removing && (this.protected(row, tasks) || !this.expired(row, tasks)))
         )
           continue;
         unlock = scheduler.reserve(row.workDir);
-        ids.push(...tasks.map((t) => t.taskId));
+        ids.push(...new Set([row.taskId, ...tasks.map((t) => t.taskId)]));
         for (const id of ids) this.runtime.changing.add(id);
-        await this.remove(row, scheduler);
+        await this.remove(row, scheduler, false, true);
       } catch {
         // A user edit, an interrupted restore or an unavailable volume wins.
       } finally {
@@ -697,18 +1463,38 @@ export class Copies {
   }
   deleting(task: Task) {
     const row = this.record(task.workDir);
-    if (row && (row.recoveryPending || this.ledger.project(row.projectDir).recoveryPending))
+    if (
+      row &&
+      (row.restoring || row.recoveryPending || this.ledger.project(row.projectDir).recoveryPending)
+    )
       throw new Error("recovery_pending");
   }
   async deleted(task: Task, scheduler: Scheduler) {
     const row = this.record(task.workDir);
-    if (!row || this.tasks(row).length || !this.settings.removeWithTask) return;
-    await this.remove(row, scheduler).catch(() => {});
+    if (!row) return;
+    const remaining = this.tasks(row);
+    if (remaining.length) {
+      const next = remaining.find((t) => !t.sideOf);
+      if (next && row.taskId === task.taskId) {
+        row.taskId = next.taskId;
+        this.db.transaction(() => this.write(row));
+      }
+      return;
+    }
+    if (row.workspace.state === "removed")
+      this.db.transaction(() => this.releaseSnapshots(row.workDir, this.ids(row)));
+    if (!this.policy(row).removeWithTask || this.protected(row)) return;
+    await this.remove(row, scheduler, false, true).catch(() => {});
   }
   references(root: string, keep: Set<string>) {
     for (const row of this.db.all("copies")) {
-      if (sameRoot(row.workDir, root) && row.baseline && row.workspace.state !== "removed")
-        keep.add(row.baseline);
+      if (
+        sameRoot(row.workDir, root) &&
+        (row.workspace.state !== "removed" || this.tasks(row).length)
+      ) {
+        if (row.baseline) keep.add(row.baseline);
+        if (row.latest) keep.add(row.latest.id);
+      }
       if (!sameRoot(row.projectDir, root)) continue;
       for (const j of row.stack) {
         keep.add(j.backup);
@@ -722,7 +1508,13 @@ export class Copies {
   }
   async cleanStores(scheduler: Scheduler, clean: (root: string) => Promise<void>) {
     for (const row of this.db.all("copies")) {
-      if (row.recoveryPending || !this.ledger.project(row.projectDir).trusted) continue;
+      if (
+        row.restoring ||
+        row.workspace.state === "preparing" ||
+        row.recoveryPending ||
+        !this.ledger.project(row.projectDir).trusted
+      )
+        continue;
       let release: (() => void) | undefined;
       try {
         release = scheduler.reserve(row.workDir);
@@ -758,6 +1550,7 @@ export class Copies {
       }
       if (
         row.recoveryPending ||
+        row.restoring ||
         row.removing ||
         this.tasks(row).some((t) => !tasks.some((other) => other.taskId === t.taskId))
       )

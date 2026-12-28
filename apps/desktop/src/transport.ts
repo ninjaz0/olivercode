@@ -12,7 +12,17 @@ const Grants = z.strictObject({
 });
 export type Grants = z.infer<typeof Grants>;
 export const HostMessage = z.discriminatedUnion("type", [
-  z.strictObject({ type: z.literal("call"), id, call: Call, grants: Grants }),
+  z.strictObject({
+    type: z.literal("call"),
+    id,
+    call: Call.extend({ service: Call.shape.service.exclude(["secrets"]) }),
+    grants: Grants,
+  }),
+  z.strictObject({
+    type: z.literal("secret"),
+    id,
+    call: Call.extend({ service: z.literal("secrets") }),
+  }),
   VaultResult,
   z.strictObject({ type: z.literal("close") }),
 ]);

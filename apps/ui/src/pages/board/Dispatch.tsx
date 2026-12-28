@@ -7,6 +7,7 @@ import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { Confirm } from "../settings/Confirm.tsx";
 import { baseName, issue } from "../settings/operations.ts";
 import { permissionLabels, shared } from "../settings/text.ts";
@@ -38,8 +39,9 @@ export function Dispatch({
   const client = useClient();
   const { engine, shell } = client;
   const {
-    settings: { newTask, sendKey },
+    settings: { newTask },
   } = useSettings();
+  const keys = useKeys();
   const projects = useApp((s) => s.projects);
   const agents = useApp((s) => s.agents);
   const recentAgent = useApp((s) => {
@@ -220,16 +222,7 @@ export function Dispatch({
           draft.selection = [el.selectionStart ?? 0, el.selectionEnd ?? 0];
         }}
         onKeyDown={(e) => {
-          if (
-            e.key !== "Enter" ||
-            e.nativeEvent.isComposing ||
-            e.keyCode === 229 ||
-            e.repeat ||
-            e.shiftKey ||
-            e.altKey
-          )
-            return;
-          if ((e.ctrlKey || e.metaKey) !== (sendKey === "mod_enter")) return;
+          if (!keys.match(e.nativeEvent, "send")) return;
           e.preventDefault();
           e.stopPropagation();
           dispatch();

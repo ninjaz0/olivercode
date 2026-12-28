@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Agent, AgentEvent, AgentFactory } from "@olivercode/agents";
-import { AppSettings, type SmallUsage, type TextPurpose } from "@olivercode/contracts";
+import { AppSettings, type SmallUsage, type TextPurpose, textDay } from "@olivercode/contracts";
 import type { Ledger } from "./ledger.ts";
 import { modelPrice } from "./prices.ts";
 import { exhausted } from "./reminders.ts";
@@ -33,6 +33,7 @@ const outputLimit = {
   speech: 5000,
   suggestion: 160,
 };
+type Limits = AppSettings["textLimits"];
 type Models = AppSettings["textModels"];
 type Result = { source: "local" | "model"; text: string };
 type Job = {
@@ -95,6 +96,7 @@ export class TextJobs {
   private readonly factories: () => ReadonlyMap<string, AgentFactory>;
   private readonly timeout: number;
   private models: Models;
+  private limits: Limits;
   private generation = new AbortController();
   private closed = false;
   private tail = Promise.resolve();
@@ -105,14 +107,17 @@ export class TextJobs {
     factories: () => ReadonlyMap<string, AgentFactory>,
     models?: Models,
     timeout = 15000,
+    limits?: Limits,
   ) {
     this.ledger = ledger;
     this.root = root;
     this.factories = factories;
     this.models = AppSettings.shape.textModels.parse(models);
     this.timeout = timeout;
+    this.limits = AppSettings.shape.textLimits.parse(limits);
   }
-  configure(models: Models | undefined, replaced: boolean) {
+  configure(models: Models | undefined, replaced: boolean, limits?: Limits) {
+    if (limits) this.limits = AppSettings.shape.textLimits.parse(limits);
     const next = models === undefined ? this.models : AppSettings.shape.textModels.parse(models);
     if (replaced || !isDeepStrictEqual(next, this.models)) {
       this.generation.abort();
@@ -193,7 +198,7 @@ export class TextJobs {
     const result = this.tail
       .then(() => this.execute(job, key, signal))
       .then(
-        (value) => value ?? fallback,
+        (value) => (signal.aborted || job.valid?.() === false ? fallback : (value ?? fallback)),
         () => fallback,
       );
     this.pending.set(key, { job, result });
@@ -201,6 +206,17 @@ export class TextJobs {
       this.pending.delete(key);
     });
     return result;
+  }
+  private budget(purpose: TextPurpose, at: number) {
+    const { from, to } = textDay(at);
+    const bucket = `${from}/${to}/${purpose}`;
+    const db = this.ledger.db;
+    // On the first claim for a purpose, include any requests made by the
+    // earlier version, which kept only an aggregate UTC daily counter.
+    const used =
+      db.get("smallLimits", bucket) ??
+      db.smallJobs(from, to).filter((m) => m.purpose === purpose).length;
+    return { bucket, used, available: used < this.limits[purpose] };
   }
   private async execute(job: Job, key: string, signal: AbortSignal): Promise<Result | undefined> {
     if (signal.aborted || job.valid?.() === false) return;
@@ -210,8 +226,7 @@ export class TextJobs {
     const factory = this.factories().get(agentId)?.textOnly;
     if (!factory) return;
     const db = this.ledger.db;
-    const bucket = String(Math.floor(Date.now() / 86400000));
-    if ((db.get("smallLimits", bucket) ?? 0) >= 30) return;
+    if (!this.budget(job.purpose, Date.now()).available) return;
     const cwd = await mkdtemp(join(this.root, "text-"));
     const meter: JobMeter = { agentId, modelId, purpose: job.purpose, at: Date.now() };
     let agent: Agent | undefined;
@@ -243,7 +258,18 @@ export class TextJobs {
         if (failed) return;
         output += e.text;
         if (output.length > outputLimit[job.purpose] * 2) stop();
-      } else if (["approval", "question", "file", "tool", "plan", "plan_exit"].includes(e.type))
+      } else if (
+        [
+          "approval",
+          "question",
+          "file",
+          "tool",
+          "output",
+          "plan",
+          "plan_exit",
+          "child_updated",
+        ].includes(e.type)
+      )
         stop();
     };
     const valid = () => !signal.aborted && !failed && job.valid?.() !== false;
@@ -278,11 +304,16 @@ export class TextJobs {
         JSON.stringify(input),
       ].join("\n");
       // Claim before the only paid operation. A crash leaves an unknown count, not a retry.
-      db.transaction(() => {
+      charged = db.transaction(() => {
+        // Initialization can cross midnight or a settings change.
+        meter.at = Date.now();
+        const { bucket, used, available } = this.budget(job.purpose, meter.at);
+        if (!available || db.get("smallJobs", key)) return false;
         db.put("smallJobs", key, meter);
-        db.put("smallLimits", bucket, (db.get("smallLimits", bucket) ?? 0) + 1);
+        db.put("smallLimits", bucket, used + 1);
+        return true;
       });
-      charged = true;
+      if (!charged) return;
       const reason = await agent.prompt(prompt);
       if (valid() && reason === "end_turn" && validOutput(job.purpose, output))
         return { source: "model", text: output.trim() };
@@ -306,10 +337,10 @@ export class TextJobs {
   }
   usage(from: number, to: number) {
     const groups = new Map<string, SmallUsage>();
-    for (const { purpose, at, agentId, modelId, tokens, costUsd } of this.ledger.db.all(
-      "smallJobs",
+    for (const { purpose, agentId, modelId, tokens, costUsd } of this.ledger.db.smallJobs(
+      from,
+      to,
     )) {
-      if (at < from || at >= to) continue;
       const key = JSON.stringify([purpose, agentId, modelId]);
       const group: SmallUsage = groups.get(key) ?? {
         purpose,

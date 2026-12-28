@@ -145,9 +145,17 @@ test("isolated version probe and a temporary fake ACP peer use the supplied home
     await agent.close();
   }
   assert.equal((await provide()).get("codex"), factory);
+  assert.ok(factory.grantIdentity);
+  assert.ok(agent.bindTools);
+  assert.equal(factory.textOnly, undefined);
+  const impact = await setup.handlers.loginImpact({ agentId: "codex" });
+  await setup.rotateLogin("codex", impact);
+  const rotated = (await provide()).get("codex");
+  assert.ok(rotated?.grantIdentity);
+  assert.notEqual(rotated.grantIdentity, factory.grantIdentity);
   await setVersion("9.2.2");
   await setup.handlers.refresh({});
-  assert.notEqual((await provide()).get("codex"), factory);
+  assert.notEqual((await provide()).get("codex"), rotated);
   await setup.handlers.configure({ agentId: "codex", enabled: false });
   assert.equal((await provide()).size, 0);
   await setup.handlers.configure({ agentId: "codex", enabled: true });

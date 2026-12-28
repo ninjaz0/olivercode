@@ -1,7 +1,7 @@
 // Which page is open. Kept outside React so notifications and shortcuts can change it too.
 import { useSyncExternalStore } from "react";
 
-export type Panel = "changes" | "web" | "files" | "terminal" | "side";
+export type Panel = "changes" | "web" | "files" | "terminal" | "side" | "helpers";
 export type Route =
   | { page: "welcome" }
   | { page: "new"; projectDir?: string; text?: string; scratch?: boolean }

@@ -187,7 +187,7 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
       setBusy(false);
     }
   }
-  const prefs = { font: settings.codeFont, wrap: settings.wrapCode };
+  const prefs = { font: "var(--code-family)", wrap: settings.wrapCode };
   return (
     <div className={cx("files-panel", tree && "show-tree")} data-size={settings.textSize}>
       <Tree {...{ task, folder, selected, pick, revision, changes, refresh }} />

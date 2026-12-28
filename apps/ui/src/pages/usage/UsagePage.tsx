@@ -9,6 +9,8 @@ import { Avatar, agentIcon, agentName } from "../../app/shared.tsx";
 import { useApp } from "../../app/store.ts";
 import { text as common } from "../../app/text.ts";
 import { Button, Empty, Icon, Meter, Segmented, Spinner } from "../../kit/basic.tsx";
+import { hasLayer } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { Chart } from "./Chart.tsx";
 import {
   cacheHit,
@@ -297,9 +299,28 @@ function History({ range, tokens, extend }: { range: Range; tokens: boolean; ext
 }
 
 export default function UsagePage() {
+  const keys = useKeys();
   const route = useRoute();
   const tab = route.page === "usage" ? (route.tab ?? "cost") : "cost";
   const [range, setRange] = useState<Range>(tab === "tokens" ? 30 : 14);
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (
+        hasLayer() ||
+        e.defaultPrevented ||
+        (e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable]"))
+      )
+        return;
+      const next = (["cost", "tokens", "quota"] as const).find((v) => keys.match(e, v));
+      const period = ranges.find((n) => keys.match(e, `period${n}`));
+      if (next) go({ page: "usage", tab: next });
+      else if (period && tab !== "quota") setRange(period);
+      else return;
+      e.preventDefault();
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [keys, tab]);
   return (
     <main className="mid pn usage-page" aria-label={text.page}>
       <div className="ph">

@@ -60,7 +60,7 @@ function ActionDialog({
         <textarea
           className="fld m"
           dir="ltr"
-          readOnly={busy}
+          readOnly={busy || !!action?.source}
           rows={3}
           value={command}
           onChange={(e) => setCommand(e.target.value)}
@@ -82,6 +82,7 @@ function ActionDialog({
           onClick={() => {
             if (!name.trim() || !command.trim()) return setError(true);
             save({
+              ...action,
               actionId: action?.actionId ?? crypto.randomUUID(),
               name: name.trim(),
               command,

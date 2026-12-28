@@ -42,7 +42,7 @@ for await(const line of createInterface({input:process.stdin})){
 }`;
 
 test("假 ACP 的自报权限不能开启计划、只读、自动同意或允许额外操作，回显不进入输出", async (t) => {
-  const { root } = await fixture(t);
+  const { root, defer } = await fixture(t);
   const script = await put(join(root, "peer.mjs"), peer);
   const secret = "testing-only-value";
   const events: unknown[] = [];
@@ -67,7 +67,7 @@ test("假 ACP 的自报权限不能开启计划、只读、自动同意或允许
     },
   );
   const agent = factory(root, (e) => events.push(e));
-  t.after(() => agent.close());
+  defer(() => agent.close());
   const status = await agent.status();
   assert.ok(status.installed);
   assert.deepEqual(
@@ -127,7 +127,7 @@ test("拆成多个消息片段的变量、登录参数和令牌也不会进入�
 });
 
 test("两个同名程序并行返回相同的会话号和额度名，仍按各自实例读写", async (t) => {
-  const { root } = await fixture(t);
+  const { root, defer } = await fixture(t);
   const script = await put(join(root, "same-name.mjs"), peer);
   function start(id: string, used: number) {
     const factory = instanceFactory(
@@ -150,7 +150,7 @@ test("两个同名程序并行返回相同的会话号和额度名，仍按各�
       },
     );
     const agent = factory(root, () => {});
-    t.after(() => agent.close());
+    defer(() => agent.close());
     return agent;
   }
   const a = start("instance-a", 19);

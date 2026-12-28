@@ -2,14 +2,19 @@ import type { AgentStatus, AppSettings, PermissionMode } from "@olivercode/contr
 import { type NoticeKind, type NoticeMode, noticeMode } from "@olivercode/contracts";
 import { agentName } from "../../app/agents.ts";
 import { taskBeforeSettings } from "../../app/route.ts";
-import { shortcutKeys, shortcuts } from "../../app/shortcuts.ts";
 import { useApp } from "../../app/store.ts";
-import { Icon, Key } from "../../kit/basic.tsx";
+import { Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { HelperGrants } from "../task/Helpers/Grants.tsx";
+import { h } from "../task/Helpers/text.ts";
 import type { Confirmation } from "./Confirm.tsx";
 import { choice, group, item, row, Select, toggle } from "./Controls.tsx";
 import { type Catalog, type Group, type SettingRow, shorter } from "./catalog.ts";
+import { useKeyGroups } from "./keys";
+import { lookGroups } from "./look";
+import { soundGroup } from "./look/Sounds.tsx";
 import { useStepRetention } from "./StepRetention.tsx";
+import { TextLimits } from "./TextLimits.tsx";
 import { permissionLabels, shared, words as w } from "./text.ts";
 import type { usePreferences } from "./useAction.ts";
 
@@ -61,7 +66,7 @@ function modelRow({ agents, settings: { newTask }, save }: Props) {
 export function usePreferenceGroups(
   props: Props,
 ): Omit<Catalog, "proj" | "ai" | "wt" | "voice" | "arc" | "mnt" | "about"> {
-  const { settings: s, save, agents, mac, ask, space, trusted } = props;
+  const { settings: s, save, agents, ask, space, trusted } = props;
   const toast = useToast();
   const steps = useStepRetention(props, props.showSteps);
   const previous = taskBeforeSettings();
@@ -141,25 +146,7 @@ export function usePreferenceGroups(
       );
     else void apply();
   };
-  const keys = Object.entries(Object.groupBy(shortcuts, (item) => item.group)).map(
-    ([label, entries]) =>
-      group(
-        label,
-        ...(entries ?? []).map((entry) => {
-          const keys = shortcutKeys(entry.id, mac);
-          return row(
-            entry.label,
-            keys.map((k) => <Key key={k}>{k}</Key>),
-            "",
-            keys.join(" + "),
-            entry.keys.join(" + "),
-          );
-        }),
-      ),
-  );
-  const themes = ["light", "dark", "system"] as const;
-  const fonts = ["Cascadia Mono", "Consolas", "JetBrains Mono"];
-  if (s.codeFont && !fonts.includes(s.codeFont)) fonts.push(s.codeFont);
+  const { groups: keys, send } = useKeyGroups(props, ask);
   return {
     general: [
       group(
@@ -201,88 +188,7 @@ export function usePreferenceGroups(
         ),
       ),
     ],
-    look: [
-      group(
-        "",
-        item(
-          w.theme,
-          <div className="md">
-            {themes.map((theme) => (
-              <button
-                type="button"
-                key={theme}
-                aria-pressed={s.theme === theme}
-                onClick={() => {
-                  if (theme !== s.theme) void save({ theme });
-                }}
-              >
-                <div className="pv" data-sample={theme}>
-                  <i />
-                  <i />
-                  <i />
-                </div>
-                {w[theme]}
-              </button>
-            ))}
-          </div>,
-          w.light,
-          w.dark,
-          w.system,
-        ),
-      ),
-      group(
-        w.text,
-        choice(
-          w.size,
-          s.textSize,
-          [
-            ["small", w.small],
-            ["normal", w.normal],
-            ["large", w.large],
-          ],
-          (v) => void save({ textSize: v }),
-        ),
-        choice(
-          w.font,
-          s.codeFont || fonts[0] || "",
-          fonts.map((name) => [name, name]),
-          (v) => void save({ codeFont: v }),
-        ),
-        toggle(w.wrap, s.wrapCode, (v) => void save({ wrapCode: v })),
-      ),
-      group(
-        w.layout,
-        choice(
-          w.animation,
-          s.motion,
-          [
-            ["off", w.off],
-            ["fast", w.fast],
-            ["normal", w.normal],
-          ],
-          (v) => void save({ motion: v }),
-        ),
-        choice(
-          w.time,
-          s.clock,
-          [
-            ["local", w.localTime],
-            ["24", w.hour24],
-            ["12", w.hour12],
-          ],
-          (v) => void save({ clock: v }),
-        ),
-        choice(
-          w.quota,
-          s.quotaDisplay,
-          [
-            ["left", w.left],
-            ["used", w.used],
-          ],
-          (v) => void save({ quotaDisplay: v }),
-        ),
-      ),
-    ],
+    look: lookGroups(props),
     noti: [
       group(
         "",
@@ -292,6 +198,7 @@ export function usePreferenceGroups(
         eventMode("quota", w.quotaBack),
       ),
       group(w.how, notify("system", w.systemNotify), notify("inApp", w.inApp)),
+      soundGroup(props),
     ],
     keys,
     chat: [
@@ -307,15 +214,7 @@ export function usePreferenceGroups(
           ],
           (v) => void save({ followUp: v }),
         ),
-        choice(
-          w.sendKey,
-          s.sendKey,
-          [
-            ["enter", w.enter],
-            ["mod_enter", w.modEnter(mac ? w.mac : w.windows)],
-          ],
-          (v) => void save({ sendKey: v }),
-        ),
+        send,
         toggle(
           w.compactRestart,
           s.compactQueueOnRestart,
@@ -351,6 +250,10 @@ export function usePreferenceGroups(
     threads: [
       group("", modelRow(props)),
       group(
+        w.dailyLimits,
+        item(w.dailyLimits, <TextLimits />, ...Object.values(w.purposes), w.dailyHint),
+      ),
+      group(
         w.later,
         toggle(
           w.autoResume,
@@ -360,7 +263,11 @@ export function usePreferenceGroups(
         ),
       ),
     ],
-    perm: [group(w.newTask, ...modes), trusted],
+    perm: [
+      group(w.newTask, ...modes),
+      group(h.grant, item(h.scope, <HelperGrants />, h.revoke)),
+      trusted,
+    ],
     back: [
       group(
         "",

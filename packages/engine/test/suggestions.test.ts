@@ -109,3 +109,51 @@ for (const enabled of [true, false])
     assert.equal(result.text, enabled ? "下一步检查" : undefined);
     assert.equal(trace(f.agentDir).filter((l) => l === "prompt").length, enabled ? 2 : 1);
   });
+
+test("an empty flag from a second window cannot override a saved main draft or resurrect that suggestion", async (t) => {
+  const f = await fixture(
+    t,
+    {
+      nativeSuggestions: true,
+      turns: [
+        [
+          { op: "text", text: "做完了" },
+          { op: "suggestion", text: "请再核对一遍" },
+        ],
+      ],
+    },
+    3,
+    undefined,
+    { textModels },
+  );
+  await f.trust();
+  await f.send(create(f.projectDir));
+  const { task } = await f.wait("completed");
+  const q = query(task.turnId);
+  const write = (revision: number, text: string) =>
+    f.send({
+      type: "draft",
+      key: "main",
+      taskId: task.taskId,
+      write: {
+        revision,
+        images: [],
+        body: {
+          kind: "composer",
+          text,
+          start: 0,
+          end: 0,
+          direction: "none",
+          scroll: 0,
+          parts: [],
+          stack: [],
+          settings: {},
+        },
+      },
+    });
+  await write(0, "这边已经写了");
+  assert.equal("text" in (await f.send(q)), false);
+  await write(1, "");
+  assert.equal("text" in (await f.send({ ...q, revision: 2 })), false);
+  assert.equal(trace(f.agentDir).filter((l) => l === "prompt").length, 1);
+});

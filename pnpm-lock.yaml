@@ -28,6 +28,9 @@ importers:
       '@olivercode/agents':
         specifier: workspace:*
         version: link:../../packages/agents
+      '@olivercode/appearance':
+        specifier: workspace:*
+        version: link:../../packages/appearance
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -98,6 +101,9 @@ importers:
 
   apps/ui:
     dependencies:
+      '@olivercode/appearance':
+        specifier: workspace:*
+        version: link:../../packages/appearance
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
@@ -157,6 +163,12 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/appearance:
+    dependencies:
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   packages/contracts:
     dependencies:
       zod:
@@ -171,6 +183,9 @@ importers:
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@olivercode/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@olivercode/snapshots':
         specifier: workspace:*
         version: link:../snapshots
@@ -196,6 +211,15 @@ importers:
       '@olivercode/snapshots':
         specifier: workspace:*
         version: link:../snapshots
+
+  packages/mcp:
+    dependencies:
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/schedules:
     dependencies:

@@ -24,6 +24,7 @@ export interface SessionModes {
 
 export interface Launch {
   id: string;
+  mcp?: boolean;
   // Only for AIs the user added.
   name?: string;
   command: string;
@@ -45,6 +46,7 @@ export interface Launch {
 }
 export const codex = (cli: string, command = "codex-acp"): Launch => ({
   id: "codex",
+  mcp: true,
   command,
   adapterVersion: "2.18.0",
   minimumCliVersion: "0.166.0",
@@ -88,6 +90,7 @@ function isolatedClaude(tools: string[]) {
 
 export const claude = (cli: string, command = "claude-agent-acp"): Launch => ({
   id: "claude",
+  mcp: true,
   command,
   adapterVersion: "0.120.1",
   nativeSuggestions: true,

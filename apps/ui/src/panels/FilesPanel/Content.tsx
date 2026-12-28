@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { type ReactNode, useMemo, useRef } from "react";
 import { Empty } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import { useTerminalLocation } from "../TerminalPanel/location.ts";
 import { t } from "./text.ts";
 
 function highlight(line: string, path: string) {
@@ -73,6 +74,7 @@ function Lines({
     estimateSize: () => 20,
     overscan: 12,
   });
+  useTerminalLocation(path, box, rows, virtual);
   return (
     <section ref={box} className={cx("pb files-lines", wrap && "wrap")} aria-label={t.content}>
       <div

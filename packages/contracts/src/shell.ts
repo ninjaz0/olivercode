@@ -1,5 +1,6 @@
 // What only the desktop main process can do: windows, dialogs, system, web preview.
 import { z } from "zod";
+import { ShortcutFile, SoundEvent, ThemeExport } from "./appearance.ts";
 import { done, id, none, type ServiceDef, time } from "./service.ts";
 
 export const PreviewState = z.object({
@@ -29,6 +30,12 @@ export const ShellApi = {
         realAI: z.boolean().optional(),
       }),
     },
+    // Main process asks where to save. A web page cannot name a destination.
+    exportPreferences: {
+      input: z.union([ThemeExport, ShortcutFile]),
+      output: z.object({ saved: z.boolean() }),
+    },
+    appearanceReady: { input: none, output: done },
     pickFolder: { input: none, output: z.object({ path: id.nullable() }) },
     pasteText: {
       input: z.strictObject({ text: id.max(50 * 1024 * 1024) }),
@@ -88,6 +95,7 @@ export const ShellApi = {
       to: z.enum(["task", "new", "board", "tools", "settings", "auto", "usage"]),
       taskId: id.optional(),
     }),
+    z.object({ type: z.literal("sound"), event: SoundEvent, at: time }),
     z.object({ type: z.literal("notice"), taskId: id, title: z.string(), body: z.string() }),
     z.object({ type: z.literal("quit_requested") }),
     z.object({ type: z.literal("system_theme"), dark: z.boolean() }),

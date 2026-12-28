@@ -85,7 +85,7 @@ test("仅报告实际可连接的回环网址，跨片段和颜色标记识别",
   );
   assert.deepEqual(addresses("http://0.0.0.0:8000/ http://[::1]:42/x"), [
     "http://127.0.0.1:8000/",
-    "http://[::1]:42/",
+    "http://[::1]:42/x",
   ]);
   const server = createServer((c) => c.destroy());
   server.listen(0, "127.0.0.1");

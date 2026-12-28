@@ -15,6 +15,7 @@ import { record, type State } from "./VoiceSession.ts";
 import "./Voice.css";
 
 export interface Voice {
+  shortcut?: (code: string) => void;
   active: boolean;
   button: ReactNode;
   bar: ReactNode;
@@ -258,7 +259,14 @@ export function useRecording({ projectDir, disabled, composing, submit, onText }
       </div>
     </div>
   );
-  return { start, active: !!state, button, bar, finishAndSend };
+  return {
+    start,
+    finishAndSend,
+    active: !!state,
+    button,
+    bar,
+    shortcut: (code: string) => (active.current ? finish() : press(code)),
+  };
 }
 
 export function useVoice(options: Options): Voice {
@@ -269,6 +277,7 @@ export function useVoice(options: Options): Voice {
   const recording = useRecording(options);
   return {
     active: recording.active,
+    shortcut: voice.input && model?.state === "ready" ? recording.shortcut : undefined,
     finishAndSend: recording.finishAndSend,
     button:
       !voice.input ||

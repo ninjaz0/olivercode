@@ -26,8 +26,11 @@ import {
 } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import { useToast } from "../../kit/overlay.tsx";
+import { usePanelWidth } from "../../theme/width.ts";
 import { GitFooter } from "../git/Branch.tsx";
 import { CopyControl } from "./CopyActions.tsx";
+import { Helpers, HelpersPanel, useHasHelpers } from "./Helpers/index.tsx";
+import { h } from "./Helpers/text.ts";
 import { MiniTerminal, openPanel, PanelBody } from "./integrations.tsx";
 import { PathLabel } from "./PathLabel.tsx";
 import { displayPath, relativeLabel } from "./path.ts";
@@ -272,6 +275,7 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
           showChanges={count || changes.length || skipped.length ? undefined : () => open()}
         />
       </section>
+      <Helpers task={task} />
       <MiniTerminal task={task} />
     </>
   );
@@ -282,6 +286,7 @@ const labels: Record<Panel, string> = {
   files: t.files,
   terminal: t.terminal,
   side: t.side,
+  helpers: h.helpers,
 };
 function Detail({
   task,
@@ -294,6 +299,7 @@ function Detail({
   path?: string;
   count: number;
 }) {
+  const helpers = useHasHelpers(task);
   const side =
     useApp((s) => s.agents.get(task.agentId)?.status.capabilities.readOnly) &&
     workspaceReady(task) &&
@@ -303,6 +309,7 @@ function Detail({
       <div className="ph">
         <div className="tabs">
           {(Object.keys(labels) as Panel[])
+            .filter((value) => value !== "helpers" || helpers)
             .filter((value) => value !== "side" || side)
             .map((value) => (
               <button
@@ -321,7 +328,9 @@ function Detail({
         <span className="sp" />
         <IconButton icon="x" label={t.collapse} onClick={() => openPanel(task.taskId)} />
       </div>
-      {panel === "side" ? (
+      {panel === "helpers" ? (
+        <HelpersPanel task={task} path={path} />
+      ) : panel === "side" ? (
         side ? (
           <SidePanel task={task} />
         ) : (
@@ -334,6 +343,7 @@ function Detail({
   );
 }
 function Width({ detail }: { detail: boolean }) {
+  const widths = usePanelWidth();
   const {
     settings: { sidebar },
     update,
@@ -341,6 +351,7 @@ function Width({ detail }: { detail: boolean }) {
   const toast = useToast();
   const ref = useRef<HTMLButtonElement>(null);
   const [detailWidth, setDetailWidth] = useState<number>();
+  const [localWidth, setLocalWidth] = useState<number>();
   const [preview, setPreview] = useState<number>();
   const [viewport, setViewport] = useState(window.innerWidth);
   const [side, setSide] = useState(0);
@@ -368,7 +379,10 @@ function Width({ detail }: { detail: boolean }) {
   const min = Math.min(max, detail ? 480 : 300);
   const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
   const width = clamp(
-    preview ?? (detail ? (detailWidth ?? (viewport - side) * 0.52) : (sidebar.rightWidth ?? 372)),
+    preview ??
+      (detail
+        ? (detailWidth ?? widths.read(true) ?? (viewport - side) * (widths.wide ? 0.66 : 0.52))
+        : (localWidth ?? widths.read(false) ?? sidebar.rightWidth ?? 372)),
   );
   useLayoutEffect(() => {
     const win = ref.current?.closest<HTMLElement>(".win");
@@ -380,7 +394,15 @@ function Width({ detail }: { detail: boolean }) {
   }, [width]);
   function change(w: number) {
     setPreview(undefined);
+    if (widths.local) {
+      try {
+        widths.write(detail, clamp(w));
+      } catch {
+        toast(words.failedSettings);
+      }
+    }
     if (detail) setDetailWidth(clamp(w));
+    else if (widths.local) setLocalWidth(clamp(w));
     else
       void update({ sidebar: { ...sidebar, rightWidth: clamp(w) } }).catch(() =>
         toast(words.failedSettings),

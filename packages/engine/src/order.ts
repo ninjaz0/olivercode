@@ -1,4 +1,5 @@
 import type { EngineCommand, Task } from "@olivercode/contracts";
+import { busyParents } from "./delegates.ts";
 import type { Ledger } from "./ledger.ts";
 
 type Move = Extract<EngineCommand, { type: "move_tasks" | "move_group" }>;
@@ -41,19 +42,24 @@ export function reorder(ledger: Ledger, changing: Set<string>, command: Move) {
     const groupId = command.groupId ?? undefined;
     const selected = new Set(command.taskIds);
     const all = db.all("tasks");
+    const parents = busyParents(all, changing);
     const byId = new Map(all.map((t) => [t.taskId, t]));
     const anchor = command.anchor && byId.get(command.anchor.id);
     const stale =
       command.anchor &&
-      (!anchor || anchor.sideOf || anchor.groupId !== groupId || selected.has(anchor.taskId));
+      (!anchor ||
+        anchor.sideOf ||
+        anchor.delegate ||
+        anchor.groupId !== groupId ||
+        selected.has(anchor.taskId));
     const invalid =
       groupId && !db.get("groups", groupId) ? "unknown_group" : stale ? "stale_anchor" : undefined;
     const moved: Task[] = [];
     const results = command.taskIds.map((taskId) => {
       const task = byId.get(taskId);
       if (!task) return { taskId, error: "not_found" };
-      if (task.sideOf) return { taskId, error: "unsupported" };
-      if (changing.has(taskId)) return { taskId, error: "task_busy" };
+      if (task.sideOf || task.delegate) return { taskId, error: "unsupported" };
+      if (changing.has(taskId) || parents.has(taskId)) return { taskId, error: "task_busy" };
       if (invalid) return { taskId, error: invalid };
       moved.push(task);
       return { taskId };
@@ -62,7 +68,7 @@ export function reorder(ledger: Ledger, changing: Set<string>, command: Move) {
       // Refused rows that already belonged here must retain their positions.
       const accepted = new Set(moved.map((t) => t.taskId));
       const dest = all
-        .filter((t) => !t.sideOf && t.groupId === groupId && !accepted.has(t.taskId))
+        .filter((t) => !t.sideOf && !t.delegate && t.groupId === groupId && !accepted.has(t.taskId))
         .sort(byOrder);
       dest.splice(
         position(

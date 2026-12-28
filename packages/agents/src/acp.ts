@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as nextTick } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -22,6 +22,7 @@ import {
   ConfigOption,
   Cursor,
   LoginState,
+  NativeHelper,
   Question,
   Quota,
   type Settings,
@@ -40,10 +41,14 @@ import {
   checkSettings,
   initialStatus,
   reservedCommand,
+  type ToolBinding,
 } from "./port.ts";
 import { endTree, startChild } from "./process.ts";
 import { transport } from "./transport.ts";
 
+const nativeUpdate = z.object({
+  olivercode: z.object({ child: NativeHelper.omit({ sessionId: true }) }),
+});
 const startupMethods = new Set<string>([
   "initialize",
   "session/new",
@@ -95,6 +100,7 @@ export function acpFactory(config: Launch): AgentFactory {
               new AcpAgent(
                 {
                   ...config,
+                  mcp: false,
                   modes: config.modes && {
                     ...config.modes,
                     readOnlyMeta: config.modes.textOnlyMeta,
@@ -104,6 +110,21 @@ export function acpFactory(config: Launch): AgentFactory {
                 emit,
               )
           : undefined,
+      // Persist a configuration fingerprint, never the launch arguments or environment.
+      grantIdentity: createHash("sha256")
+        .update(
+          JSON.stringify([
+            config.id,
+            config.adapterVersion,
+            config.command,
+            config.args,
+            config.modes,
+            config.env?.CODEX_PATH,
+            config.env?.CLAUDE_CODE_EXECUTABLE,
+            config.mcp,
+          ]),
+        )
+        .digest("hex"),
       modes: {
         plan: !!config.modes?.plan,
         readOnly: !!config.modes?.readOnly,
@@ -129,6 +150,8 @@ class AcpAgent implements Agent {
   private sessionId?: string;
   private earlyCommands?: { sessionId: string; update: SessionUpdate };
   private running?: Promise<string>;
+  private readonly background = new Set<string>();
+  private finishedChildren?: () => void;
   private stopping = false;
   private draining = false;
   private readonly stream;
@@ -366,6 +389,17 @@ class AcpAgent implements Agent {
     return tool;
   }
   private update(u: SessionUpdate) {
+    const report = u._meta && nativeUpdate.safeParse(u._meta);
+    if (this.sessionId && this.running && !this.stopping && report?.success) {
+      const { child } = report.data.olivercode;
+      if (child.state === "running") this.background.add(child.childId);
+      else this.background.delete(child.childId);
+      if (!this.background.size) this.finishedChildren?.();
+      this.emit({
+        type: "child_updated",
+        child: { ...report.data.olivercode.child, sessionId: this.sessionId },
+      });
+    }
     switch (u.sessionUpdate) {
       case "prompt_suggestions_update": {
         if (!this.suggest) break;
@@ -616,7 +650,7 @@ class AcpAgent implements Agent {
     this.load = caps.loadSession === true && !supported(session?.resume);
     this.setupOptions = supported(session?.options);
     const extensions = z
-      .object({ autoReview: z.boolean().optional() })
+      .object({ autoReview: z.boolean().optional(), mcp: z.boolean().optional() })
       .safeParse(result._meta?.olivercode).data;
     this.info.capabilities = {
       image: caps.promptCapabilities?.image === true,
@@ -631,6 +665,7 @@ class AcpAgent implements Agent {
       authStatus: supported(caps.auth?.status),
       autoReview: !this.config.restricted && extensions?.autoReview === true,
       ...(this.config.nativeSuggestions ? { suggestions: true } : {}),
+      mcp: !this.config.restricted && (this.config.mcp ?? extensions?.mcp === true),
       compact: false,
       plan: false,
       readOnly: false,
@@ -672,7 +707,11 @@ class AcpAgent implements Agent {
     if (!this.info.capabilities.quota) return unknown;
     return this.call("quota/status", {}).then(quotaOf, () => unknown);
   }
-  private setup(mode: AgentMode, settings: Settings = {}) {
+  private binding?: ToolBinding;
+  bindTools(binding: ToolBinding) {
+    this.binding = binding;
+  }
+  private async setup(mode: AgentMode, settings: Settings = {}) {
     if (mode !== "do") requireFeature(this.info.capabilities[mode]);
     if (
       this.config.modes &&
@@ -696,9 +735,12 @@ class AcpAgent implements Agent {
           : { configId, value },
       ),
     ];
+    const server = this.info.capabilities.mcp
+      ? await this.binding?.().catch(() => undefined)
+      : undefined;
     return {
       cwd: this.cwd,
-      mcpServers: [],
+      mcpServers: server ? [server] : [],
       _meta: mode === "readOnly" ? this.config.modes?.readOnlyMeta : undefined,
       configOptions: configOptions.length ? configOptions : undefined,
     };
@@ -730,12 +772,12 @@ class AcpAgent implements Agent {
     return this.sessionId;
   }
   async newSession(settings: Settings = {}, mode: AgentMode = "do") {
-    const result = await this.call("session/new", this.setup(mode, settings));
+    const result = await this.call("session/new", await this.setup(mode, settings));
     return this.attach(result.sessionId, result);
   }
   async resume(sessionId: string, mode: AgentMode = "do") {
     requireFeature(this.info.capabilities.resume);
-    const params = { sessionId, ...this.setup(mode) };
+    const params = { sessionId, ...(await this.setup(mode)) };
     const result = this.load
       ? await this.call("session/load", params)
       : await this.call("session/resume", params);
@@ -744,7 +786,7 @@ class AcpAgent implements Agent {
   async fork(sessionId: string, cursor: Cursor, mode: AgentMode = "do") {
     requireFeature(this.info.capabilities.fork && cursor.canFork && cursor.anchor);
     const result = await this.call("session/fork", {
-      ...this.setup(mode),
+      ...(await this.setup(mode)),
       sessionId,
       cursorId: cursor.cursorId,
     });
@@ -816,6 +858,20 @@ class AcpAgent implements Agent {
     let reason = "agent_failed";
     try {
       reason = await run;
+      // The adapter can finish its own reply before its explicitly reported
+      // children. Keep the folder and connection until they settle or time out.
+      if (reason === "end_turn" && this.background.size && !this.stopping) {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await new Promise<void>((resolve, reject) => {
+            this.finishedChildren = resolve;
+            timer = setTimeout(() => reject(new AgentError("timeout")), 30000);
+          });
+        } finally {
+          clearTimeout(timer);
+          this.finishedChildren = undefined;
+        }
+      }
       if (this.mode !== "do") this.assertMode();
       if (reason === "cancelled" && this.exitInterrupted && !this.stopping) reason = "end_turn";
       return reason;
@@ -824,6 +880,7 @@ class AcpAgent implements Agent {
       if (e instanceof AgentError) reason = e.message;
       throw e;
     } finally {
+      this.background.clear();
       this.running = undefined;
       this.cancelAll();
       this.emit({ type: "end", reason: this.stopping ? "cancelled" : reason });
@@ -831,6 +888,7 @@ class AcpAgent implements Agent {
   }
   async stop() {
     this.stopping = true;
+    this.finishedChildren?.();
     const run = this.running;
     const sessionId = this.sessionId;
     if (sessionId && run) {
@@ -863,6 +921,7 @@ class AcpAgent implements Agent {
     return this.closing;
   }
   private async dispose() {
+    this.finishedChildren?.();
     this.shutdown.abort(new AgentError("cancelled"));
     this.cancelAll();
     await nextTick();

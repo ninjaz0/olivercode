@@ -1,0 +1,12 @@
+{
+  "name": "@olivercode/appearance",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./storage": "./src/storage.ts"
+  },
+  "dependencies": {
+    "@olivercode/contracts": "workspace:*"
+  }
+}

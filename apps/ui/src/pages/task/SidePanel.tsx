@@ -10,6 +10,7 @@ import { isComposing, issue, once } from "../../composer/model.ts";
 import { draftWarning, lostImage, words } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { CopyAnswer } from "./CopyAnswer.tsx";
 import { copySelection } from "./clipboard.ts";
 import { MarkdownText } from "./MarkdownText.tsx";
@@ -98,6 +99,7 @@ function Discussion({ side, parent }: { side: Task; parent: string }) {
 }
 
 export function SidePanel({ task }: { task: Task }) {
+  const keys = useKeys();
   const client = useClient();
   const store = useStore();
   const toast = useToast();
@@ -259,7 +261,7 @@ export function SidePanel({ task }: { task: Task }) {
             }}
             onKeyDown={(e) => {
               if (isComposing(e.nativeEvent) || ime.current) return;
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (keys.match(e.nativeEvent, "send")) {
                 e.preventDefault();
                 send();
               }

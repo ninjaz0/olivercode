@@ -1,0 +1,196 @@
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { createServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { type Access, type Call, declarations, parseCall } from "./tools.ts";
+
+export type { Access, Call } from "./tools.ts";
+export { acceptsAnswer } from "./tools.ts";
+
+// Only these two fixed capacity messages can cross the error boundary.
+export class HelperLimit extends Error {
+  readonly reason: "busy" | "turn";
+  constructor(reason: "busy" | "turn") {
+    super(reason);
+    this.reason = reason;
+  }
+}
+
+export interface Bridge {
+  command: string;
+  script: string;
+}
+type Handler = (call: Call, id: string, signal: AbortSignal) => Promise<unknown>;
+const rpcId = z.union([z.int(), z.string().max(128)]);
+const envelope = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: rpcId.optional(),
+  method: z.string(),
+  params: z.unknown().optional(),
+});
+const protocols = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const digest = (value: string) => createHash("sha256").update(value).digest();
+
+function rpc(socket: Socket, access: Access, handle: Handler) {
+  const pending = new Map<string, AbortController>();
+  const seen = new Set<string>();
+  let initialized = false;
+  let calls = 0;
+  socket.once("close", () => {
+    for (const control of pending.values()) control.abort();
+  });
+  return async (line: string) => {
+    const request = envelope.safeParse(JSON.parse(line)).data;
+    if (!request || ++calls > 1024) return socket.destroy();
+    const { id, method, params } = request;
+    if (id === undefined) {
+      if (method === "notifications/cancelled") {
+        const target = z.object({ requestId: rpcId }).safeParse(params).data;
+        if (target) pending.get(JSON.stringify(target.requestId))?.abort();
+      }
+      return;
+    }
+    const key = JSON.stringify(id);
+    function send(data: object) {
+      if (socket.destroyed) return;
+      const message = JSON.stringify({ jsonrpc: "2.0", id, ...data });
+      if (Buffer.byteLength(message) > 65536 || socket.writableLength > 262144) socket.destroy();
+      else socket.write(`${message}\n`);
+    }
+    const fail = (code = -32602) => send({ error: { code, message: "Request refused" } });
+    if (seen.has(key)) return fail(-32600);
+    seen.add(key);
+    if (method === "ping") return send({ result: {} });
+    if (!initialized && method === "initialize") {
+      const version = z.object({ protocolVersion: z.string() }).safeParse(params)
+        .data?.protocolVersion;
+      if (!version) return fail();
+      initialized = true;
+      return send({
+        result: {
+          protocolVersion: protocols.includes(version) ? version : protocols[0],
+          capabilities: { tools: {} },
+          serverInfo: { name: "olivercode", version: "1" },
+        },
+      });
+    }
+    if (!initialized) return fail(-32600);
+    if (method === "tools/list") return send({ result: { tools: declarations(access) } });
+    if (method !== "tools/call") return fail(-32601);
+    const call = parseCall(params, access);
+    if (!call || pending.size >= 8) return fail();
+    const control = new AbortController();
+    pending.set(key, control);
+    try {
+      const result = JSON.stringify(await handle(call, key, control.signal));
+      if (!control.signal.aborted && result && Buffer.byteLength(result) < 28000)
+        send({ result: { content: [{ type: "text", text: result }] } });
+      else fail();
+    } catch (error) {
+      const text =
+        error instanceof HelperLimit
+          ? error.reason === "busy"
+            ? "已有 4 个帮手在忙，结束本轮等帮手做完再派。"
+            : "主任务本轮已派 6 个帮手，本轮不能再派。"
+          : "操作未获允许或已失效。不要重试。";
+      send({
+        result: {
+          isError: true,
+          content: [{ type: "text", text }],
+        },
+      });
+    } finally {
+      pending.delete(key);
+    }
+  };
+}
+
+// One private endpoint per session. Consume the ticket before parsing any JSON,
+// then stop accepting connections. No TCP fallback, including on Windows.
+export async function openBridge(
+  bridge: Bridge,
+  access: Access,
+  handle: Handler,
+  lifetime: AbortSignal,
+) {
+  const dir =
+    process.platform === "win32"
+      ? undefined
+      : await mkdtemp(join(Buffer.byteLength(tmpdir()) < 80 ? tmpdir() : "/tmp", "oc-"));
+  const path = dir ? join(dir, "m") : `\\\\.\\pipe\\oc-${randomBytes(24).toString("hex")}`;
+  const token = randomBytes(32).toString("hex");
+  const hash = digest(token);
+  let consumed = false;
+  let closed = false;
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    if (consumed || closed || sockets.size >= 8) {
+      socket.destroy();
+      return;
+    }
+    sockets.add(socket);
+    socket.setTimeout(5000, () => socket.destroy());
+    socket.once("close", () => sockets.delete(socket)).on("error", () => socket.destroy());
+    let dispatch: ReturnType<typeof rpc> | undefined;
+    let buffer = "";
+    socket.setEncoding("utf8").on("data", (chunk: string) => {
+      buffer += chunk;
+      for (let n = buffer.indexOf("\n"); n >= 0; n = buffer.indexOf("\n")) {
+        if (n > 32768) return socket.destroy();
+        const line = buffer.slice(0, n);
+        buffer = buffer.slice(n + 1);
+        if (!dispatch) {
+          if (closed || consumed || !timingSafeEqual(hash, digest(line))) return socket.destroy();
+          consumed = true;
+          clearTimeout(expires);
+          server.close();
+          for (const other of sockets) if (other !== socket) other.destroy();
+          socket.setTimeout(0);
+          socket.once("close", close);
+          dispatch = rpc(socket, access, handle);
+        } else void dispatch(line).catch(() => socket.destroy());
+      }
+      if (buffer.length > 32768) return socket.destroy();
+    });
+  });
+  const expires = setTimeout(close, 60000).unref();
+  function close() {
+    if (closed) return;
+    closed = true;
+    clearTimeout(expires);
+    lifetime.removeEventListener("abort", close);
+    for (const socket of sockets) socket.destroy();
+    if (server.listening) server.close();
+    if (dir) void rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(path, () => {
+        server.off("error", reject);
+        server.on("error", close);
+        resolve();
+      });
+    });
+    lifetime.throwIfAborted();
+    lifetime.addEventListener("abort", close, { once: true });
+    return {
+      close,
+      server: {
+        name: "olivercode",
+        command: bridge.command,
+        args: [bridge.script],
+        env: [
+          { name: "ELECTRON_RUN_AS_NODE", value: "1" },
+          { name: "OC_PIPE", value: path },
+          { name: "OC_TICKET", value: token },
+        ],
+      },
+    };
+  } catch {
+    close();
+    return undefined;
+  }
+}

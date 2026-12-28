@@ -19,6 +19,7 @@ import {
   folderMissing,
   projectStatus,
   saveCopyProject,
+  trackSettlement,
 } from "./copies.ts";
 import { finishGoal, pauseGoal } from "./goals.ts";
 import { OutputTails } from "./output.ts";
@@ -142,6 +143,7 @@ export function summarize(row: TurnRecord) {
 }
 export class Ledger {
   readonly output = new OutputTails();
+  notifyParent?: (task: Task, entry?: Entry) => void;
   readonly db: Store;
   readonly seeds: SeedStorage;
   constructor(db: Store, hooks: SeedHooks = {}) {
@@ -188,6 +190,7 @@ export class Ledger {
     this.db.publish({ type: "agent", ...agent });
   }
   saveTask(task: Task, updatedAt = Date.now()) {
+    trackSettlement(this.db, task);
     const old = this.db.get("tasks", task.taskId);
     if (old) {
       const changed =
@@ -214,8 +217,14 @@ export class Ledger {
     this.db.publish({ type: "turn", turn: row.turn });
   }
   saveEntry(entry: Entry) {
+    if (entry.kind === "message" && entry.role === "steering") this.db.helpers.reset(entry.taskId);
     this.db.put("entries", entry.entryId, Entry.parse(entry), entry.taskId);
     this.db.publish({ type: "entry", entry });
+    if (
+      (entry.kind === "approval" && entry.approval.status === "pending") ||
+      (entry.kind === "question" && entry.question.status === "pending")
+    )
+      this.notifyParent?.(this.task(entry.taskId), entry);
   }
   receipt(command: Command, status: Receipt["status"], details: Partial<Receipt> = {}): Receipt {
     const taskId =
@@ -245,7 +254,11 @@ export class Ledger {
   refreshWaiting(task: Task) {
     const first = outstanding(this.db.all("entries", task.taskId))[0];
     const state =
-      first?.kind === "approval" ? "awaiting_approval" : first ? "awaiting_answer" : "running";
+      first?.kind === "approval"
+        ? "awaiting_approval"
+        : first || task.secret
+          ? "awaiting_answer"
+          : "running";
     task.pending =
       first?.kind === "approval"
         ? first.approval.title
@@ -259,7 +272,8 @@ export class Ledger {
           : "action"
         : undefined;
     const row = this.turn(task.taskId, task.turnId);
-    if (first && !task.sideOf && first.entryId !== row.plan.snoozedEntryId) {
+    const request = first?.entryId ?? task.secret?.requestId;
+    if (!task.sideOf && request && request !== row.plan.snoozedEntryId) {
       task.unread = true;
       if (state !== "running") wake(task, state);
     }
@@ -303,6 +317,11 @@ export class Ledger {
     advance = false,
     outcome?: Outcome,
   ) {
+    task.secret = undefined;
+    if (task.nativeHelpers)
+      task.nativeHelpers = task.nativeHelpers.map((h) =>
+        h.state === "running" ? { ...h, state: to === "stopped" ? "stopped" : "unknown" } : h,
+      );
     cancelQueuedCopy(this.db, task);
     const row = this.turn(task.taskId, task.turnId);
     const entries = this.db.all("entries", task.taskId);
@@ -363,6 +382,7 @@ export class Ledger {
       this.saveEntry({ ...entryBase(task), kind: "divider", divider: "context_compacted" });
     this.db.usage.finish(task, row, to);
     this.move(task, row, to);
+    if (task.delegate) this.notifyParent?.(task);
     const intent = requireValue(this.db.get("commands", requireValue(row.plan.commandId)));
     this.receipt(
       intent.command,
@@ -463,6 +483,19 @@ export class Ledger {
     const base = entryBase(task);
     this.db.transaction(() => {
       switch (event.type) {
+        case "child_updated": {
+          const child = event.child;
+          if (child.sessionId !== task.sessionId) break;
+          const list = task.nativeHelpers ?? [];
+          const index = list.findIndex(
+            (h) => h.sessionId === child.sessionId && h.childId === child.childId,
+          );
+          if (index >= 0) list[index] = child;
+          else if (list.length < 32) list.push(child);
+          task.nativeHelpers = list;
+          this.saveTask(task);
+          break;
+        }
         case "message":
           this.saveEntry({
             ...base,

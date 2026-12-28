@@ -12,7 +12,15 @@ export async function put(path: string, content: string | Uint8Array) {
 
 export async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "oc-setup-"));
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  // Hooks run in the order they were added. Close everything first: Windows cannot
+  // remove a folder while a child still runs in it, and then nothing closes the child.
+  const open: (() => Promise<unknown>)[] = [];
+  const defer = (close: () => Promise<unknown>) => open.push(close);
+  t.after(async () => {
+    const closed = await Promise.allSettled(open.reverse().map((close) => close()));
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    for (const result of closed) if (result.status === "rejected") throw result.reason;
+  });
   const bin = join(root, "测试 程序");
   const dataDir = join(root, "data");
   const homeDir = join(root, "home");
@@ -40,9 +48,9 @@ export async function fixture(t: TestContext) {
   };
   function start() {
     const service = createSetup(options);
-    t.after(() => service.close());
+    defer(() => service.close());
     return service;
   }
   const adapters = { codex: join(bin, "codex-acp"), claude: join(bin, "claude-agent-acp") };
-  return { secrets, root, bin, dataDir, homeDir, task, options, start, adapters };
+  return { defer, secrets, root, bin, dataDir, homeDir, task, options, start, adapters };
 }

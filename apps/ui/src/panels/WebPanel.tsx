@@ -1,9 +1,10 @@
 import type { Attachment, PreviewState, Task } from "@olivercode/contracts";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
 import { Button, Empty, IconButton, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
-import { useToast } from "../kit/overlay.tsx";
+import { hasLayer, useToast } from "../kit/overlay.tsx";
+import { useKeys } from "../shortcuts/useKeys.ts";
 import { useTerminals } from "./TerminalPanel/sessions.ts";
 import { previewAddress, webAddress } from "./WebPanel/address.ts";
 import { Preview, Sample } from "./WebPanel/Preview.tsx";
@@ -25,6 +26,8 @@ export function WebPanel(props: WebPanelProps) {
 const drafts = new Map<string, string>();
 function Web({ task, path, onAttach }: WebPanelProps) {
   const { shell } = useClient();
+  const keys = useKeys();
+  const address = useRef<HTMLInputElement>(null);
   const { sessions, error, reload } = useTerminals(task);
   const toast = useToast();
   const [input, setInput] = useState(drafts.get(task.taskId));
@@ -81,6 +84,25 @@ function Web({ task, path, onAttach }: WebPanelProps) {
       setBusy(false);
     }
   }
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (
+        hasLayer() ||
+        e.defaultPrevented ||
+        busy ||
+        (e.target instanceof Element && e.target.closest(".xterm"))
+      )
+        return;
+      if (keys.match(e, "webAddress")) {
+        address.current?.focus();
+        address.current?.select();
+      } else if (keys.match(e, "webReload") && url) void act("reload");
+      else return;
+      e.preventDefault();
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  });
   return (
     <div className="web-panel">
       <div className="tl">
@@ -118,6 +140,7 @@ function Web({ task, path, onAttach }: WebPanelProps) {
             current && !state?.error && <span className="live" />
           )}
           <input
+            ref={address}
             aria-label={t.address}
             aria-invalid={invalid}
             placeholder={t.placeholder}

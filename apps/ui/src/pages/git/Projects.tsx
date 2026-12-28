@@ -2,7 +2,7 @@ import { useCallback, useState, useSyncExternalStore } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
-import { draftFor } from "../../composer/draft.ts";
+import { copyChoice, draftFor } from "../../composer/draft.ts";
 import { Button, Icon, Toggle } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { clean, Pending, useAction, useRead, version, Window } from "./shared.tsx";
@@ -209,8 +209,10 @@ export function PreparationButton({
     draft = draftFor(client);
   const state = useSyncExternalStore(draft.subscribe, draft.get);
   const { settings } = useSettings();
-  const copy = !direct && (!!state.multi || (state.place ?? settings.copies.place) === "copy");
+  const { separate, fromTaskId } = copyChoice(state, workDir, settings.copies);
+  const copy = !direct && separate;
   const [open, setOpen] = useState(false);
+  if (!direct && fromTaskId) return null;
   const chosen = state.setup?.dir === workDir && copy;
   return (
     <>

@@ -7,6 +7,7 @@ import { ClientProvider } from "./app/client.tsx";
 import { SettingsProvider } from "./app/settings.tsx";
 import { AppStore, StoreContext } from "./app/store.ts";
 import { ToastHost } from "./kit/overlay.tsx";
+import { prepareResources } from "./theme/assets.ts";
 
 async function start() {
   const root = document.getElementById("root");
@@ -14,6 +15,7 @@ async function start() {
   // The made-up data is loaded only when there is no desktop app behind the page.
   const client = window.olivercode ?? (await import("./mock/client.ts")).createMockClient();
   const settings = await client.settings.get({});
+  await prepareResources(client, settings.appearance);
   const store = new AppStore(client);
   createRoot(root).render(
     <StrictMode>

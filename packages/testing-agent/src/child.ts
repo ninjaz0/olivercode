@@ -16,6 +16,7 @@ import {
 } from "@agentclientprotocol/sdk/unstable";
 import { z } from "zod";
 import type { Script } from "./index.ts";
+import { testingTools } from "./mcp.ts";
 
 const dir = process.argv[2];
 if (!dir) throw new Error("missing_script");
@@ -115,6 +116,17 @@ function hangs(method: NonNullable<Script["hangOn"]>[number], signal: AbortSigna
   signal.addEventListener("abort", () => log(`cancelled ${method}`), { once: true });
   return true;
 }
+const compactCommands = {
+  sessionUpdate: "available_commands_update",
+  availableCommands: [{ name: "compact", description: "压缩上下文" }],
+} satisfies SessionUpdate;
+let tools: ReturnType<typeof testingTools>;
+function attach(servers: unknown) {
+  if (!script.mcp) return;
+  tools?.close();
+  tools = testingTools(servers);
+  log(tools ? "mcp attached" : "mcp unavailable");
+}
 const resumeOnly = script.resumeOnly;
 const app = new AgentApp()
   .onRequest("initialize", ({ signal, params }) => {
@@ -141,7 +153,7 @@ const app = new AgentApp()
         ? {}
         : {
             steering: { supported: !script.noSteer },
-            olivercode: { autoReview: !!script.review },
+            olivercode: { autoReview: !!script.review, mcp: !!script.mcp },
           },
     };
   })
@@ -186,15 +198,13 @@ const app = new AgentApp()
     if (hangs("session/new", signal)) return forever();
     configure(params.configOptions);
     if (params._meta?.testing) log(`text-only ${JSON.stringify(params._meta.testing)}`);
+    attach(params.mcpServers);
     const sessionId = randomUUID();
     log(`new ${sessionId}`);
     if (script.compact)
       await client.notify("session/update", {
         sessionId,
-        update: {
-          sessionUpdate: "available_commands_update",
-          availableCommands: [{ name: "compact", description: "压缩上下文" }],
-        },
+        update: compactCommands,
       });
     return { sessionId, configOptions };
   })
@@ -206,12 +216,18 @@ const app = new AgentApp()
     log(`config ${params.configId} ${params.value}`);
     return { configOptions };
   })
-  .onRequest("session/resume", ({ params, signal }) => {
+  .onRequest("session/resume", async ({ params, client, signal }) => {
     if (hangs("session/resume", signal)) return forever();
     if (!readFileSync(logPath, "utf8").split("\n").includes(`new ${params.sessionId}`))
       throw new RequestError(-32002, "missing");
     configure(params.configOptions);
+    attach(params.mcpServers);
     log(`resume ${params.sessionId}`);
+    if (script.compact && !script.hideCompactOnResume)
+      await client.notify("session/update", {
+        sessionId: params.sessionId,
+        update: compactCommands,
+      });
     return { configOptions };
   })
   .onRequest("session/load", async ({ params, client, signal }) => {
@@ -220,7 +236,10 @@ const app = new AgentApp()
     if (!readFileSync(logPath, "utf8").split("\n").includes(`new ${sessionId}`))
       throw new RequestError(-32002, "missing");
     configure(params.configOptions);
+    attach(params.mcpServers);
     log(`resume ${sessionId}`);
+    if (script.compact && !script.hideCompactOnResume)
+      await client.notify("session/update", { sessionId, update: compactCommands });
     await client.notify("session/update", {
       sessionId,
       update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "replay" } },
@@ -230,6 +249,7 @@ const app = new AgentApp()
   .onRequest("session/fork", ({ params, signal }) => {
     if (hangs("session/fork", signal)) return forever();
     configure(params.configOptions);
+    attach(params.mcpServers);
     if (script.refuseFork || params.cursorId !== "cursor-1")
       throw new RequestError(-32602, "cursor");
     log(`fork ${params.sessionId}`);
@@ -275,6 +295,60 @@ const app = new AgentApp()
     for (const step of special ?? script.turns[index] ?? []) {
       if (stopped) break;
       switch (step.op) {
+        case "mcp": {
+          await Promise.all(
+            Array.from({ length: step.count ?? 1 }, async () => {
+              const reply = await tools?.call(step.name, step.args ?? {}, (limit) =>
+                log(`limit ${limit}`),
+              );
+              log(`mcp ${step.name}${reply ? " ok" : " denied"}`);
+            }),
+          );
+          break;
+        }
+        case "checkStatus":
+        case "answerHelper": {
+          const text = params.prompt.find((p) => p.type === "text")?.text ?? "";
+          const helper = /"helper":"([a-f0-9-]+)"/.exec(text)?.[1];
+          const status = await tools?.call("status", {
+            helper,
+            offset: step.op === "checkStatus" ? step.offset : undefined,
+          });
+          if (step.op === "checkStatus") {
+            const valid = z
+              .object({
+                untrusted: z.object({
+                  total: z.literal(step.total),
+                  result: z.literal(step.result),
+                  hasMore: z.literal(step.hasMore),
+                }),
+              })
+              .safeParse(status).success;
+            log(valid ? "status verified" : "status mismatch");
+            break;
+          }
+          const request = z
+            .object({ untrusted: z.object({ question: z.object({ request: z.string() }) }) })
+            .safeParse(status).data?.untrusted.question.request;
+          if (request)
+            await tools?.call("answer", { helper, request, answer: { name: "帮手.txt" } });
+          break;
+        }
+        case "native": {
+          const notify = () =>
+            update({
+              sessionUpdate: "tool_call_update",
+              toolCallId: "task",
+              _meta: {
+                olivercode: {
+                  child: { childId: step.childId, title: "检查文件", state: step.state },
+                },
+              },
+            });
+          if (step.delayMs) setTimeout(() => void notify().catch(() => {}), step.delayMs);
+          else await notify();
+          break;
+        }
         case "text":
         case "thought":
           await update({
@@ -283,12 +357,16 @@ const app = new AgentApp()
             messageId: step.messageId ?? "m1",
           });
           break;
-        case "suggestion":
-          await update({
-            sessionUpdate: "prompt_suggestions_update",
-            suggestions: step.text ? [{ prompt: [{ type: "text", text: step.text }] }] : [],
-          });
+        case "suggestion": {
+          const notify = () =>
+            update({
+              sessionUpdate: "prompt_suggestions_update",
+              suggestions: step.text ? [{ prompt: [{ type: "text", text: step.text }] }] : [],
+            });
+          if (step.delayMs) setTimeout(() => void notify().catch(() => {}), step.delayMs);
+          else await notify();
           break;
+        }
         case "modeDrift":
           await update({ sessionUpdate: "current_mode_update", currentModeId: "wrong" });
           break;
@@ -365,11 +443,22 @@ const app = new AgentApp()
           });
           break;
         }
+        case "tokens":
+          await update({
+            sessionUpdate: "token_usage",
+            usage: {
+              inputTokens: step.input,
+              outputTokens: step.output,
+              cachedReadTokens: step.cached,
+              totalTokens: step.input + step.output,
+            },
+          });
+          break;
         case "usage":
           await update({
             sessionUpdate: "usage_update",
-            used: 150,
-            size: 1024,
+            used: step.used ?? 150,
+            size: step.size ?? 1024,
             cost: { amount: 0.002, currency: "USD" },
           });
           break;
@@ -589,3 +678,4 @@ const connection = app.connect(
   ),
 );
 await connection.closed;
+tools?.close();

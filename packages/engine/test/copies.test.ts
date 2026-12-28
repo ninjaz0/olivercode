@@ -17,6 +17,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { AppSettings, type Command, type Task } from "@olivercode/contracts";
 import { type SnapshotOptions, Snapshots } from "@olivercode/snapshots";
+import { Copies } from "../src/copies.ts";
 import { pathKey } from "../src/paths.ts";
 import { sqlite } from "../src/store.ts";
 import { fixture, gitPath, temporary } from "./fixture.ts";
@@ -886,4 +887,142 @@ test("edit permission uses only the copy and keeps project instructions protecte
       search.hits.every((h) => h.taskId === "t"),
   );
   await f.send({ type: "stop", commandId: "stop", taskId: "t" });
+});
+
+test("a prepared worktree reconnects only to its registered directory, ignoring tracked cache entries", async (t) => {
+  const f = await fixture(t, { turns: [[{ op: "echo" }]] }, 3, undefined, {
+    copies: AppSettings.parse({ copies: { prepareWhileTyping: true } }).copies,
+  });
+  repo(f.projectDir);
+  git(f.projectDir, "config", "core.autocrlf", "true");
+  write(f.projectDir, "a", "dirty\r\n");
+  mkdirSync(join(f.projectDir, ".cache"));
+  write(f.projectDir, ".cache/keep", "tracked");
+  git(f.projectDir, "add", "-f", ".cache/keep");
+  const stage = git(f.projectDir, "ls-files", "--stage");
+  await f.trust();
+  const prepared = await f.send({
+    type: "prepare_copy",
+    projectDir: f.projectDir,
+    commandId: "pre",
+  });
+  assert.ok(prepared.type === "receipt" && prepared.status === "done", JSON.stringify(prepared));
+  const [branch] = git(
+    f.projectDir,
+    "branch",
+    "--list",
+    "olivercode/*",
+    "--format=%(refname:short)",
+  ).split("\n");
+  assert.ok(branch);
+  await create(f);
+  const task = await completed(f);
+  assert.equal(task.workspace.kind, "copy");
+  assert.equal(task.workspace.branch, branch);
+  assert.equal(read(task.workDir, "a"), "dirty\r\n");
+  const dir = task.workDir;
+  write(dir, ".cache/CACHEDIR.TAG", "Signature: 8a477f597d28d172789f06886806bc55");
+  const list = await f.send({ type: "copies" });
+  assert.ok(list.type === "copies" && list.copies[0]?.unsaved && !list.copies[0].cache);
+  renameSync(dir, `${dir}-moved`);
+  await f.reopen();
+  const p = await f.send({ type: "restore_copy_preview", taskId: "t" });
+  assert.ok(p.type === "restore_copy_preview" && p.action === "reconnect" && p.cause === "moved");
+  const r = await f.send({
+    type: "restore_copy",
+    version: p.version,
+    taskId: "t",
+    commandId: "recover",
+  });
+  assert.ok(r.type === "receipt" && r.status === "done");
+  assert.equal(git(dir, "branch", "--show-current"), branch);
+  assert.equal(read(dir, ".cache/keep"), "tracked");
+  assert.equal(git(f.projectDir, "ls-files", "--stage"), stage);
+  assert.equal(git(f.projectDir, "branch", "--show-current"), "main");
+});
+
+test("restart keeps a unique file inserted into an interrupted worktree build", async (t) => {
+  const tmp = temporary(t);
+  const dir = join(tmp.root, "project");
+  repo(dir);
+  const exit = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL("./copies-crash.ts", import.meta.url)), tmp.root, gitPath],
+    { encoding: "utf8" },
+  );
+  assert.equal(exit.status, 73, exit.stderr);
+  const storage = join(tmp.root, "data", "copies");
+  const [name] = readdirSync(storage);
+  assert.ok(name);
+  const work = join(storage, name, "w");
+  write(work, "handwritten", "never discard");
+  const f = await fixture(t, { turns: [] }, 3, tmp);
+  await f.send({ type: "cleanup", commandId: "clean" });
+  assert.equal(read(work, "handwritten"), "never discard");
+  assert.ok(git(dir, "branch", "--list", "olivercode/*"));
+  const copies = await f.send({ type: "copies" });
+  assert.ok(copies.type === "copies" && copies.copies[0]?.status === "unknown");
+});
+
+test("local Git, prewarming, cleanup and recovery queue on the original repository lock", async (t) => {
+  const f = await fixture(t, { turns: [[{ op: "echo" }]] }, 3, undefined, {
+    copies: AppSettings.parse({ copies: { prepareWhileTyping: true } }).copies,
+  });
+  repo(f.projectDir);
+  await f.trust();
+  const root = realpathSync.native(f.projectDir);
+  const serial = t.mock.method(Copies.prototype, "serialized");
+  const behindGit = async <T>(operation: () => Promise<T>, check: () => void) => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const before = serial.mock.callCount();
+    const gitBusy = f.engine.git.exclusive(root, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await Promise.race([entered.promise, gitBusy]);
+    const pending = operation();
+    try {
+      // Observe both queue entries so there is no timing gap between scheduling
+      // the request and checking the actual worktree and refs.
+      await t.waitFor(() => assert.equal(serial.mock.callCount(), before + 2), SLOW);
+      const [gitCall, copyCall] = serial.mock.calls.slice(before);
+      assert.ok(gitCall && copyCall);
+      assert.equal(gitCall.this, copyCall.this);
+      assert.equal(pathKey(copyCall.arguments[0]), pathKey(root));
+      assert.equal(gitCall.arguments[0], copyCall.arguments[0]);
+      check();
+    } finally {
+      release.resolve();
+      await gitBusy;
+    }
+    return pending;
+  };
+  const branches = () => git(root, "branch", "--list", "olivercode/*");
+  const pre = await behindGit(
+    () => f.send({ type: "prepare_copy", projectDir: root, commandId: "pre" }),
+    () => assert.equal(branches(), ""),
+  );
+  assert.ok(pre.type === "receipt" && pre.status === "done");
+  assert.ok(branches());
+  await create(f);
+  const task = await completed(f);
+  assert.equal(task.workspace.kind, "copy");
+  assert.equal(task.workspace.method, "worktree");
+  const removed = await behindGit(
+    () => f.send({ type: "remove_copy", taskId: "t", commandId: "remove", cleanup: true }),
+    () => assert.ok(existsSync(task.workDir) && branches()),
+  );
+  assert.ok(removed.type === "receipt" && removed.status === "done");
+  assert.ok(!existsSync(task.workDir));
+  assert.equal(branches(), "");
+  const preview = await f.send({ type: "restore_copy_preview", taskId: "t" });
+  assert.ok(preview.type === "restore_copy_preview" && preview.action === "snapshot");
+  const restored = await behindGit(
+    () =>
+      f.send({ type: "restore_copy", taskId: "t", commandId: "restore", version: preview.version }),
+    () => assert.deepEqual(readdirSync(dirname(dirname(task.workDir))), []),
+  );
+  assert.ok(restored.type === "receipt" && restored.status === "done");
+  assert.equal(read((await f.conversation()).task.workDir, "a"), read(root, "a"));
 });

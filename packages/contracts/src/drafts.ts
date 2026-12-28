@@ -46,6 +46,8 @@ export const DraftBody = z.discriminatedUnion("kind", [
     sideId: id.nullish(),
     multi: z.array(id).optional(),
     place: z.enum(["folder", "copy"]).optional(),
+    placeDir: id.optional(),
+    existingCopy: z.strictObject({ dir: id, taskId: id }).optional(),
     base: z.object({ dir: id, branch: id }).optional(),
   }),
   z.strictObject({

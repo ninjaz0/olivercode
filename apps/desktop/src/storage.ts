@@ -70,7 +70,15 @@ export async function createSettings(
   signal?: AbortSignal,
 ): Promise<Service<typeof SettingsApi>> {
   const path = join(dir, "settings.json");
-  let current = await readJson(path, AppSettings, AppSettings.parse({}), signal);
+  // Hand-edited appearance preferences must not reset unrelated settings.
+  // Keep IPC writes strict and only tolerate damage while reading the file.
+  const disk = AppSettings.extend({
+    appearance: AppSettings.shape.appearance.catch(undefined),
+    shortcuts: AppSettings.shape.shortcuts.catch(undefined),
+    sounds: AppSettings.shape.sounds.catch(undefined),
+    cssEnabled: AppSettings.shape.cssEnabled.catch(false),
+  });
+  let current = await readJson(path, disk, AppSettings.parse({}), signal);
   let serial = Promise.resolve();
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
   return {

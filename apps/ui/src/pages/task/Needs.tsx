@@ -25,9 +25,11 @@ import { loginMethod, openAgent, useLogins } from "../settings/ai/login.ts";
 import { copy as aiText } from "../settings/ai/text.ts";
 import { CopyControl } from "./CopyActions.tsx";
 import { originalMissing } from "./copies.ts";
+import { HelpersRequests } from "./Helpers/index.tsx";
 import { Recovery } from "./integrations.tsx";
 import { PlanActions } from "./PlanActions.tsx";
 import { ApprovalCard, QuestionCard } from "./Requests.tsx";
+import { Secret } from "./Secret.tsx";
 import { t } from "./text.ts";
 import { proposal } from "./timeline.ts";
 
@@ -604,6 +606,8 @@ export function Needs({ task }: { task: Task }) {
   return (
     <div className="oc-needs">
       <Status task={task} />
+      {task.secret && <Secret key={task.secret.requestId} task={task} request={task.secret} />}
+      <HelpersRequests task={task} />
       {task.goal && <GoalBar task={task} />}
       {entry?.kind === "approval" && (
         <ApprovalCard key={entry.entryId} task={task} approval={entry.approval} />

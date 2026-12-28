@@ -1,4 +1,4 @@
-import type { AppClient, Tool } from "@olivercode/contracts";
+import type { AppClient, ProjectAdvice, Tool } from "@olivercode/contracts";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { command } from "../../app/commands.ts";
@@ -10,15 +10,39 @@ import { toolIcon } from "../../app/Search.tsx";
 import { QuotaList, resetTime } from "../../app/StatusBar.tsx";
 import { useSettings } from "../../app/settings.tsx";
 import { Avatar, agentIcon, agentName, relative, useOperation } from "../../app/shared.tsx";
-import { shortcutKeys } from "../../app/shortcuts.ts";
 import { useApp, useStore } from "../../app/store.ts";
 import { text } from "../../app/text.ts";
 import { Composer } from "../../composer/Composer.tsx";
 import { CopyPicker } from "../../composer/CopyPicker.tsx";
 import { Button, Icon, Key, Meter, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { PreparationButton, ProjectActions } from "../git/Projects.tsx";
 import { checkProject, scratch } from "./NewProject.ts";
+
+function useProjectAdvice(dir?: string) {
+  const { engine } = useClient();
+  const trusted = useApp((s) => !!dir && !!s.projects.get(dir)?.trusted);
+  const [advice, set] = useState<{ dir: string; advice?: ProjectAdvice }>();
+  useEffect(() => {
+    if (!dir || !trusted) return;
+    let active = true;
+    void engine.request({ type: "project_advice", projectDir: dir }).then(
+      (result) => {
+        if (active && result.type === "project_advice") set({ dir, advice: result.advice });
+      },
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [dir, trusted, engine]);
+  return trusted && advice?.dir === dir ? advice?.advice : undefined;
+}
+function ProjectIcon({ dir }: { dir: string }) {
+  const suggestion = useProjectAdvice(dir);
+  return <Icon name={suggestion?.icon ?? "folder"} />;
+}
 
 function ToolStrip() {
   const { tools } = useClient();
@@ -142,7 +166,8 @@ function Quotas() {
 // The cached value is a selection only. Recheck trust every time we come back.
 const drafts = new WeakMap<AppClient, { path: string; temporary: boolean }>();
 
-export default function NewPage({ mac = false }: { mac?: boolean }) {
+export default function NewPage() {
+  const keys = useKeys();
   const client = useClient();
   const route = useRoute();
   const store = useStore();
@@ -192,6 +217,7 @@ export default function NewPage({ mac = false }: { mac?: boolean }) {
   }, [route, busy]);
   const known = selected ? projects.get(selected) : undefined;
   const projectDir = known && (!known.trusted || known.missing) ? undefined : selected;
+  const suggestion = useProjectAdvice(projectDir);
   return (
     <main className="mid pn">
       <div className="ctr oc-new">
@@ -221,7 +247,7 @@ export default function NewPage({ mac = false }: { mac?: boolean }) {
                 }, text.pickFailed)
               }
             >
-              <Icon name="folder" size="s" />
+              <Icon name={suggestion?.icon ?? "folder"} size="s" />
               <span className="el">
                 {projectDir && !temporary ? folderName(projectDir) : text.pick}
               </span>
@@ -236,16 +262,18 @@ export default function NewPage({ mac = false }: { mac?: boolean }) {
               <Icon name="msg" size="s" />
               {text.noFolder}
             </button>
-            {projectDir && <CopyPicker key={projectDir} dir={projectDir} />}
+            {projectDir && (
+              <CopyPicker key={projectDir} dir={projectDir} suggested={suggestion?.place} />
+            )}
             <ProjectActions />
             {projectDir && !temporary && (
-              <PreparationButton key={projectDir} workDir={projectDir} />
+              <PreparationButton key={`prepare-${projectDir}`} workDir={projectDir} />
             )}
             {busy && <Spinner />}
             <span className="sp" />
-            {settings.sendKey === "enter" && (
+            {keys.map.background && (
               <Key>
-                {shortcutKeys("background", mac).join(" ")} {text.background}
+                {keys.keys("background").join(" ")} {text.background}
               </Key>
             )}
           </div>
@@ -283,7 +311,7 @@ export default function NewPage({ mac = false }: { mac?: boolean }) {
                         onClick={() => void run(() => choose(path), text.pickFailed)}
                       >
                         <span className={active ? "bl" : "k3"}>
-                          <Icon name="folder" />
+                          <ProjectIcon dir={path} />
                         </span>
                         <span className="el">
                           <b>{folderName(path)}</b>

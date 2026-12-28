@@ -16,6 +16,8 @@ import { baseName } from "../../composer/model.ts";
 import { Button, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, Sheet } from "../../kit/overlay.tsx";
 import { shared } from "../settings/text.ts";
+import { scopeText } from "../task/Helpers/Grants.tsx";
+import { h } from "../task/Helpers/text.ts";
 import { PathLabel } from "../task/PathLabel.tsx";
 import { relativeLabel } from "../task/path.ts";
 import { approvalSummary, approvalWarning, singleOption, visibleText } from "./model.ts";
@@ -46,6 +48,7 @@ export function ApprovalSummary({ approval, cwd, box }: DetailsProps) {
   return (
     <article ref={box} className="board-approval board-summary need">
       <h4>{visibleText(relativeLabel(cwd, approval.title)) || t.waitApproval}</h4>
+      {approval.scope && <p>{scopeText(approval.scope)}</p>}
       {warning && <strong className="rd">{warning}</strong>}
       {paths.map((path) => (
         <PathLabel key={path} path={path} cwd={cwd} className="k2" warnOutside />
@@ -78,6 +81,11 @@ export const ApprovalDetails = memo(function ApprovalDetails({
         </span>
       </h4>
       {warning && <strong className="rd">{warning}</strong>}
+      {a.scope && (
+        <p>
+          {scopeText(a.scope)} · <bdi>{visibleText(a.scope.projectDir)}</bdi> · {h.grantHint}
+        </p>
+      )}
       {[...new Set(a.paths)].map((p) => (
         <div className="board-path" key={p}>
           <Icon name="file" size="s" />

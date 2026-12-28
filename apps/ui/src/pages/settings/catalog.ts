@@ -56,6 +56,7 @@ export type Catalog = Record<Section, Group[]>;
 export function sectionOf(section?: string): Section {
   const aliases = new Map<string, Section>([
     ["sgen", "general"],
+    ["look/edit", "look"],
     ["sai", "ai"],
     ["saic", "ai"],
     ["addai", "ai"],

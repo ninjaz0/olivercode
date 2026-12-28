@@ -5,6 +5,17 @@ import { missing } from "./missing.ts";
 export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] =>
   missing<AppClient["shell"]>("shell", {
     pathForFile: undefined,
+    appearanceReady: async () => ({ ok: true }),
+    async exportPreferences(data) {
+      const anchor = document.createElement("a");
+      anchor.download = "bindings" in data ? "OliverCode-keys.json" : "OliverCode-theme.json";
+      anchor.href = URL.createObjectURL(
+        new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+      );
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+      return { saved: true };
+    },
     pickFiles: async ({ multiple }) =>
       multiple ? { paths: ["D:\\周报\\参考资料.docx"], sizes: [1024] } : { paths: [] },
     pasteText: async () => ({ path: `pasted-${crypto.randomUUID()}.txt` }),

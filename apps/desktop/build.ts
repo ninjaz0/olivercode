@@ -12,6 +12,7 @@ for (const [name, entry, format] of [
   ["main", "src/main.ts", "cjs"],
   ["preload", "src/preload.ts", "cjs"],
   ["worker", "src/worker.ts", "es"],
+  ["bridge", "../../packages/mcp/src/bridge.ts", "es"],
   ["fake", "../../packages/testing-agent/src/child.ts", "es"],
   ["probe", "src/probe.ts", "es"],
   ["speech", "../../packages/speech/src/child.ts", "es"],

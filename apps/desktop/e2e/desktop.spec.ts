@@ -18,7 +18,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { type AppClient, AppSettings } from "@olivercode/contracts";
+import { type AppClient, AppSettings, type NativeEnginePort } from "@olivercode/contracts";
 import { _electron, type ElectronApplication, expect, type Page, test } from "@playwright/test";
 import { processState } from "../../../packages/engine/test/process-state.ts";
 import { childEnvironment, devDirectory } from "../src/config.ts";
@@ -314,6 +314,45 @@ async function openWideBoard() {
 async function showSidebar() {
   if (await button("展开侧栏").isVisible()) await button("展开侧栏").click();
 }
+test("设置按用途显示小活次数，单独修改一项后重开保留", async () => {
+  await writeFile(
+    join(data, "settings.json"),
+    JSON.stringify({
+      welcomed: true,
+      textModels: { speech: { mode: "model", agentId: "test", modelId: "default" } },
+    }),
+  );
+  const desktop = await launch();
+  const response = await page.evaluate(() =>
+    (window.olivercode.engine as NativeEnginePort).request({
+      type: "generate_text",
+      purpose: "speech",
+      requestId: "speech-1",
+      input: "这是一句口述",
+    }),
+  );
+  expect(response).toMatchObject({ type: "generate_text", source: "model" });
+  const open = async () => {
+    await button("设置").first().click();
+    await page.locator(".settings-side").getByRole("button", { name: "任务", exact: true }).click();
+  };
+  await open();
+  const speech = () => page.getByRole("spinbutton", { name: "口述整理每日上限" });
+  await expect(page.getByText("今天已用 0 次", { exact: true })).toHaveCount(5);
+  await expect(page.getByText("今天已用 1 次", { exact: true })).toBeVisible();
+  await expect(speech()).toHaveValue("200");
+  await speech().fill("17");
+  await speech().press("Enter");
+  await expect.poll(async () => (await saved()).textLimits.speech).toBe(17);
+  await requestQuit(desktop);
+  await finish(desktop);
+  await launch();
+  await open();
+  await expect(speech()).toHaveValue("17");
+  await expect(page.getByRole("spinbutton", { name: "猜下一句每日上限" })).toHaveValue("100");
+  await expect(page.getByRole("spinbutton", { name: "提交说明每日上限" })).toHaveValue("50");
+});
+
 test("设置即时生效，清理只删过期副本，重开保留主题、天数和指挥台列数", async () => {
   const desktop = await launch();
   await create();
@@ -1218,3 +1257,139 @@ for (const engine of [true, false]) {
     expect(await messages()).toHaveLength(1);
   });
 }
+
+test("样式救援独立于页面，QQ 截图键不触发，原生提示可以恢复", async () => {
+  const desktop = await launch();
+  await page.evaluate(async () => {
+    const { id } = await window.olivercode.appearance.put({
+      kind: "css",
+      value: ".say { line-height: 1.9; }",
+    });
+    await window.olivercode.settings.set({ cssEnabled: true, appearance: { css: id } });
+  });
+  await expect(page.locator(".win")).toHaveCSS("--user-reply-line-height", "1.9");
+  async function send(old: boolean) {
+    await desktop.evaluate(({ BrowserWindow }, legacy) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      win?.focus();
+      const input = {
+        keyCode: legacy ? "A" : "F8",
+        modifiers: legacy ? (["control", "alt"] as const) : (["control", "shift"] as const),
+      };
+      for (const type of ["keyDown", "keyUp"] as const)
+        win?.webContents.sendInputEvent({
+          type,
+          keyCode: input.keyCode,
+          modifiers: [...input.modifiers],
+        });
+    }, old);
+  }
+  await send(true);
+  await expect(page.locator(".win")).toHaveCSS("--user-reply-line-height", "1.9");
+  expect(await desktop.evaluate(() => Reflect.get(globalThis, "promptMessage"))).toBeUndefined();
+  await send(false);
+  await expect.poll(async () => (await saved()).cssEnabled).toBe(false);
+  await expect
+    .poll(() => desktop.evaluate(() => Reflect.get(globalThis, "promptMessage")))
+    .toBe("已停用自定义 CSS");
+  await page.evaluate(() => window.olivercode.settings.set({ cssEnabled: true }));
+  await desktop.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => {
+      Reflect.set(globalThis, "restored", true);
+      return { response: 1, checkboxChecked: false };
+    };
+  });
+  await send(false);
+  await expect.poll(() => desktop.evaluate(() => Reflect.get(globalThis, "restored"))).toBe(true);
+  await expect.poll(async () => (await saved()).cssEnabled).toBe(true);
+  await expect(page.locator(".win")).toHaveCSS("--user-reply-line-height", "1.9");
+});
+
+test("高级样式只作用于内容，不能覆盖同意、身份、权限、设置和系统按钮", async () => {
+  await launch();
+  await create();
+  const danger = approval();
+  const check = async () =>
+    page.evaluate(() => {
+      const ids = [
+        ".hd",
+        ".oc-request",
+        ".oc-request .btn",
+        ".oc-choices",
+        ".oc-model",
+        ".oc-side .row .av",
+      ];
+      const values = ids
+        .map((id) => document.querySelector(id))
+        .filter((node): node is Element => !!node);
+      return values.map((node) => {
+        const css = getComputedStyle(node);
+        return [css.color, css.backgroundColor, css.letterSpacing, css.fontSize];
+      });
+    });
+  const initial = await check();
+  expect(initial.length).toBeGreaterThanOrEqual(3);
+  await page.evaluate(async () => {
+    const { id } = await window.olivercode.appearance.put({
+      kind: "advanced",
+      value: "*, .hd, .oc-request, .sheet { letter-spacing: 3px; }",
+    });
+    await window.olivercode.settings.set({
+      cssEnabled: true,
+      appearance: { advancedCss: id, styleMode: "advanced" },
+    });
+  });
+  await expect(page.locator(".oc-composer textarea")).toHaveCSS("letter-spacing", "3px");
+  expect(await check()).toEqual(initial);
+  await expect(danger).toBeVisible();
+  await button("设置").first().click();
+  await button("外观").click();
+  await expect(page.getByRole("switch", { name: "高级模式", exact: true })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  expect(await button("外观").evaluate((el) => getComputedStyle(el).letterSpacing)).not.toBe("3px");
+  await button("编辑高级样式").click();
+  const sheet = dialog("高级 CSS");
+  const editor = sheet.locator("textarea.fld");
+  expect(await editor.evaluate((el) => getComputedStyle(el).letterSpacing)).not.toBe("3px");
+  for (const rule of [
+    '@import "https://example.invalid/rejected";p{color:red}',
+    ".oc-say{background:url(https://example.invalid/rejected)}",
+    'p{background-image:image-set("https://example.invalid/rejected" 1x)}',
+    'p{background:src("file:///ignored")}',
+    '@font-face{font-family:hidden;src:local("Arial")}',
+    "p{position:fixed}",
+    "p{position:absolute}",
+    "p{pointer-events:none}",
+    "p{z-index:1}",
+    'p{content:"允许"}',
+    "p{color:red!important}",
+    "p{display:none}",
+    "p{transform:translateY(-30px)}",
+    "p{opacity:0}",
+    ":root{--btn:red}",
+    ".oc-say:has(.need){color:red}",
+    "p{color:red;.need{display:none}}",
+    "p{color:var(--btn)}",
+    "p{line-height:0}",
+    "p{margin:-30px}",
+    "p{font-size:300px}",
+    ".oc-say::after{content:attr(title)}",
+    "p{background-image:u\\72l(test)}",
+  ]) {
+    await editor.fill(rule);
+    await expect(sheet.getByRole("button", { name: "试用 10 秒" }), rule).toBeDisabled();
+  }
+  await editor.fill(
+    ".oc-say p { font-weight: 700; } .me > div { padding: 4px; border: 1px solid teal; }",
+  );
+  await button("试用 10 秒").click();
+  await expect(sheet.locator(".look-sample .oc-say p")).toHaveCSS("font-weight", "700");
+  await sheet.getByRole("button", { name: "撤回" }).click();
+  await expect(sheet).toHaveCount(0);
+  await page.evaluate(() =>
+    window.dispatchEvent(new ErrorEvent("error", { message: "模拟渲染错误" })),
+  );
+  await expect.poll(async () => (await saved()).cssEnabled).toBe(false);
+});

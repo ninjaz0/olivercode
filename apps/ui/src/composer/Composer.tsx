@@ -22,12 +22,14 @@ import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../ki
 import { ProjectActions } from "../pages/git/Projects.tsx";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { textAnswer } from "../pages/task/schema.ts";
+import { configShortcut } from "../shortcuts/config.ts";
+import { useKeys } from "../shortcuts/useKeys.ts";
 import { useAction } from "./actions.ts";
 import { droppedPart, imagePart, pathPart } from "./attachments.ts";
 import { AgentChoices, ContextChoices, PermissionChoices, usable } from "./Choices.tsx";
 import { deliveryLabel, intention } from "./delivery.ts";
 import type { Part } from "./draft.ts";
-import { draftFor, message } from "./draft.ts";
+import { copyChoice, draftFor, message } from "./draft.ts";
 import { copyOptions, copyReason, goalText, launchBatch } from "./launch.ts";
 import { imageLimit, materialize, pasted, problem, shouldAttach, tooLong } from "./limits.ts";
 import { agentIcon, baseName, isComposing, issue, once, selected, validSettings } from "./model.ts";
@@ -112,6 +114,7 @@ function TaskComposer({
   const client = useClient(),
     toast = useToast();
   const { settings, update } = useSettings();
+  const keys = useKeys();
   const { engine } = client;
   const task = useApp((s) => (taskId ? s.tasks.get(taskId) : undefined));
   const agents = useApp((s) => s.agents);
@@ -338,15 +341,60 @@ function TaskComposer({
         e.target.closest("input,textarea,select,.oc-detail,[contenteditable]")
       )
         return;
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+      const change =
+        !multi && !pending && !locked && !voice.active
+          ? configShortcut(
+              (id) => keys.match(e, id),
+              options,
+              config,
+              available.map((a) => a.status.agentId),
+              agentId,
+            )
+          : undefined;
+      if (change) {
+        e.preventDefault();
+        if (change.agent) chooseAgent(change.agent);
+        else if (change.option) select(change.option, change.value);
+      } else if (keys.match(e, "sendQueued") && taskId && queue?.[0] && !pending && !locked) {
+        e.preventDefault();
+        const queueId = queue[0].queueId;
+        void run(() => issue(engine, { type: "send_queued", taskId, queueId }));
+      } else if (keys.match(e, "stash")) {
         e.preventDefault();
         stash();
-      } else if (e.altKey && e.key === "ArrowUp") {
+      } else if (keys.match(e, "editQueued") && taskId && e.target === input.current) {
         const last = queue?.at(-1);
         if (last) {
           e.preventDefault();
           draft.edit(last);
         }
+      } else {
+        if (
+          (keys.match(e, "model") || keys.match(e, "effort")) &&
+          agentButton.current &&
+          !agentButton.current.disabled
+        )
+          popup("agent", agentButton.current);
+        else if (
+          keys.match(e, "permission") &&
+          permissionButton.current &&
+          !permissionButton.current.disabled
+        )
+          popup("permission", permissionButton.current);
+        else if (
+          (keys.match(e, "folder") || (!dir && keys.match(e, "workspace"))) &&
+          isNew &&
+          folderButton.current
+        )
+          popup("folder", folderButton.current);
+        else if (keys.match(e, "plan")) {
+          if (canPlan) setPlan(!planning);
+          else toast(!supports("plan") ? words.planUnsupported : words.planBusy);
+        } else if (keys.match(e, "multi") && canMulti) setMulti(!multi);
+        else if (keys.match(e, "attach")) void run(() => pick("file"), words.attachmentError);
+        else if (keys.match(e, "voice") && voice.shortcut) voice.shortcut(e.code);
+        else return;
+        e.preventDefault();
       }
     }
     window.addEventListener("keydown", shortcut);
@@ -448,6 +496,7 @@ function TaskComposer({
       return;
     }
     const original = draft.get();
+    const prepared = dir && draft.preparedFor(dir);
     const goal = original.editing ? undefined : goalText(original.text);
     if (goal === "") return toast(words.goalEmpty);
     if (goal && planning) return toast(words.planGoal);
@@ -554,8 +603,7 @@ function TaskComposer({
           return;
         }
       }
-      const separate = multi || (original.place ?? settings.copies.place) === "copy";
-      const base = original.base?.dir === folder ? original.base.branch : undefined;
+      const { fromTaskId, separate, base } = copyChoice(original, folder, settings.copies);
       if (separate) {
         const supported = await copyOptions(engine, folder);
         if (!supported.available) return toast(copyReason(supported));
@@ -568,15 +616,18 @@ function TaskComposer({
         permission,
         mode: turnMode,
         goal: goal ? { text: goal } : undefined,
-        copy: separate
-          ? {
-              base,
-              setupPlanId:
-                !multi && !planning && original.setup?.dir === folder
-                  ? original.setup.planId
-                  : undefined,
-            }
-          : undefined,
+        copy: fromTaskId
+          ? { fromTaskId }
+          : separate
+            ? {
+                base,
+                draftId: !base && dir === folder ? prepared : undefined,
+                setupPlanId:
+                  !multi && !planning && original.setup?.dir === folder
+                    ? original.setup.planId
+                    : undefined,
+              }
+            : undefined,
       };
       if (multi) {
         const { started, failed } = await launchBatch(engine, multi, common);
@@ -588,7 +639,14 @@ function TaskComposer({
           draft.patch(
             failed.length > 1
               ? { multi: failed }
-              : { multi: undefined, agentId: failed[0], settings: {}, place: "copy" },
+              : {
+                  multi: undefined,
+                  agentId: failed[0],
+                  settings: {},
+                  place: "copy",
+                  placeDir: folder,
+                  existingCopy: undefined,
+                },
           );
         }
         let notice = failed.length ? words.partial(names) : undefined;
@@ -644,12 +702,12 @@ function TaskComposer({
       draft.cancelEdit();
       return;
     }
-    if (e.key !== "Enter" || e.shiftKey || (e.altKey && !running)) return;
-    const mod = e.metaKey || e.ctrlKey;
-    if (!mod && settings.sendKey !== "enter") return;
+    const background = isNew && keys.match(e.nativeEvent, "background");
+    const alternate = running && keys.match(e.nativeEvent, "alternate");
+    if (!background && !alternate && !keys.match(e.nativeEvent, "send")) return;
     e.preventDefault();
     e.stopPropagation();
-    void send(isNew && mod && settings.sendKey === "enter", undefined, e.altKey);
+    void send(background, undefined, alternate);
   }
   function insert(symbol: string) {
     close();
@@ -857,7 +915,14 @@ function TaskComposer({
                 <>
                   <Icon name={agentIcon(agentId ?? "")} size="s" />
                   <span className="el">{label?.name ?? words.empty}</span>
-                  {label?.extra && <span className="k3 el">{label.extra}</span>}
+                  {label?.extra &&
+                    (settings.appearance?.effort === "icon" ? (
+                      <span className="k3" title={label.extra} role="img" aria-label={label.extra}>
+                        <Icon name="chart" size="s" />
+                      </span>
+                    ) : (
+                      <span className="k3 el">{label.extra}</span>
+                    ))}
                 </>
               )}
               <Icon name="cd" size="xs" />
@@ -912,7 +977,11 @@ function TaskComposer({
                 aria-label={submitLabel}
                 title={
                   running && !state.editing && when(false) !== when(true)
-                    ? words.reverse(submitLabel, deliveryLabel(when(true)))
+                    ? words.reverse(
+                        submitLabel,
+                        deliveryLabel(when(true)),
+                        keys.keys("alternate").join(" + "),
+                      )
                     : submitLabel
                 }
                 onClick={(e) => void send(false, undefined, e.altKey)}
@@ -1044,12 +1113,7 @@ function TaskComposer({
                   <Icon name="box" />
                   {words.stash}
                   <span className="v">
-                    <Key>
-                      {document.querySelector(".win")?.getAttribute("data-os") === "mac"
-                        ? "⌘"
-                        : "Ctrl"}{" "}
-                      S
-                    </Key>
+                    {keys.map.stash && <Key>{keys.keys("stash").join(" ")}</Key>}
                   </span>
                 </button>
               </>

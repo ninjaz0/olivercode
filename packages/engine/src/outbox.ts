@@ -27,6 +27,12 @@ export class Outbox {
     const { taskId, queueId } = c;
     const task = ledger.task(taskId);
     if (task.box === "archived" && c.type !== "remove_queued") throw new Error("archived");
+    if (
+      c.type === "send_queued" &&
+      (active(task.state) || task.state === "queued") &&
+      ledger.turn(taskId, task.turnId).plan.restartAction === "compact"
+    )
+      throw new Error("task_busy");
     if (this.sending.get(taskId)?.queueId === queueId) throw new Error("already_sending");
     const messages = ledger.queue(taskId);
     const index = messages.findIndex((m) => m.queueId === queueId);

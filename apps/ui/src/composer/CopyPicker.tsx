@@ -2,23 +2,98 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../app/client.tsx";
 import { useSettings } from "../app/settings.tsx";
 import { MenuItems } from "../app/shared.tsx";
+import { useApp } from "../app/store.ts";
 import { Button, Icon, Spinner } from "../kit/basic.tsx";
-import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
-import { draftFor } from "./draft.ts";
+import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
+import { pathKey } from "../pages/settings/operations.ts";
+import { visible } from "../pages/task/schema.ts";
+import { useKeys } from "../shortcuts/useKeys.ts";
+import { copyChoice, draftFor } from "./draft.ts";
 import { type CopyOptions, copyOptions, copyReason } from "./launch.ts";
 import { words } from "./text.ts";
 
-export function CopyPicker({ dir }: { dir: string }) {
+export function CopyPicker({ dir, suggested }: { dir: string; suggested?: "folder" | "copy" }) {
   const client = useClient();
   const { settings } = useSettings();
   const draft = draftFor(client);
   const state = useSyncExternalStore(draft.subscribe, draft.get);
-  const copy = !!state.multi || (state.place ?? settings.copies.place) === "copy";
-  const base = state.base?.dir === dir ? state.base.branch : undefined;
+  const tasks = useApp((s) => s.tasks);
+  const { fromTaskId: shared, separate: copy, base } = copyChoice(state, dir, settings.copies);
+  const available = new Map(
+    [...tasks.values()]
+      .filter(
+        (t) =>
+          !t.sideOf &&
+          t.delegate?.copy !== false &&
+          t.workspace.kind === "copy" &&
+          t.workspace.state === "ready" &&
+          !t.folderMissing &&
+          pathKey(t.projectDir) === pathKey(dir),
+      )
+      .map((t) => [pathKey(t.workDir), t]),
+  );
   const [options, setOptions] = useState<CopyOptions | null>();
 
+  const [prepared, mark] = useState<string>();
+  const early =
+    copy &&
+    !base &&
+    !state.editing &&
+    settings.copies.prepareWhileTyping &&
+    options?.available &&
+    !!state.text.trim();
+  useEffect(() => () => draft.leaveFolder(dir), [dir, draft]);
+  useEffect(() => {
+    if (!early) {
+      mark(undefined);
+      return;
+    }
+    let live = true;
+    let cancel: (() => void) | undefined;
+    const timer = setTimeout(() => {
+      mark(words.early);
+      const request = draft.prepareCopy(client.engine, dir);
+      cancel = request.cancel;
+      void request.ready.then(
+        (r) => {
+          if (live) mark(r.status === "done" ? words.prepared : words.prepareFailed);
+        },
+        () => {
+          if (live) mark(words.prepareFailed);
+        },
+      );
+    }, 650);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+      cancel?.();
+    };
+  }, [early, client, dir, draft]);
   const [menu, show] = useState<{ branches: boolean; anchor: Anchor }>();
   const place = useRef<HTMLButtonElement>(null);
+  const branch = useRef<HTMLButtonElement>(null);
+  const keys = useKeys();
+  useEffect(() => {
+    function shortcut(e: KeyboardEvent) {
+      if (
+        hasLayer() ||
+        e.defaultPrevented ||
+        (e.target instanceof Element && e.target.closest(".xterm"))
+      )
+        return;
+      const target = keys.match(e, "branch")
+        ? branch.current
+        : keys.match(e, "workspace")
+          ? place.current
+          : null;
+      if (target) {
+        e.preventDefault();
+        target.click();
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [keys]);
   useEffect(() => {
     if (options !== undefined) return;
     let active = true;
@@ -41,11 +116,11 @@ export function CopyPicker({ dir }: { dir: string }) {
     }
   }, [draft]);
   const choose = (next: "folder" | "copy") => {
-    draft.patch({ place: next });
+    draft.patch({ place: next, placeDir: dir, existingCopy: undefined });
     show(undefined);
   };
   const reason = options && !options.available ? copyReason(options) : undefined;
-  const label = copy ? words.copy : words.here;
+  const label = shared ? words.existing : copy ? words.copy : words.here;
   return (
     <>
       {state.multi ? (
@@ -58,6 +133,7 @@ export function CopyPicker({ dir }: { dir: string }) {
           ref={place}
           type="button"
           className="pl"
+          title={shared ? visible(tasks.get(shared)?.title ?? words.copyMissing) : prepared}
           aria-expanded={!!menu && !menu.branches}
           onClick={(e) => show({ branches: false, anchor: anchorOf(e.currentTarget) })}
         >
@@ -66,7 +142,12 @@ export function CopyPicker({ dir }: { dir: string }) {
           <Icon name="cd" size="xs" />
         </button>
       )}
-      {options === undefined ? (
+      {early && prepared && (
+        <span className="k3 t12 el" role="status">
+          {prepared}
+        </span>
+      )}
+      {shared ? null : options === undefined ? (
         <Spinner />
       ) : options === null ? (
         <Button
@@ -85,6 +166,7 @@ export function CopyPicker({ dir }: { dir: string }) {
         !!options.branches.length && (
           <button
             type="button"
+            ref={branch}
             className="pl oc-copy-base"
             title={base ?? words.currentHint}
             aria-expanded={menu?.branches ?? false}
@@ -153,7 +235,10 @@ export function CopyPicker({ dir }: { dir: string }) {
                     onClick={() => choose("copy")}
                   >
                     <span>
-                      <b>{words.copy}</b>
+                      <b>
+                        {words.copy}
+                        {suggested === "copy" && words.suggestedPlace}
+                      </b>
                       <small className="k3 t12">{words.copyHint}</small>
                     </span>
                     <span className="sp" />
@@ -163,16 +248,44 @@ export function CopyPicker({ dir }: { dir: string }) {
                 <button
                   className="mi oc-permission"
                   type="button"
-                  aria-pressed={!copy}
+                  aria-pressed={!copy && !shared}
                   onClick={() => choose("folder")}
                 >
                   <span>
-                    <b>{words.here}</b>
+                    <b>
+                      {words.here}
+                      {suggested === "folder" && words.suggestedPlace}
+                    </b>
                     <small className="k3 t12">{words.hereHint}</small>
                   </span>
                   <span className="sp" />
-                  {!copy && <Icon name="check" />}
+                  {!copy && !shared && <Icon name="check" />}
                 </button>
+                {!!available.size && (
+                  <>
+                    <div className="sep" />
+                    <div className="lab">{words.existing}</div>
+                    {Array.from(available.values(), (t) => (
+                      <button
+                        key={t.workDir}
+                        type="button"
+                        className="mi oc-permission"
+                        aria-pressed={t.taskId === shared}
+                        title={visible(t.workDir)}
+                        onClick={() => {
+                          draft.patch({ existingCopy: { dir, taskId: t.taskId }, base: undefined });
+                          show(undefined);
+                        }}
+                      >
+                        <span>
+                          <bdi className="el">{visible(t.title || t.taskId)}</bdi>
+                          <small className="k3 t12">{words.existingHint}</small>
+                        </span>
+                        {shared === t.taskId && <Icon name="check" />}
+                      </button>
+                    ))}
+                  </>
+                )}
               </>
             )}
           </MenuItems>

@@ -11,8 +11,11 @@ import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
 import { previewAddress } from "../../panels/WebPanel/address.ts";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { TurnNotice } from "./Backup.tsx";
 import { Conversation } from "./Conversation.tsx";
+import { useBusyHelpers } from "./Helpers/index.tsx";
+import { h } from "./Helpers/text.ts";
 import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
 import { Needs } from "./Needs.tsx";
 import { Right, useChanges } from "./Overview.tsx";
@@ -110,16 +113,19 @@ function Workspace({ task }: { task: Task }) {
     open === "undo" ? false : undefined,
   );
 
+  const helping = useBusyHelpers(task);
   const busy =
+    helping ||
     task.state === "running" ||
     task.state === "awaiting_approval" ||
     task.state === "awaiting_answer";
   const stop = () => void run(() => issue(client.engine, { type: "stop", taskId }));
+  const keys = useKeys();
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (e.defaultPrevented || hasLayer() || isComposing(e) || e.repeat) return;
       if (
-        e.key === "Escape" &&
+        keys.match(e, "stop") &&
         busy &&
         !task.recording &&
         !panel &&
@@ -162,6 +168,22 @@ function Workspace({ task }: { task: Task }) {
     <TerminalSessions value={terminals}>
       <main className="mid pn oc-task">
         <div className="ph oc-task-head">
+          {task.delegate && (
+            <Button
+              size="sm"
+              onClick={() => {
+                if (task.delegate)
+                  go({
+                    page: "task",
+                    taskId: task.delegate.parentTaskId,
+                    panel: "helpers",
+                    path: task.taskId,
+                  });
+              }}
+            >
+              {h.back}
+            </Button>
+          )}
           <span className="k3" title={visible(task.workDir)}>
             <Icon name="folder" size="s" />
           </span>
@@ -201,7 +223,7 @@ function Workspace({ task }: { task: Task }) {
           {busy && !task.recording ? (
             <Button size="sm" disabled={pending} onClick={stop}>
               {pending ? <Spinner /> : <Icon name="stop" size="s" />}
-              {t.stop}
+              {helping ? h.stopAll : t.stop}
             </Button>
           ) : (
             !task.recording &&

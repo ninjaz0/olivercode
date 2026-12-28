@@ -6,6 +6,7 @@
   "dependencies": {
     "@olivercode/agents": "workspace:*",
     "@olivercode/contracts": "workspace:*",
+    "@olivercode/mcp": "workspace:*",
     "@olivercode/snapshots": "workspace:*"
   },
   "devDependencies": {

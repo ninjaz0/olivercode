@@ -1,5 +1,5 @@
 import type { Approval, EnginePort, Entry, Task } from "@olivercode/contracts";
-import { batches, waitingItems } from "../../app/batches.ts";
+import { batches, waitingCards, waitingItems } from "../../app/batches.ts";
 import { isWaiting } from "../../app/status.ts";
 import { type Action, once } from "../../composer/model.ts";
 import { issue } from "../settings/operations.ts";
@@ -45,23 +45,27 @@ export function boardGroups(
   arranged: boolean,
 ) {
   const grouped = batches(tasks);
-  const active = [...tasks.values()].filter((task) => task.box === "active");
+  const active = [...tasks.values()].filter(
+    (task) => !task.delegate && !task.sideOf && task.box === "active",
+  );
   const ids =
     selection.length || arranged
       ? [...new Set(selection)]
       : active.slice(0, 4).map((task) => task.taskId);
   const shown = ids.flatMap((id) => {
     const task = tasks.get(id);
-    return task?.box === "active" ? [task] : [];
+    return task?.box === "active" && !task.delegate && !task.sideOf ? [task] : [];
   });
   const selected = new Set(ids);
+  const cards = waitingCards(tasks, grouped);
   return {
     active,
     shown,
     selected,
     ids,
     hidden: active.filter((task) => !selected.has(task.taskId)),
-    waiting: waitingItems(tasks, grouped),
+    waiting: waitingItems(tasks, grouped, cards),
+    cards,
     next: active.filter((task) => task.state === "queued"),
     done: active.filter(
       (task) =>

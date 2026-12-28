@@ -5,6 +5,7 @@ import { useClient } from "../../app/client.tsx";
 import { useApp, useStore } from "../../app/store.ts";
 import { Button, Icon } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { askAbout, quote, workspaceReady } from "./side.ts";
 import { t } from "./text.ts";
 
@@ -39,6 +40,7 @@ function selected(view: HTMLElement) {
 
 export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLElement | null> }) {
   const client = useClient();
+  const keys = useKeys();
   const store = useStore();
   const side = useApp((s) => s.agents.get(task.agentId)?.status.capabilities.readOnly);
   const enabled = workspaceReady(task) && task.box !== "archived";
@@ -62,7 +64,15 @@ export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLE
     function key(e: KeyboardEvent) {
       const bar = box.current;
       if (!bar || e.isComposing || hasLayer()) return;
-      if (e.key === "Escape") {
+      if (keys.match(e, "quote") && el) {
+        const selection = selected(el);
+        if (!selection) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        close();
+        window.getSelection()?.removeAllRanges();
+        quote(client, task.taskId, selection.text);
+      } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopImmediatePropagation();
         if (bar.contains(document.activeElement)) view.current?.focus({ preventScroll: true });
@@ -85,7 +95,7 @@ export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLE
       window.removeEventListener("resize", close);
       el.removeEventListener("scroll", close);
     };
-  }, [enabled, view]);
+  }, [enabled, view, keys, client, task.taskId]);
   if (!value || !enabled) return null;
   function applySelection(toSide: boolean) {
     if (!value) return;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { EngineCommand, Response, Task } from "@olivercode/contracts";
+import { busyParents } from "./delegates.ts";
 import type { Ledger } from "./ledger.ts";
 import { pathKey } from "./paths.ts";
 import { active } from "./state.ts";
@@ -59,6 +60,7 @@ export class Settlements {
   private eligible(days: number, clean?: Set<string>) {
     const { db } = this.ledger;
     const all = db.all("tasks");
+    const parents = busyParents(all, this.changing);
     const occupied = new Set(
       all
         .filter((t) => active(t.state) || t.state === "queued" || this.changing.has(t.taskId))
@@ -68,6 +70,8 @@ export class Settlements {
     return all.filter(
       (t) =>
         !t.sideOf &&
+        !t.delegate &&
+        !parents.has(t.taskId) &&
         !t.scheduleId &&
         t.box === "active" &&
         t.state === "completed" &&
@@ -82,15 +86,16 @@ export class Settlements {
         t.updatedAt <= cutoff &&
         !occupied.has(pathKey(t.workDir)) &&
         !this.ledger.queue(t.taskId).length &&
-        (t.workspace.kind === "folder" ||
-          t.workspace.state === "removed" ||
-          (t.workspace.state === "ready" && (!clean || clean.has(pathKey(t.workDir))))),
+        ((!t.workspace && pathKey(t.workDir) === pathKey(t.projectDir)) ||
+          t.workspace?.kind === "folder" ||
+          t.workspace?.state === "removed" ||
+          (t.workspace?.state === "ready" && (!clean || clean.has(pathKey(t.workDir))))),
     );
   }
   private async cleanCopies(days: number) {
     const clean = new Set<string>();
     if (
-      this.eligible(days).some((t) => t.workspace.kind === "copy" && t.workspace.state === "ready")
+      this.eligible(days).some((t) => t.workspace?.kind === "copy" && t.workspace.state === "ready")
     ) {
       const result = await this.copies();
       if (result.type === "copies")

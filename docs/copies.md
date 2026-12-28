@@ -2,21 +2,24 @@
 
 ## 引擎接入约定
 
-`openEngine` 内的 `copies` 是 [Copies](../packages/engine/src/copies.ts) 实例。线 1 在创建新任务时调用以下方法。
+`openEngine` 持有一个 [Copies](../packages/engine/src/copies.ts) 实例。以下入口只在引擎内使用。
 
 ```ts
-type CopyRequest = { base?: string }
-
-copies.assign(task: Task, copy?: CopyRequest): void
+copies.create(command: Extract<Command, { type: "create" }>, root: string,
+  enqueue: (root: string, prepared?: string) => Receipt): Promise<Receipt>
+copies.start(task: Task, command: Command, old?: Task, prepared?: string): void
+copies.assign(task: Task, copy?: { base?: string }): void
+copies.share(task: Task, source: Task): void
 copies.prepare(taskId: string, signal?: AbortSignal): Promise<Task>
 copies.checkTask(task: Task): void
+copies.serialized<T>(root: string, fn: () => Promise<T>): Promise<T>
 ```
 
-1. 用已信任的原文件夹真实路径作 `task.projectDir`。分配新任务号、轮次号，校验权限、原任务、分组和命令幂等性。在写入新任务的**同一笔同步事务**中，第一次 `ledger.saveTask(task)` 前调用 `copies.assign(task, copy)`。它原地设置 `workDir` 和 `workspace`，有副本时同时登记创建意图。省略 `copy` 表示在原文件夹做，传 `{}` 表示复制当前文件，传 `{ base }` 表示从指定的本地分支开始。不要沿用来源任务的副本登记、目录或改动历史。
-2. 立即排队的任务由调度器在第一张快照前调用 `await copies.prepare(task.taskId, job.controller.signal)`。不立即跑的 `branch` 在事务提交后、回执完成前调用 `await copies.prepare(newTaskId)`，不用启动 AI。它返回重新读取的任务，普通文件夹和已就绪的任务无需复制。失败抛错，调用方按原有流程结束命令。发出 `task` 和 `snapshot_progress` 事件，只有 `workspace.state === "ready"` 才能使用副本。
-3. `create` 和 `branch` 传命令里的 `copy`。现有 `accept_plan` 没有 `copy` 字段，另开任务时调用方可按产品约定传 `{}` 或省略。留在原任务、排队、继续、重试时不要再调 `assign`，在入队事务里用 `copies.checkTask(task)` 拒绝已移除的副本。旁边问跟随来源的工作目录，只读，不新建副本。
-4. 信任、分组、排序按 `projectDir`，排队、转接器 cwd、文件访问、工具、快照和撤回按 `workDir`。不要给副本发 `trust`。从一个工作目录换到另一个时，不应恢复仍绑定旧路径的会话。
-5. `EngineOptions.copies` 和 `engine.updateSettings({ copies })` 接收 `AppSettings["copies"]`。`place` 是界面默认选项，合同中明确省略 `create.copy` 就用原文件夹。更改 `dir` 只影响将来新建的副本。
+1. `create` 先用原项目真实路径核实同项目的来源任务或预备副本，再调用入队回调。入队事务内、第一次 `ledger.saveTask` 前调用 `start`，同步登记创建意图或认领预备目录。省略 `copy` 用原文件夹，`{}` 复制当前文件，`{ base }` 从指定本地分支开始。
+2. `create.copy.fromTaskId` 指定同一项目、仍可使用的副本。新任务仅共用文件，不继承对话、会话、审批和轮次撤回。不能同时选 `base`、`setupPlanId`、`draftId` 或并行批次。`setupPlanId` 只在单个新副本的首次备份后使用。`branch` 自己负责截取对话，有 `copy` 用 `assign`，否则用 `share`。`accept_plan` 另开任务和旁边问跟随原来的工作目录。普通继续、重试用 `checkTask`，不要再分配副本。
+3. 调度器在第一张快照前通过 `ledger.prepareCopy` 调用 `prepare`。不立即跑的 `branch` 在事务提交后、完成回执前准备，不启动 AI。只有 `workspace.state === "ready"` 且目录身份匹配时才能使用。
+4. 信任、分组、排序按 `projectDir`，排队、转接器工作目录、文件工具、快照和撤回按 `workDir`。不单独信任副本。本机 Git 的 `engine.git.exclusive` 和副本的创建、提前准备、清理、恢复、放回共用 `serialized`，传原项目路径。多个任务共用一份时仍按工作目录排队。
+5. `EngineOptions.copies` 和 `engine.updateSettings({ copies, taskSettings })` 接收本机设置。改 `dir` 只影响将来创建的副本。新任务界面按 `copyPreferences` 取默认位置，明确选择只影响当前草稿。引擎始终尊重命令实际选择。
 
 ## 复制哪一份内容
 
@@ -46,13 +49,69 @@ Windows 使用短目录名和长路径 API，遇到只读目标、重解析到�
 - 写前保存目标内容及恢复日志。逐项重查根目录身份、父目录和原字节，同目录临时文件写好后改名。中断、文件占用或空间耗尽时，处理原因后用 `recover` 的 `finish` 继续或 `rollback` 退回。中途另存了第三种内容会停止，先另行保存该内容并恢复到操作前或目标版本再继续。放回和退回放回的日志属于原目录，轮次撤回属于副本。原项目汇总 `recoveryPending`，只有一个副本待恢复时可传原路径，多个副本待恢复时传具体 `workDir`。
 - `undo_put_back` 按相反顺序整次退回，重新检查放回后的手动改动。已移除副本但任务仍在时也能退回。仅完整放回后设置 `putBackAt`，有新改动或退回后清空。外部编辑在下次查询 `copies` 时检查，没有常驻文件监听。
 
+### 放回和收好同批任务
+
+选择一份时，`put_back.pick` 包含 `batchId` 和每个候选同伴的 `taskId`、`turnId`、`updatedAt`。先检查同项目、同批次、仍可收好，写入后再核对。中途变动的任务不动它。普通放回省略 `pick`，不收好同伴。
+
+每次实际写入的记录随放回日志入栈。`receipt.putBack` 和 `task.workspace.lastPutBack` 给出编号、时间、来源任务、批次、同伴、实际写入的文件数、是否部分放回、收好的同伴和中途变化的同伴。相同内容不计入文件数，改名计一次。退回可传 `putBackId`，旧页面不能误退更新的一次。`settledBy` 保留给引擎自动收好的批次。放回用 `settledByPutBack` 单独关联，只恢复仍由该记录收好的任务。手动收好会解除关联，即使任务已经收好。界面不再另存关联。
+
+文件落盘后，同一个数据库事务提交放回记录、任务状态和回执。最后清掉文件日志。断电后按原项目的 `recoveryPending` 提示继续或退回，凭日志编号防止重复收好。部分放回和完全放回用同一条恢复路径。
+
+### 副本找不到了
+
+`restore_copy_preview` 只读核对原位置、存放目录、所有权标记和文件系统身份。Git 副本另外核对主库与 worktree 的双向登记。预览返回原因、可选操作、路径、共用任务数、快照时间、可恢复文件数、略过项、上次停在哪一步和 `version`。`restore_copy` 要求同一任务和预览版本，执行前重新检查。
+
+| 检查结果 | 处理 |
+| --- | --- |
+| 原目录仍在，或工作目录、外层容器在同一父目录里改了名 | 经确认重新连接。挪回前再核对身份，原位置被占用就停。 |
+| 存放盘离线、盘符下目录身份改变、原位置有外来内容或链接 | 保留现场，提示接回磁盘或检查位置。不会清除 Git 登记，也不扫描其他卷。 |
+| 已由软件清理，或在原位置和附近没找到 | 有可读的起点和备份时，允许从最近快照新建普通文件夹。不会从同名分支猜测内容。 |
+| 重建中断 | 记录建目录、写文件和核对三个阶段。继续时只跳过完全相同的文件。遇到外来内容会停，用户也可传 `fresh: true` 换新目录恢复，保留上一次目录。 |
+
+保留建好时的起点和最近能读到的备份。每轮完成、放回前、正常清理前、撤回完成后更新可用备份。重建导入保留的历史快照，确认内容后一次改绑共用任务，重置会话和权限。快照之外的忽略文件、尚未备份的手动编辑、分支和暂存区无法靠此恢复。不自动运行任何准备命令。只认同层移动，跨卷搬走的原件仍先由用户找回。
+
 ## 删除和清理
 
 `copies` 分批让出事件循环，逐份统计逻辑字节和未放回状态。读不到的副本按有改动处理。原目录已不再包含放回的版本、仍有改动、新增忽略文件或空目录、暂存区有改动、切过分支或出现新提交时，保留副本。普通删除有未保存内容返回 `unsaved_copy`。明确传 `force` 才能放弃这些内容，仍须核验目录和 Git 登记，暂停的 Git 操作不能强删。
 
 删除前记下目录身份和删除进度，先把工作目录移入同一私有目录的 `discarded`。普通删除还要比对逐文件指纹，发现新文件或改动就停。重启后核对身份再继续。只移除该副本的 Git 登记，不扫描删除别的 worktree。仅在分支仍有创建时的文件身份和提交、没有其他 worktree 使用、且另有分支或标签包含该提交时，才按旧提交号条件删除。分支被改过、同名重建、引用已经打包或无法证明归属时都保留。
 
-`removeAfterDays` 为 0 时不按时间清理，7 或 30 时在启动和 `cleanup` 时检查上次使用时间。`removeWithTask` 控制删掉最后一个使用者时是否尝试清理。自动清理不用 `force`。任务已删但副本保留时，仍可用 `copies` 返回的任务号放回或移除。副本已删但任务保留时，历史可查，继续发话返回 `copy_removed`，界面应先让用户决定接下来在哪儿做。
+`copies` 给出下列四种状态和单独的保留原因。设置页的“现在清理”先列候选，确认后对每份分别发 `remove_copy` 并带 `cleanup: true`。一份失败不影响其他份，每份都显示结果或保留原因。自动清理与手动批量清理均不允许 `force`。
+
+| 状态 | 处理 |
+| --- | --- |
+| `unchanged` 没改过 | 可按时间或随最后一个任务删除。`keepUnchanged` 开启时保留。 |
+| `returned` 改动已放回 | 再比对原文件夹里对应的内容。`keepReturned` 开启时保留。 |
+| `unsaved` 有改动没放回 | 即使任务已删除也保留。忽略文件、新目录、独有提交和暂存改动都算。 |
+| `unknown` 无法核实 | 保留。无法读到大小时不计作零字节。 |
+
+启动、每小时和显式 `cleanup` 复查。`removeAfterDays` 从最后使用算，`removeSettledAfterDays` 从收好算，零或未设置表示不按该时间清理。重新激活会清掉旧的收好时间。`removeWithTask` 控制最后一个任务删除时的尝试。准备中、正在做、排队、等待处理、帮手仍在工作、仍有终端或文件操作、多个任务共用、撤回或恢复未完成、失去信任的副本均保留。清理前重新核对内容和使用状态。创建中断且还没有起点时，只有能逐项证明副本内容在原目录中也存在才允许自动回收。
+
+### 只清缓存
+
+有未放回改动的副本可单独查看 `copies[].cache`。只认 `.cache`、`node_modules/.cache`、`.next/cache`、`dist` 和 `coverage` 中带有效 `CACHEDIR.TAG` 的目录。再要求原项目有一份逐字节相同的文件。单批最多 500 个，每个最多 16 MiB。略过隐藏文件、标记自身、Git 跟踪文件、硬链接、目录联接、无法证明归属的文件。Git 状态另有改动时不提供此操作。
+
+展示路径、文件清单和大小，确认后发送 `clean_copy_cache` 和预览版本。每个文件删除前再核实标记、目录、指纹、原件和占用状态。中断后重新预览剩余项。只删文件，不整目录递归清空依赖，不自动重装。
+
+### 本机设置和项目建议
+
+总规则和清单在“单独一份”页。项目页使用 `copies.projects[原项目路径]` 设置默认位置和清理规则。引擎按 [公共设置合同](../packages/contracts/src/project-settings.ts) 的 `effectiveSettings(settings, projectDir, taskId).cleanup` 读取，任务覆盖优先于项目和总设置。任务移动到其他项目后旧覆盖失效。多个任务共用时先保留，只剩一个时按该任务的规则判断。
+
+项目作者可将 [JSON Schema](olivercode.schema.json) 复制到项目根目录，和 `olivercode.json` 放在一起。支持 JSON Schema 的编辑器可以用下面的写法补全。
+
+```json
+{
+  "$schema": "./olivercode.schema.json",
+  "icon": "web",
+  "place": "copy"
+}
+```
+
+`project_advice` 只读已信任项目根目录里不超过 16 KiB 的普通文件，不跟随链接。只识别内置图标和 `folder`、`copy` 两种位置建议。新任务菜单标出建议，用户点选才采用。其他字段不进入本机偏好，不能通过项目文件运行命令、改变清理策略或放宽权限。应用不加载文件中指定的远程资源。
+
+### 提前准备
+
+`prepareWhileTyping` 默认关闭。开启后，选了新副本、未指定分支且开始输入，界面延迟 650 毫秒发 `prepare_copy`，带上只在当前窗口有效的 `draftId`。最多四个项目，每个保留一个候选。只准备文件、必要的本地 Git 登记和快照，不启动转接器、终端或项目命令。发送时用 `create.copy.draftId` 匹配当前草稿，核验两个目录的内容、权限、路径和 Git 状态。不匹配就走正常创建。认领与入队在同一事务中完成。切换任务、清空草稿或换文件夹时，界面发 `cancel_prepare_copy` 作废该编号，只回收仍未认领、能核实且未变更的副本。重启时旧窗口的编号作废。未收到取消的候选五分钟后按分钟检查。
 
 ## 参考和验证
 
@@ -64,6 +123,5 @@ Windows 使用短目录名和长路径 API，遇到只读目标、重解析到�
 - macOS 临时目录里用 10 个子目录、1,000 个 1 KiB 文件、8 个 8 MiB 文件测三次。Node 的 `fs.cp` 加 `COPYFILE_FICLONE` 中位为 154 毫秒。当前实现逐文件请求写时克隆，每批最多 16 个，含空间、身份检查、落盘和标记，中位为 422 毫秒，不含数据库提交和首次快照。跨卷或文件系统不支持时由 Node 回退普通复制。耗时不能证明底层物理块共享，暂不为整目录克隆引入 FFI。
 - [引擎测试](../packages/engine/test/copies.test.ts) 在临时真实仓库和普通目录里检查固定种子随机增删改名、逐字节往返、原 Git 状态、冲突、撤回、进程退出、恢复、换位置和删除保护。[桌面接线测试](../packages/engine/test/copies-desktop.test.ts) 用模拟转接器核对目录授权和设置。
 
-### 以后可以做
-
-评估只清理保留副本中能够重新安装的 `node_modules`，先解决如何确认里面没有用户独有文件。当前不单独清它。
+- 补全这一轮之前，在 macOS 系统临时目录创建 100 个目录、10,000 个 4 KiB 文件和 12 个 8 MiB 文件。三次计时中位数，检查 37 毫秒，建副本 3,991 毫秒，首次快照 1,281 毫秒。相同规模的预备副本重新核对两边耗时 551 毫秒。均为分段计时，未计 AI 启动。仍用系统快速复制接口，请求写时克隆并允许回退，未验证 Windows ReFS 实际块共享。
+- [清理和恢复测试](../packages/engine/test/copies-care.test.ts) 覆盖总设置、项目和任务覆盖、终端占用、共用、部分放回、重启、手动改动和快照重建。普通删除、明确放弃、过期、随任务删除、预备副本过期、缓存清理均在临时目录里让子进程删掉第一个文件后立即退出，并分别注入文件占用和替换目录链接。

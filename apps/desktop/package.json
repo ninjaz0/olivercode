@@ -4,6 +4,7 @@
   "type": "module",
   "dependencies": {
     "@olivercode/agents": "workspace:*",
+    "@olivercode/appearance": "workspace:*",
     "@olivercode/contracts": "workspace:*",
     "@olivercode/engine": "workspace:*",
     "@olivercode/files": "workspace:*",

@@ -67,6 +67,7 @@ export function resetSession(ledger: Ledger, task: Task, mode: "clear" | "histor
   else pauseGoal(task);
   task.nothingToReport = undefined;
   task.commands = [];
+  task.nativeHelpers = undefined;
   task.autoResume = false;
   task.resetsAt = undefined;
   ledger.pause(task.taskId);

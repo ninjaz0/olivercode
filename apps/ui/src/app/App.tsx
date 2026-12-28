@@ -6,6 +6,7 @@ import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -16,6 +17,12 @@ import { cx } from "../kit/cx.ts";
 import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
 import { useScheduleNotices } from "../pages/auto/notices.ts";
 import { ImportDialog } from "../pages/settings/ai/ImportDialog.tsx";
+import { SecretPasteGuard } from "../pages/task/Secret.tsx";
+import { resolveBindings } from "../shortcuts/bindings.ts";
+import { useNavigation } from "../shortcuts/navigation.ts";
+import { KeysContext, useKeys } from "../shortcuts/useKeys.ts";
+import { ThemeContext, useTheme } from "../theme/Theme.tsx";
+import { useSounds } from "../theme/useSounds.ts";
 import { useClient } from "./client.tsx";
 import { command, failure } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
@@ -26,7 +33,7 @@ import { Sidebar } from "./Sidebar.tsx";
 import { StatusBar } from "./StatusBar.tsx";
 import { useSettings } from "./settings.tsx";
 import { composing, useOperation, useSave } from "./shared.tsx";
-import { matchesShortcut, type ShortcutId } from "./shortcuts.ts";
+import type { ShortcutId } from "./shortcuts.ts";
 import { isBusy } from "./status.ts";
 import { useApp, useStore } from "./store.ts";
 import type { SaveTool } from "./TaskMenu.tsx";
@@ -47,7 +54,7 @@ const AutoPage = lazy(() => import("../pages/auto/AutoPage.tsx"));
 const UsagePage = lazy(() => import("../pages/usage/UsagePage.tsx"));
 const SettingsPage = lazy(() => import("../pages/settings/SettingsPage.tsx"));
 
-function Page({ mac }: { mac: boolean }) {
+function Page() {
   const route = useRoute();
   const store = useStore();
   const found = useApp((s) => route.page !== "task" || s.tasks.has(route.taskId));
@@ -66,7 +73,7 @@ function Page({ mac }: { mac: boolean }) {
     case "task":
       return <TaskPage key={route.taskId} taskId={route.taskId} />;
     case "new":
-      return <NewPage mac={mac} />;
+      return <NewPage />;
     case "welcome":
       return <WelcomePage />;
     case "batch":
@@ -136,12 +143,14 @@ export function App(props: Hooks) {
   }, [client]);
   const mac = info?.platform === "darwin";
   const insets = titleInsets(info);
+  const theme = useTheme(dark);
+  const keys = useMemo(() => resolveBindings(mac, settings), [mac, settings]);
   const style = {
     "--title-left": `${insets.left}px`,
     "--title-right": `${insets.right}px`,
     "--title-height": `${insets.height}px`,
     "--oc-width": `${page === "tools" ? 380 : (sidebar.rightWidth ?? 372)}px`,
-    "--scale": { small: 0.93, normal: 1, large: 1.1 }[settings.textSize],
+    ...theme.vars,
   } as CSSProperties;
   return (
     <div
@@ -150,21 +159,29 @@ export function App(props: Hooks) {
       className={cx("win", page === "board" && "pg-board", !side && "noside", !right && "noright")}
       data-os={mac ? "mac" : "win"}
       data-theme={dark ? "dark" : "light"}
+      data-smoothing={settings.appearance?.smoothing === false ? "off" : "on"}
+      data-contrast={theme.colors.high ? "high" : "normal"}
+      data-details={settings.appearance?.details?.join(" ")}
+      data-vision={settings.appearance?.vision ?? "normal"}
       data-motion={settings.motion}
       data-page={page}
     >
-      <ToastHost>
-        <Workspace
-          {...props}
-          mac={mac}
-          dark={dark}
-          right={right}
-          side={side}
-          version={info?.version}
-          infoError={infoError}
-          systemTheme={setSystemDark}
-        />
-      </ToastHost>
+      <ThemeContext.Provider value={theme}>
+        <KeysContext.Provider value={keys}>
+          <ToastHost>
+            <Workspace
+              {...props}
+              mac={mac}
+              dark={dark}
+              right={right}
+              side={side}
+              version={info?.version}
+              infoError={infoError}
+              systemTheme={setSystemDark}
+            />
+          </ToastHost>
+        </KeysContext.Provider>
+      </ThemeContext.Provider>
     </div>
   );
 }
@@ -197,6 +214,7 @@ function Workspace({
   const { sidebar } = settings;
   const save = useSave();
   useScheduleNotices();
+  const playSound = useSounds();
   const route = useRoute();
   const { page } = route;
   const taskArea =
@@ -285,7 +303,8 @@ function Workspace({
   const shellEvent = useEffectEvent((incoming: unknown) => {
     const event = ShellApi.events.safeParse(incoming).data;
     if (!event) return;
-    if (event.type === "system_theme") systemTheme(event.dark);
+    if (event.type === "sound") playSound(event.event, event.at);
+    else if (event.type === "system_theme") systemTheme(event.dark);
     else if (event.type === "go") {
       setSearch(false);
       if (event.to === "task") {
@@ -344,9 +363,12 @@ function Workspace({
       },
     });
   }
+  const keys = useKeys();
+  const navigate = useNavigation(dark);
   const key = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented || composing(e) || hasLayer() || !ready || page === "welcome") return;
-    const match = (id: ShortcutId) => matchesShortcut(e, id, mac);
+    if (e.target instanceof Element && e.target.closest(".xterm")) return;
+    const match = (id: ShortcutId) => keys.match(e, id);
     const editable =
       e.target instanceof HTMLElement &&
       (e.target.isContentEditable || !!e.target.closest("input,textarea,select,.xterm"));
@@ -370,7 +392,7 @@ function Workspace({
     } else if (route.page === "task" && match("find")) go({ ...route, find: true });
     else if (route.page === "task" && route.panel && e.key === "Escape" && !editable)
       go({ page: "task", taskId: route.taskId });
-    else return;
+    else if (!navigate(e)) return;
     e.preventDefault();
   });
   useEffect(() => {
@@ -383,6 +405,7 @@ function Workspace({
 
   return (
     <>
+      <SecretPasteGuard />
       <Header
         side={side}
         right={right}
@@ -409,10 +432,10 @@ function Workspace({
           <UndoContext value={offerUndo}>
             {withCopies ? (
               <CopyProvider>
-                <Page mac={mac} />
+                <Page />
               </CopyProvider>
             ) : (
-              <Page mac={mac} />
+              <Page />
             )}
           </UndoContext>
         </Suspense>
@@ -431,7 +454,6 @@ function Workspace({
       <StatusBar version={version} />
       {search && (
         <Search
-          mac={mac}
           dark={dark}
           close={() => setSearch(false)}
           onImport={onImport ?? (() => setImporting(true))}

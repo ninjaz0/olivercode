@@ -1,40 +1,41 @@
+import { randomUUID } from "node:crypto";
 import { lstatSync, mkdtempSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, win32 } from "node:path";
 import {
+  type EnginePort,
   type Service,
   ServiceError,
+  type Task,
+  type TerminalAction,
   type TerminalApi,
   type TerminalInfo,
 } from "@olivercode/contracts";
 import { type IPty, spawn } from "node-pty";
 import { type StopJob, windowsJob } from "../../launcher/job.ts";
+import { ActionPlans, actionShell, candidates, validCommand } from "./actions.ts";
 import { conptyStartup } from "./conpty.ts";
+import { History } from "./history.ts";
 import { type LoginCommand, loginPlan } from "./login.ts";
 import { OutputFilter, Replay } from "./output.ts";
-import { endTree, systemTool } from "./tree.ts";
+import { availableShells, chooseShell, loginShell, type Shell } from "./shells.ts";
+import { endTree } from "./tree.ts";
 import { LocalPages } from "./urls.ts";
 
 type Terminals = Service<typeof TerminalApi>;
 type Listener = Parameters<Terminals["subscribe"]>[0];
-interface Shell {
-  file: string;
-  args: string[];
-  env?: NodeJS.ProcessEnv;
-}
+
+export { loginShell };
 export interface TerminalOptions {
   isTrusted: (realProjectDir: string) => boolean | Promise<boolean>;
   shell?: Shell;
+  demo?: boolean;
+  dataDir?: string;
+  tasks?: Task[];
+  engine?: EnginePort;
+  defaults?: () => TerminalAction[];
   loginCommand?: (agentId: string) => LoginCommand | undefined | Promise<LoginCommand | undefined>;
-}
-export function loginShell(platform: NodeJS.Platform = process.platform): Shell {
-  if (platform === "win32")
-    return { file: systemTool("WindowsPowerShell\\v1.0\\powershell.exe"), args: ["-NoLogo"] };
-  return {
-    file: userInfo().shell || process.env.SHELL || (platform === "darwin" ? "/bin/zsh" : "/bin/sh"),
-    args: ["-l"],
-  };
 }
 function directory(path: string) {
   if (!isAbsolute(path) || path.includes("\0") || path.split(/[\\/]/).includes(".."))
@@ -85,6 +86,25 @@ interface Session {
 
 export function createTerminals(options: TerminalOptions): Terminals {
   const sessions = new Map<string, Session>();
+  const tasks = new Map(options.tasks?.map((t) => [t.taskId, t]));
+  const plans = new ActionPlans();
+  const records = new History(options.dataDir, tasks);
+  const taskFor = (taskId: string, projectDir: string) => {
+    const task = tasks.get(taskId);
+    if (
+      !task ||
+      task.sideOf ||
+      task.workDir !== projectDir ||
+      (task.workspace.kind === "copy" && task.workspace.state !== "ready")
+    )
+      throw new ServiceError("task_changed");
+    return task;
+  };
+  async function checkedTask(taskId: string, projectDir: string) {
+    taskFor(taskId, projectDir);
+    await trusted(directory(projectDir));
+    return taskFor(taskId, projectDir);
+  }
   const opening = new Map<
     string,
     symbol | { agentId: string; result: Promise<TerminalInfo>; cancel: () => void }
@@ -111,9 +131,10 @@ export function createTerminals(options: TerminalOptions): Terminals {
     if (!same(root, directory(root.cwd))) throw new ServiceError("unsafe_path");
     available();
   };
-  const get = (id: string) => {
+  const get = (id: string, instance?: string) => {
     const session = sessions.get(id);
     if (!session) throw new ServiceError("terminal_missing");
+    if (instance && instance !== session.info.instance) throw new ServiceError("terminal_replaced");
     return session;
   };
   function cleanup(session: Session) {
@@ -132,8 +153,8 @@ export function createTerminals(options: TerminalOptions): Terminals {
     });
     return session.cleanup;
   }
-  function attach(child: IPty, root: Root, info: TerminalInfo, stopJob?: StopJob) {
-    const { terminalId } = info;
+  function attach(child: IPty, root: Root, info: TerminalInfo, stopJob?: StopJob, url?: string) {
+    const { terminalId, instance } = info;
     const login = !!info.loginAgentId;
     const filter = new OutputFilter(login);
     const history = new Replay();
@@ -147,9 +168,13 @@ export function createTerminals(options: TerminalOptions): Terminals {
     };
     const pages = login
       ? undefined
-      : new LocalPages((urls) => {
-          if (urls.join() !== session.info.urls.join()) update({ urls });
-        });
+      : new LocalPages(
+          (urls, services) => {
+            if (JSON.stringify(services) !== JSON.stringify(session.info.services ?? []))
+              update({ urls, services });
+          },
+          { pid: child.pid, action: !!info.actionId, url },
+        );
     const flush = () => {
       clearTimeout(timer);
       timer = undefined;
@@ -157,8 +182,9 @@ export function createTerminals(options: TerminalOptions): Terminals {
       pending = "";
       if (!data) return;
       history.append(data);
+      records.append(info, data);
       pages?.observe(data);
-      emit({ type: "output", terminalId, seq: history.seq, data });
+      emit({ type: "output", terminalId, instance, seq: history.seq, data });
     };
     const exit = Promise.withResolvers<void>();
     const session: Session = {
@@ -186,7 +212,25 @@ export function createTerminals(options: TerminalOptions): Terminals {
       }, 10 * 60_000);
       session.timeout.unref();
     }
+    let resume: NodeJS.Timeout | undefined;
+    let burst = 0;
+    let since = performance.now();
     const data = child.onData((raw) => {
+      // Backpressure reaches the producer through the PTY, before a pipe can
+      // flood the desktop IPC queue with thousands of large strings.
+      const now = performance.now();
+      if (now - since >= 16) {
+        burst = 0;
+        since = now;
+      }
+      burst += raw.length;
+      if (burst >= 96 * 1024 && !resume) {
+        child.pause();
+        resume = setTimeout(() => {
+          resume = undefined;
+          child.resume();
+        }, 16);
+      }
       session.startup?.receive(raw);
       pending += filter.push(raw);
       if (pending.length >= 32768) flush();
@@ -194,15 +238,17 @@ export function createTerminals(options: TerminalOptions): Terminals {
     });
     const end = child.onExit(({ exitCode }) => {
       session.startup?.finish();
+      clearTimeout(resume);
       data.dispose();
       end.dispose();
       filter.clear();
       flush();
+      records.append(info, "", true);
       pages?.close();
       // The view may still display exit status. Retain no sign-in output.
       void cleanup(session)?.catch(() => {});
       exit.resolve();
-      update({ running: false, exitCode, urls: [] });
+      update({ running: false, exitCode, urls: [], services: [] });
     });
     emit({ type: "terminal", terminal: info });
     return session;
@@ -222,7 +268,11 @@ export function createTerminals(options: TerminalOptions): Terminals {
       session.flush();
       await cleanup(session);
       sessions.delete(session.info.terminalId);
-      emit({ type: "closed", terminalId: session.info.terminalId });
+      emit({
+        type: "closed",
+        terminalId: session.info.terminalId,
+        instance: session.info.instance,
+      });
       return { ok: true as const };
     })().catch(() => {
       session.closing = undefined;
@@ -234,69 +284,186 @@ export function createTerminals(options: TerminalOptions): Terminals {
     available();
     if (!session.info.running || session.closing) throw new ServiceError("terminal_stopped");
   }
+  async function start(
+    {
+      terminalId,
+      projectDir,
+      taskId,
+      title,
+      command,
+      shellId,
+      cols,
+      rows,
+    }: Parameters<Terminals["handlers"]["create"]>[0],
+    approval?: ReturnType<ActionPlans["take"]>,
+  ) {
+    available();
+    const root = directory(projectDir);
+    if (sessions.has(terminalId) || opening.has(terminalId))
+      throw new ServiceError("terminal_exists");
+    const request = Symbol();
+    opening.set(terminalId, request);
+    let shell: Shell;
+    try {
+      shell = await chooseShell(options.shell ?? loginShell(), shellId, !!options.demo);
+      await trusted(root);
+      if (approval) {
+        const { action } = approval.plan;
+        const task = taskFor(approval.taskId, projectDir);
+        await plans.prepare(
+          task,
+          root,
+          action.actionId,
+          options.engine,
+          options.defaults,
+          approval,
+        );
+        plans.check(approval);
+        if (taskFor(task.taskId, projectDir).projectDir !== task.projectDir)
+          throw new ServiceError("task_changed");
+        if (
+          [...sessions.values()].some(
+            (s) =>
+              s.info.taskId === taskId && s.info.actionId === action.actionId && s.info.running,
+          )
+        )
+          throw new ServiceError("action_running");
+        shell = actionShell(options.shell ?? loginShell(), action.command);
+      }
+      available();
+      if (opening.get(terminalId) !== request) throw new ServiceError("terminal_stopped");
+    } finally {
+      if (opening.get(terminalId) === request) opening.delete(terminalId);
+    }
+    if (taskId && options.engine) taskFor(taskId, projectDir);
+    if (command && !validCommand(command)) throw new ServiceError("invalid_command");
+    const info: TerminalInfo = {
+      terminalId,
+      instance: randomUUID(),
+      shellId,
+      actionId: approval?.plan.action.actionId,
+      stopOnSettle: approval?.plan.action.stopOnSettle,
+      projectDir,
+      taskId,
+      title: (title?.trim() || command || "终端")
+        .replace(/[\p{Cc}\p{Bidi_Control}]/gu, "")
+        .slice(0, 120),
+      command,
+      running: true,
+      startedAt: Date.now(),
+      urls: [],
+    };
+    let child: IPty;
+    let stopJob: StopJob | undefined;
+    try {
+      if (!same(root, directory(projectDir))) throw new Error();
+      const job = windowsJob(shell.file, shell.args);
+      stopJob = job?.stop;
+      child = spawn(job?.file ?? shell.file, job?.args ?? shell.args, {
+        name: "xterm-256color",
+        cols,
+        rows,
+        cwd: root.cwd,
+        env: shell.env ?? process.env,
+        useConpty: true,
+      });
+    } catch {
+      throw new ServiceError("terminal_start_failed");
+    }
+    const session = attach(child, root, info, stopJob, approval?.plan.action.previewUrl);
+    if (command && !approval) {
+      if (session.startup) {
+        await session.startup.ready;
+        running(session);
+      }
+      try {
+        child.write(`${command}\r`);
+      } catch {
+        await close(session);
+        throw new ServiceError("terminal_input_failed");
+      }
+    }
+    return info;
+  }
+  const unsubscribe = options.engine?.subscribe((event) => {
+    if (event.type !== "task" && event.type !== "task_deleted") return;
+    const task = event.type === "task" ? event.task : undefined;
+    const id = event.type === "task" ? event.task.taskId : event.taskId;
+    const old = tasks.get(id);
+    if (task) tasks.set(id, task);
+    else tasks.delete(id);
+    const removed =
+      !task ||
+      (old && old.workDir !== task.workDir) ||
+      (task.workspace.kind === "copy" && task.workspace.state === "removed");
+    const settled = old?.box !== task?.box && (task?.box === "settled" || task?.box === "archived");
+    if (removed || settled) plans.cancel(id);
+    if (removed) records.deleted(id);
+    if (removed || settled) {
+      for (const session of sessions.values()) {
+        if (
+          session.info.taskId === id &&
+          (removed || session.info.stopOnSettle || !session.info.running)
+        )
+          void close(session).catch(() => {});
+      }
+    }
+  });
   return {
     handlers: {
-      async create({ terminalId, projectDir, taskId, title, command, cols, rows }) {
+      async stopService({ terminalId, instance, stopId }) {
+        const session = get(terminalId, instance);
+        running(session);
+        await trusted(session.root);
+        if (!session.info.actionId || !(await session.pages?.canStop(stopId)))
+          throw new ServiceError("service_changed");
+        running(session);
+        return close(session);
+      },
+      async history({ taskId, projectDir }) {
+        await checkedTask(taskId, projectDir);
+        return records.read(taskId, projectDir);
+      },
+      async keepHistory({ taskId, projectDir, enabled }) {
+        await checkedTask(taskId, projectDir);
+        records.set(taskId, projectDir, enabled);
+        return { ok: true };
+      },
+      async shells() {
         available();
-        const root = directory(projectDir);
-        if (sessions.has(terminalId) || opening.has(terminalId))
-          throw new ServiceError("terminal_exists");
-        const request = Symbol();
-        opening.set(terminalId, request);
-        try {
-          await trusted(root);
-          available();
-          if (opening.get(terminalId) !== request) throw new ServiceError("terminal_stopped");
-        } finally {
-          if (opening.get(terminalId) === request) opening.delete(terminalId);
-        }
-        if (command && /[\p{Cc}\p{Bidi_Control}]/u.test(command))
-          throw new ServiceError("invalid_command");
-        const shell = options.shell ?? loginShell();
-        if (!isAbsolute(shell.file)) throw new ServiceError("invalid_shell");
-        const info: TerminalInfo = {
-          terminalId,
-          projectDir,
-          taskId,
-          title: (title?.trim() || command || "终端")
-            .replace(/[\p{Cc}\p{Bidi_Control}]/gu, "")
-            .slice(0, 120),
-          command,
-          running: true,
-          startedAt: Date.now(),
-          urls: [],
-        };
-        let child: IPty;
-        let stopJob: StopJob | undefined;
-        try {
-          if (!same(root, directory(projectDir))) throw new Error();
-          const job = windowsJob(shell.file, shell.args);
-          stopJob = job?.stop;
-          child = spawn(job?.file ?? shell.file, job?.args ?? shell.args, {
-            name: "xterm-256color",
+        const shells = await availableShells(options.shell?.env ?? process.env, !!options.demo);
+        return { shells: [...shells.keys()] };
+      },
+      create: (input) => start(input),
+      async candidates({ taskId, projectDir }) {
+        await checkedTask(taskId, projectDir);
+        return candidates(directory(projectDir).cwd);
+      },
+      async planAction({ taskId, projectDir, actionId }) {
+        const task = await checkedTask(taskId, projectDir);
+        return plans.prepare(
+          task,
+          directory(projectDir),
+          actionId,
+          options.engine,
+          options.defaults,
+        );
+      },
+      async runAction({ terminalId, planId, cols, rows }) {
+        const approval = plans.take(planId);
+        const { action, workDir } = approval.plan;
+        return start(
+          {
+            terminalId,
+            taskId: approval.taskId,
+            projectDir: workDir,
             cols,
             rows,
-            cwd: root.cwd,
-            env: shell.env ?? process.env,
-            useConpty: true,
-          });
-        } catch {
-          throw new ServiceError("terminal_start_failed");
-        }
-        const session = attach(child, root, info, stopJob);
-        if (command) {
-          if (session.startup) {
-            await session.startup.ready;
-            running(session);
-          }
-          try {
-            child.write(`${command}\r`);
-          } catch {
-            await close(session);
-            throw new ServiceError("terminal_input_failed");
-          }
-        }
-        return info;
+            title: action.name,
+            command: action.command,
+          },
+          approval,
+        );
       },
       async login({ terminalId, agentId, cols, rows }) {
         available();
@@ -384,8 +551,8 @@ export function createTerminals(options: TerminalOptions): Terminals {
           if (signingIn.get(agentId) === result) signingIn.delete(agentId);
         }
       },
-      async input({ terminalId, data }) {
-        const session = get(terminalId);
+      async input({ terminalId, instance, data }) {
+        const session = get(terminalId, instance);
         const queued = session.inputs
           .catch(() => {})
           .then(async () => {
@@ -403,8 +570,8 @@ export function createTerminals(options: TerminalOptions): Terminals {
         session.inputs = queued;
         return queued;
       },
-      async resize({ terminalId, cols, rows }) {
-        const session = get(terminalId);
+      async resize({ terminalId, instance, cols, rows }) {
+        const session = get(terminalId, instance);
         if (session.startup) await session.startup.ready;
         running(session);
         try {
@@ -432,17 +599,30 @@ export function createTerminals(options: TerminalOptions): Terminals {
         }
         return { terminals };
       },
-      async replay({ terminalId }) {
+      async replay({ terminalId, instance, after }) {
         const session = get(terminalId);
         available();
         if (!session.info.loginAgentId) await trusted(session.root);
         if (sessions.get(terminalId) !== session) throw new ServiceError("terminal_missing");
         session.flush();
-        const replay = session.history.snapshot();
-        if (session.info.loginAgentId) session.history.forget();
-        return replay;
+        if (session.info.loginAgentId) {
+          if (instance) throw new ServiceError("terminal_replaced");
+          const replay = session.history.snapshot();
+          session.history.forget();
+          return replay;
+        }
+        const current = session.info.instance;
+        const replaced = !!instance && current !== instance;
+        const delta =
+          !replaced && instance && after !== undefined ? session.history.since(after) : undefined;
+        return {
+          instance: current,
+          kind: replaced ? "replaced" : delta ? "delta" : "snapshot",
+          ...(delta ?? session.history.snapshot()),
+        };
       },
-      async close({ terminalId }) {
+      async close({ terminalId, instance }) {
+        if (instance) return close(get(terminalId, instance));
         const pending = opening.get(terminalId);
         opening.delete(terminalId);
         if (pending && typeof pending !== "symbol") pending.cancel();
@@ -457,9 +637,11 @@ export function createTerminals(options: TerminalOptions): Terminals {
     },
     async close() {
       closed = true;
+      unsubscribe?.();
       for (const pending of opening.values()) if (typeof pending !== "symbol") pending.cancel();
       const results = await Promise.allSettled([...sessions.values()].map(close));
       listeners.clear();
+      records.close();
       if (results.some((r) => r.status === "rejected"))
         throw new ServiceError("tree_termination_failed");
     },

@@ -33,7 +33,7 @@ export function folders({ tasks, projects }: Pick<Lists, "projects" | "tasks">, 
     });
   }
   for (const t of tasks.values()) {
-    if (t.folderMissing) continue;
+    if (t.delegate || t.folderMissing) continue;
     const key = pathKey(t.projectDir);
     const item = dirs.get(key);
     if (item) item.at = Math.max(t.updatedAt, item.at);
@@ -69,7 +69,8 @@ export function taskList(
   if (group === "folder")
     for (const f of folders(lists, manual)) paths.set(pathKey(f.path), f.path);
   for (const t of lists.tasks.values()) {
-    if (t.box === "archived" || hidden.has(pathKey(t.projectDir))) continue;
+    if (t.delegate || t.sideOf || t.box === "archived" || hidden.has(pathKey(t.projectDir)))
+      continue;
     const batch = t.box === "active" && t.batchId ? grouped.get(t.batchId) : undefined;
     if (batch && batch.first !== t) continue;
     let key: string = t.box;

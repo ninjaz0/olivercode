@@ -25,6 +25,17 @@ export class Suggestions {
     for (const slot of this.slots.values()) slot.ready.resolve();
     this.slots.clear();
   }
+  private hasDraft(taskId: string) {
+    const draft = this.ledger.db.get("drafts", JSON.stringify([taskId, "main"]))?.body;
+    return draft?.kind === "composer" && !!(draft.text || draft.parts.length || draft.editing);
+  }
+  draftChanged(taskId: string) {
+    const slot = this.slots.get(taskId);
+    if (slot && this.hasDraft(taskId)) {
+      slot.dismissed = true;
+      slot.ready.resolve();
+    }
+  }
   start(task: Task, requested: boolean, native: boolean) {
     this.slots.get(task.taskId)?.ready.resolve();
     this.slots.delete(task.taskId);
@@ -32,6 +43,7 @@ export class Suggestions {
       !requested ||
       !this.jobs.enabled("suggestion") ||
       task.sideOf ||
+      task.delegate ||
       task.scheduleId ||
       task.goal?.state === "active" ||
       exhausted(task.quota) ||
@@ -48,7 +60,7 @@ export class Suggestions {
   receive(taskId: string, turnId: string, text?: string) {
     const slot = this.slots.get(taskId);
     if (!slot || slot.turnId !== turnId || slot.dismissed) return;
-    slot.native = text?.trim();
+    slot.native = text && text.length <= 320 ? text.trim() : undefined;
     if (slot.native) slot.ready.resolve();
   }
   async query(q: Request): Promise<Response> {
@@ -73,6 +85,8 @@ export class Suggestions {
       if (
         !t ||
         t.turnId !== turnId ||
+        t.delegate ||
+        this.ledger.db.helpers.sent(turnId) > 0 ||
         !t.sessionId ||
         t.box !== "active" ||
         t.state !== "completed" ||
@@ -84,11 +98,13 @@ export class Suggestions {
         t.recording ||
         t.goal?.state === "active" ||
         exhausted(t.quota) ||
+        this.hasDraft(taskId) ||
         this.ledger.queue(taskId).length
       )
         return false;
       const row = this.ledger.turn(taskId, turnId);
       return (
+        !row.turn.helperNotice &&
         !row.turn.undone &&
         !row.turn.undonePaths.length &&
         row.turn.mode === "do" &&

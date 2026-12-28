@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { type BigIntStats, constants, realpathSync, statSync } from "node:fs";
-import {
+import fs, {
   copyFile,
   lstat,
   mkdir,
@@ -12,7 +12,6 @@ import {
   rmdir,
   statfs,
   symlink,
-  unlink,
 } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { setImmediate as yieldIO } from "node:timers/promises";
@@ -31,17 +30,19 @@ import {
   stat,
   syncDir,
 } from "./platform.ts";
-import { fingerprint, type Snapshot, scan } from "./scan.ts";
+import { fingerprint, type Snapshot, same, scan } from "./scan.ts";
 import { identity, Repository, type Worktree } from "./worktree.ts";
 
 export interface CopyLocation {
   projectDir: string;
   workDir: string;
   token: string;
+  storageId?: string;
   containerId?: string;
   directoryId?: string;
   tree?: Worktree;
   approved?: [string, string][];
+  approvedDirs?: string[];
   removing?: boolean;
 }
 
@@ -138,6 +139,39 @@ async function inventory(
   return { source, repo, dirs, files, include: [...(include ?? [])], leftOut: [...leftOut] };
 }
 
+// A draft is only a candidate. Re-read both sides, including paths omitted by
+// a previous ignore file. Never assume an unchanged HEAD means clean files.
+export async function reusableDraft(
+  location: CopyLocation,
+  git: string,
+  max: number,
+  base: Snapshot,
+) {
+  const { workDir, projectDir, tree } = location;
+  await verifyCopy(location, git);
+  if (await copyGitChanged(location, git)) return false;
+  const source = await new Repository(git, projectDir).describe();
+  if (tree?.commit !== source?.commit || !!source !== !!tree) return false;
+  for (const dir of [projectDir, workDir]) {
+    const view: Snapshot = { id: randomUUID(), files: [], directories: [], skipped: [] };
+    for await (const _ of scan(dir, max, view, !host.windows, {
+      include: source?.paths,
+      exclude: dir === projectDir ? source?.exclude : undefined,
+      localLinksOnly: true,
+    })) {
+    }
+    if (
+      view.files.length !== base.files.length ||
+      view.files.some((f, i) => f.path !== base.files[i]?.path || !same(f, base.files[i])) ||
+      JSON.stringify(view.directories) !== JSON.stringify(base.directories) ||
+      view.skipped.some(
+        (s) => s.reason !== "ignored" || (dir === workDir && (s.path !== ".git" || !tree)),
+      )
+    )
+      return false;
+  }
+  return true;
+}
 export async function copyOptions(
   project: string,
   dir: string,
@@ -163,8 +197,10 @@ export async function copyOptions(
   }
 }
 
-async function checkContainer(location: CopyLocation) {
+export async function checkContainer(location: CopyLocation) {
   const parent = dirname(location.workDir);
+  if (location.storageId && (await identity(dirname(parent))) !== location.storageId)
+    throw new Error("invalid_copy");
   const marker = join(parent, ".olivercode");
   const info = await stat(marker);
   if (
@@ -211,6 +247,7 @@ export async function materialize(
   signal.throwIfAborted();
   if (keyForRoot(await prepareDataDir(dir, projectDir)) !== keyForRoot(dir))
     throw new Error("invalid_copy_dir");
+  location.storageId = await identity(dir);
   await mkdir(native(container), { mode: 0o700 });
   location.containerId = await identity(container);
   checkpoint();
@@ -354,37 +391,80 @@ export async function relocateCopy(location: CopyLocation, git: string, project:
   if ((await identity(location.workDir)) !== location.directoryId) throw new Error("invalid_copy");
   await new Repository(git, project).relocate(location.tree, location.workDir, location.projectDir);
 }
-async function erase(dir: string, approved?: Map<string, string>, prefix = "") {
+// An explicit discard covers only entries present when it was requested.
+// A new file in a partially deleted directory must survive a later restart.
+async function sealDiscard(location: CopyLocation) {
+  const files: [string, string][] = [];
+  const dirs: string[] = [];
+  async function visit(dir: string, prefix: string) {
+    const id = await identity(dir);
+    if (id.split(":")[0] !== location.directoryId?.split(":")[0])
+      throw new Error("directory_changed");
+    for (const name of await readdir(native(dir))) {
+      if ((await identity(dir)) !== id) throw new Error("directory_changed");
+      const path = join(dir, name);
+      const info = await lstat(native(path), { bigint: true });
+      if (info.isDirectory() && !info.isSymbolicLink()) {
+        dirs.push(prefix + name);
+        await visit(path, `${prefix}${name}/`);
+      } else files.push([prefix + name, fingerprint(info)]);
+    }
+  }
+  await visit(location.workDir, "");
+  location.approved = files;
+  location.approvedDirs = dirs;
+}
+
+interface Approval {
+  files: Map<string, string>;
+  directories?: Set<string>;
+}
+async function erase(dir: string, approval: Approval | undefined, verifyOnly = false, prefix = "") {
   const id = await identity(dir);
   for (const name of await readdir(native(dir))) {
     if ((await identity(dir)) !== id) throw new Error("directory_changed");
     const path = join(dir, name);
     const info = await lstat(native(path));
     if (info.isDirectory() && !info.isSymbolicLink()) {
+      if (approval?.directories && !approval.directories.has(prefix + name))
+        throw new Error("unsaved_copy");
       if ((await identity(path)).split(":")[0] !== id.split(":")[0])
         throw new Error("directory_changed");
-      await erase(path, approved, `${prefix}${name}/`);
+      await erase(path, approval, verifyOnly, `${prefix}${name}/`);
     } else
       await retry(async () => {
         if ((await identity(dir)) !== id) throw new Error("directory_changed");
         if (
-          approved &&
-          approved.get(prefix + name) !== fingerprint(await lstat(native(path), { bigint: true }))
+          approval &&
+          approval.files.get(prefix + name) !==
+            fingerprint(await lstat(native(path), { bigint: true }))
         )
           throw new Error("unsaved_copy");
-        await unlink(native(path));
+        if (!verifyOnly) {
+          await fs.unlink(native(path));
+        }
       });
   }
-  if ((await identity(dir)) !== id) throw new Error("directory_changed");
-  await retry(() => rmdir(native(dir)));
+  if (!verifyOnly)
+    await retry(async () => {
+      if ((await identity(dir)) !== id) throw new Error("directory_changed");
+      await rmdir(native(dir));
+    });
 }
 
 // Moving into a private sibling detaches the directory from all normal
 // clients before deletion. If interrupted, only that same directory identity
 // can be resumed. Never ask Git to recursively delete any working files.
-export async function disposeCopy(location: CopyLocation, git: string, checkpoint?: () => void) {
+export async function disposeCopy(
+  location: CopyLocation,
+  git: string,
+  checkpoint?: () => void,
+  guard?: () => void,
+) {
   const { workDir, tree, projectDir } = location;
   const container = dirname(workDir);
+  if (location.storageId && (await identity(dirname(container))) !== location.storageId)
+    throw new Error("invalid_copy");
   if (!(await stat(container))) {
     if (location.removing) return;
     throw new Error("invalid_copy");
@@ -407,18 +487,31 @@ export async function disposeCopy(location: CopyLocation, git: string, checkpoin
       const pointer = join(workDir, ".git");
       if (tree && (tree.admin || (await stat(pointer)))) {
         await repo.mayRemove(tree, workDir);
-        if (location.approved)
+        if (location.approved) {
+          if (tree.admin && (await repo.changed(tree, workDir))) throw new Error("unsaved_copy");
           location.approved.push([
             ".git",
             fingerprint(await lstat(native(pointer), { bigint: true })),
           ]);
+        }
       } else if (await stat(pointer)) throw new Error("foreign_repository");
+      if (location.removing && location.approved)
+        await erase(
+          workDir,
+          {
+            files: new Map(location.approved),
+            directories: location.approvedDirs && new Set(location.approvedDirs),
+          },
+          true,
+        );
+      if (!location.approved) await sealDiscard(location);
       location.removing = true;
       checkpoint?.();
       await retry(async () => {
         await checkContainer(location);
         if ((await identity(workDir)) !== location.directoryId || (await stat(trash)))
           throw new Error("invalid_copy");
+        guard?.();
         await rename(native(workDir), native(trash));
       });
       await syncDir(container);
@@ -427,12 +520,23 @@ export async function disposeCopy(location: CopyLocation, git: string, checkpoin
   if (await stat(trash)) {
     if ((await identity(trash)) !== location.directoryId || (await stat(workDir)))
       throw new Error("invalid_copy");
+    const approval = location.approved && {
+      files: new Map(location.approved),
+      directories: location.approvedDirs && new Set(location.approvedDirs),
+    };
+    // Revalidate everything before deleting the first file or unregistering
+    // Git. A previous attempt may have stopped before the directory moved.
+    if (approval) await erase(trash, approval, true);
+    guard?.();
     if (tree?.admin || (tree && (await stat(join(trash, ".git")))))
       await repo.remove(tree, workDir, trash);
-    await erase(trash, location.approved && new Map(location.approved));
+    // Normal clients have no access to the renamed directory. During the
+    // traversal check file and parent identities, without rescanning the DB.
+    await erase(trash, approval);
   }
   await checkContainer(location);
-  await unlink(native(join(container, ".olivercode")));
+  guard?.();
+  await fs.unlink(native(join(container, ".olivercode")));
   await rmdir(native(container));
   await syncDir(dirname(container));
 }

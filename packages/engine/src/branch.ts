@@ -1,9 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { type Command, type Entry, Task, Turn } from "@olivercode/contracts";
+import { type EngineCommand as Command, type Entry, Task, Turn } from "@olivercode/contracts";
 import { type Copies, CopyError } from "./copies.ts";
 import type { Ledger } from "./ledger.ts";
+import { pathKey } from "./paths.ts";
+import type { Scheduler } from "./scheduler.ts";
+import { archiveSides } from "./sides.ts";
+import { active } from "./state.ts";
 
 type Branch = Extract<Command, { type: "branch" }>;
+type Move = Extract<Command, { type: "move_task" }>;
 
 function copyable(e: Entry) {
   return (
@@ -50,16 +55,86 @@ function forkPoint(ledger: Ledger, task: Task, all: Entry[], kept: Entry[]) {
   if (cursor?.kind === "cursor") return { sessionId: turn.sessionId, cursor: cursor.cursor };
 }
 
-export async function branch(ledger: Ledger, copies: Copies, c: Branch) {
+export async function moveTask(
+  ledger: Ledger,
+  copies: Copies,
+  scheduler: Scheduler,
+  changing: Set<string>,
+  c: Move,
+  root: string,
+) {
+  const source = ledger.task(c.taskId);
+  if (source.turnId !== c.turnId) throw new Error("changed");
+  if (source.scheduleId) throw new Error("schedule_in_use");
+  if (pathKey(source.projectDir) === pathKey(root)) throw new Error("same_project");
+  if (source.box !== "active") throw new Error("inactive_task");
+  const family = [source, ...ledger.db.all("tasks").filter((t) => t.sideOf === source.taskId)];
+  if (
+    family.some(
+      (t) =>
+        changing.has(t.taskId) ||
+        active(t.state) ||
+        t.state === "queued" ||
+        t.pending ||
+        t.planReady ||
+        t.goal?.state === "active" ||
+        t.autoResume ||
+        ledger.queue(t.taskId).length,
+    )
+  )
+    throw new Error("task_busy");
+
+  const release = scheduler.reserve(source.workDir, false, root);
+  for (const task of family) changing.add(task.taskId);
+  try {
+    if (!source.workspace && pathKey(source.workDir) !== pathKey(source.projectDir))
+      throw new Error("unsaved_copy");
+    if (source.workspace?.kind === "copy" && source.workspace.state !== "removed") {
+      const list = await copies.query({ type: "copies" }, scheduler);
+      if (
+        list.type !== "copies" ||
+        !list.copies.some((r) => pathKey(r.workDir) === pathKey(source.workDir) && !r.unsaved)
+      )
+        throw new Error("unsaved_copy");
+    }
+    await Promise.all(family.map((t) => scheduler.discard(t.taskId)));
+    await scheduler.trusted(root);
+    // Re-read under the reservation. The archive, successor and receipt commit
+    // together. No path, checkpoint or native session changes ownership.
+    return await copyHistory(ledger, copies, c, root);
+  } finally {
+    for (const task of family) changing.delete(task.taskId);
+    release();
+  }
+}
+
+export function branch(ledger: Ledger, copies: Copies, c: Branch) {
+  return copyHistory(ledger, copies, c, ledger.task(c.taskId).projectDir);
+}
+
+async function copyHistory(ledger: Ledger, copies: Copies, c: Branch | Move, root: string) {
+  const moving = c.type === "move_task";
+  const copyOption = moving ? undefined : c.copy;
+  const entryId = moving ? undefined : c.entryId;
   const { db } = ledger;
   const taskId = c.newTaskId;
   if (db.get("tasks", taskId)) throw new Error("duplicate_task");
   const source = ledger.task(c.taskId);
   const all = db.all("entries", source.taskId);
-  const end = c.entryId ? all.findIndex((e) => e.entryId === c.entryId) : all.length - 1;
-  if (c.entryId && end < 0) throw new Error("unknown_message");
-  const kept = all.slice(0, end + 1).filter(copyable);
-  const point = forkPoint(ledger, source, all, kept);
+  const end = entryId ? all.findIndex((e) => e.entryId === entryId) : all.length - 1;
+  if (entryId && end < 0) throw new Error("unknown_message");
+  const undone = new Set(
+    moving
+      ? db
+          .all("turns", source.taskId)
+          .filter((r) => r.turn.undone || r.turn.undonePaths.length)
+          .map((r) => r.turn.turnId)
+      : [],
+  );
+  const kept = all
+    .slice(0, end + 1)
+    .filter((e) => copyable(e) && (e.kind === "divider" || !undone.has(e.turnId)));
+  const point = moving ? undefined : forkPoint(ledger, source, all, kept);
   const turns = new Map<string, Turn>();
   const entries = kept.map((entry) => {
     let turn = turns.get(entry.turnId);
@@ -88,28 +163,48 @@ export async function branch(ledger: Ledger, copies: Copies, c: Branch) {
     title: source.title,
     agentId: source.agentId,
     modelId: source.modelId,
-    settings: source.settings,
-    configOptions: source.configOptions,
+    settings: moving ? {} : source.settings,
+    configOptions: moving ? [] : source.configOptions,
+    ...(moving
+      ? {
+          pinned: source.pinned,
+          pinnedAt: source.pinnedAt,
+          titleEdited: source.titleEdited,
+          manualOrder: source.manualOrder,
+          batchId: source.batchId,
+          neverSettle: source.neverSettle,
+        }
+      : {}),
     groupId: source.groupId,
-    projectDir: source.projectDir,
-    workDir: source.projectDir,
-    folderMissing: source.folderMissing,
+    projectDir: root,
+    workDir: root,
+    folderMissing: moving ? false : source.folderMissing,
     createdAt: now,
     updatedAt: now,
     quota: { kind: "unknown" },
     forkedFrom: source.taskId,
   });
   const receipt = db.transaction(() => {
-    if (c.copy) copies.assign(task, c.copy);
+    if (moving || copyOption) copies.assign(task, copyOption);
     else copies.share(task, source);
+    if (moving) {
+      source.box = "archived";
+      source.pinned = false;
+      source.pinnedAt = undefined;
+      source.batchId = undefined;
+      source.manualOrder = undefined;
+      archiveSides(ledger, source);
+      ledger.saveTask(source);
+      ledger.saveProject({ ...ledger.project(root), lastUsedAt: now });
+    }
     ledger.saveTask(task);
     for (const turn of turns.values()) ledger.saveTurn({ turn, plan: { text: "" } });
     for (const entry of entries) ledger.saveEntry(entry);
     db.put("contexts", taskId, "history", taskId);
     if (point) db.put("branches", taskId, point, taskId);
-    return ledger.receipt(c, c.copy ? "accepted" : "done");
+    return ledger.receipt(c, copyOption ? "accepted" : "done");
   });
-  if (!c.copy) return receipt;
+  if (!copyOption) return receipt;
   try {
     await ledger.prepareCopy(copies, task);
     return db.transaction(() => ledger.receipt(c, "done"));

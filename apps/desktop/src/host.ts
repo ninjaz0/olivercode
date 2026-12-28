@@ -94,7 +94,13 @@ function launch(
       const job = Promise.withResolvers<Reply>();
       pending.set(key, job);
       try {
-        child.postMessage(HostMessage.parse({ type: "call", id: key, call, grants }));
+        child.postMessage(
+          HostMessage.parse(
+            call.service === "secrets"
+              ? { type: "secret", id: key, call }
+              : { type: "call", id: key, call, grants },
+          ),
+        );
         return parseResult(call, await job.promise);
       } finally {
         pending.delete(key);

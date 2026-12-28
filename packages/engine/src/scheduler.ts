@@ -12,6 +12,7 @@ import { canonical, type Seed, type Snapshots } from "@olivercode/snapshots";
 import type { Backups } from "./backups.ts";
 import { historyPrompt } from "./context.ts";
 import { type Copies, CopyError } from "./copies.ts";
+import type { Delegates } from "./delegates.ts";
 import { type Ledger, requireValue, summarize } from "./ledger.ts";
 import { overlaps, pathKey } from "./paths.ts";
 import { safeEdit } from "./permission.ts";
@@ -34,6 +35,9 @@ interface Job {
   steering?: boolean;
   advance?: boolean;
   modeVersion?: number;
+  helper?: boolean;
+  notice?: boolean;
+  bound?: boolean;
 }
 interface Connection {
   suggestions?: boolean;
@@ -69,6 +73,7 @@ export function reasonOf(error: unknown) {
     : "operation_failed";
 }
 export class Scheduler {
+  delegates?: Delegates;
   private readonly jobs = new Map<string, Job>();
   private readonly locked = new Set<string>();
   private readonly ledger: Ledger;
@@ -90,6 +95,10 @@ export class Scheduler {
     // External sign-in can replace the account without changing the public
     // login state. Let active turns finish, then resume on a new process.
     this.loginRevisions.set(agentId, Symbol());
+    for (const job of this.jobs.values()) {
+      if (job.bound && this.ledger.task(job.taskId).agentId === agentId)
+        this.delegates?.revoke(job.taskId);
+    }
     return Promise.all(
       [...this.idle].filter(([, item]) => item.agentId === agentId).map(([id]) => this.discard(id)),
     );
@@ -339,7 +348,8 @@ export class Scheduler {
         task.turnId !== queued.turn.turnId
       )
         continue;
-      const waitingFor = task.sideOf
+      const reading = task.sideOf || queued.plan.readNotice;
+      const waitingFor = reading
         ? undefined
         : ahead.findLast((j) => overlaps(j.workDir, task.workDir) && j.taskId !== task.taskId)
             ?.taskId;
@@ -347,9 +357,15 @@ export class Scheduler {
         task.waitingFor = waitingFor;
         this.db.transaction(() => this.ledger.saveTask(task));
       }
-      if (task.sideOf) {
+      if (reading) {
         if (this.reading >= 2 || this.reserved(task.workDir)) continue;
       } else {
+        if (
+          task.delegate &&
+          [...this.jobs.values()].filter((j) => j.helper).length >=
+            Math.min(2, Math.max(1, this.runtime.limit - 1))
+        )
+          continue;
         ahead.push(task);
         if (this.full || waitingFor || this.occupied(task.workDir) || this.blocked(task.workDir))
           continue;
@@ -366,7 +382,9 @@ export class Scheduler {
         turnId,
         workDir,
         controller: new AbortController(),
-        mode: task.sideOf ? "readOnly" : (row.turn.mode ?? "do"),
+        helper: !!task.delegate,
+        notice: row.turn.helperNotice,
+        mode: reading ? "readOnly" : (row.turn.mode ?? "do"),
       };
       this.jobs.set(taskId, job);
       job.done = this.run(job, task).finally(() => {
@@ -401,7 +419,7 @@ export class Scheduler {
     const { modeVersion, agent, taskId, turnId } = job;
     const task = this.ledger.task(taskId);
     const permission = task.permission;
-    if (!agent || permission === "ask" || job.mode !== "do") return;
+    if (approval.scope || job.notice || !agent || permission === "ask" || job.mode !== "do") return;
     const decide = async () => {
       if (task.workspace?.kind === "copy") await this.trusted(task.workDir);
       if (permission === "auto") return agent.review(approval);
@@ -537,6 +555,7 @@ export class Scheduler {
     this.db.transaction(() => {
       const row = this.ledger.turn(job.taskId, job.turnId);
       const task = this.ledger.task(job.taskId);
+      this.runtime.copies.remember(task, snapshot.id);
       if (delta) {
         row.changes = delta.changes.map(({ path, additions, deletions }) => ({
           path,
@@ -571,6 +590,7 @@ export class Scheduler {
       this.ledger.agentEvent(job.taskId, job.turnId, e, false);
     try {
       this.factory(task.agentId);
+      this.delegates?.beforeStart(task);
       task = await this.ledger.prepareCopy(this.runtime.copies, task, job.controller.signal);
       const root = await this.trusted(job.workDir);
       if (job.mode !== "readOnly") {
@@ -700,6 +720,23 @@ export class Scheduler {
         this.ledger.turn(job.taskId, job.turnId).plan.goalId
       )
         throw new AgentError("login_required");
+      if (this.delegates && initial.capabilities.mcp && agent.bindTools) {
+        const bound = connection;
+        job.bound = true;
+        agent.bindTools(
+          this.delegates.binding(
+            task,
+            job.mode,
+            () =>
+              this.current(bound) &&
+              job.steering !== undefined &&
+              this.jobs.get(job.taskId) === job &&
+              !job.settling &&
+              !job.abort,
+            job.controller.signal,
+          ),
+        );
+      }
       const plan = await this.session(connection, task, job.mode);
       if (job.abort) return;
       const status = await agent.status();
@@ -714,7 +751,7 @@ export class Scheduler {
         current.configOptions = status.configOptions;
         this.ledger.saveTask(current);
       });
-      if (plan.goalId) {
+      if (plan.goalId || plan.restartAction) {
         if (status.login === "unauthenticated") throw new AgentError("login_required");
         if (exhausted(quota)) throw new AgentError("quota_exhausted");
       }
@@ -729,9 +766,31 @@ export class Scheduler {
         this.runtime.deliver(job.taskId);
         if (job.abort) return;
       }
-      const text = plan.seedFolder
+      let text = plan.seedFolder
         ? `${plan.text}\n\n本次工具自带的文件在工作目录下的子文件夹 ${JSON.stringify(plan.seedFolder)} 中。`
         : plan.text;
+      this.delegates?.beforeStart(task);
+      this.delegates?.started(task.taskId);
+      if (plan.notices) {
+        // The user may have answered or stopped a helper during session startup.
+        const notices = this.delegates?.relevant(job.taskId, plan.notices);
+        if (!notices?.length) {
+          state = "completed";
+          reason = "end_turn";
+          return;
+        }
+        const updates = notices.map(({ child, state }) => ({ helper: child, state }));
+        text += `\n${JSON.stringify(updates)}`;
+      }
+      if (plan.awaitingPrompt) {
+        const { db } = this.ledger;
+        db.transaction(() => {
+          const row = this.ledger.turn(job.taskId, job.turnId);
+          row.plan.awaitingPrompt = undefined;
+          db.put("turns", job.turnId, row, job.taskId);
+          if (row.turn.helperNotice) db.helpers.wake(job.taskId);
+        });
+      }
       const prompt = agent.prompt(
         signals.prompt(
           job.mode === "readOnly"
@@ -763,6 +822,8 @@ export class Scheduler {
       }
     } finally {
       job.settling = true;
+      this.delegates?.started(job.taskId);
+      this.delegates?.revoke(job.taskId);
       const outcome = signals.finish(saveText);
       if (agentEndedAt !== undefined)
         this.ledger.agentEnded(job.taskId, job.turnId, agentEndedAt, before);
@@ -770,6 +831,9 @@ export class Scheduler {
         if (
           job.mode === "do" &&
           connection &&
+          // The MCP lease is already revoked. A suggestion-only listener is
+          // never reused for a new turn, and expires after two seconds.
+          (!job.bound || connection.suggestions) &&
           this.current(connection) &&
           state === "completed" &&
           !job.abort &&

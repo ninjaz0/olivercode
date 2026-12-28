@@ -11,6 +11,7 @@ import { z } from "zod";
 
 export const channel = {
   call: "oc:call",
+  secret: "oc:secret",
   event: "oc:event",
   layer: "oc:layer",
   file: "oc:file",

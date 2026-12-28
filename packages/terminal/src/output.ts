@@ -19,6 +19,7 @@ function loginLink(body: string) {
 }
 
 export class OutputFilter {
+  private partial = "";
   private readonly login: boolean;
   private cursorAnswered = false;
   private body?: string;
@@ -33,12 +34,17 @@ export class OutputFilter {
   private params = "";
   private osc = false;
   clear() {
+    this.partial = "";
     this.body = undefined;
     this.params = "";
     this.state = "text";
     this.cursorAnswered = false;
   }
   push(data: string) {
+    data = this.partial + data;
+    const tail = data.charCodeAt(data.length - 1);
+    this.partial = tail >= 0xd800 && tail <= 0xdbff ? data.slice(-1) : "";
+    if (this.partial) data = data.slice(0, -1);
     let result = "";
     let start = 0;
     while (start < data.length) {
@@ -91,7 +97,10 @@ export class OutputFilter {
       else if (this.state === "csi") {
         if (char >= "@" && char <= "~") {
           const sequence = this.params + char;
-          if (display.test(sequence)) result += `\x1b[${sequence}`;
+          // Cursor, insert and scroll counts must not generate millions of
+          // grid operations from a single short command. Keep SGR colors intact.
+          if (display.test(sequence) && (char === "m" || !/\d{5}/.test(this.params)))
+            result += `\x1b[${sequence}`;
           else if (this.login && (sequence === "6n" || sequence === "?6n")) {
             if (!this.cursorAnswered) result += `\x1b[${sequence}`;
             this.cursorAnswered = false;
@@ -121,6 +130,9 @@ export class Replay {
   private tail = "";
   seq = 0;
   private liveOnly = false;
+  private total = 0;
+  // End offsets survive chunk coalescing. Never serve part of a trimmed event.
+  private offsets = new Float64Array(4096);
   // Login windows retain only the prefix before the first subscriber sync.
   // Keep the sequence increasing so subsequent live events are ordered.
   forget() {
@@ -136,6 +148,8 @@ export class Replay {
     if (this.liveOnly) return;
     const bytes = Buffer.from(data);
     const lines = countLF(bytes);
+    this.total += bytes.length;
+    this.offsets[this.seq % this.offsets.length] = this.total;
     this.bytes += bytes.length;
     this.lines += lines;
     this.tail = data.slice(-1);
@@ -173,6 +187,21 @@ export class Replay {
       this.chunks = this.chunks.slice(this.head);
       this.head = 0;
     }
+  }
+  since(after: number) {
+    if (after < 0 || after > this.seq || this.seq - after >= this.offsets.length) return;
+    const count = this.total - (this.offsets[after % this.offsets.length] ?? 0);
+    if (count > this.bytes) return;
+    const result = Buffer.allocUnsafe(count);
+    let end = count;
+    for (let i = this.chunks.length - 1; i >= this.head && end > 0; i--) {
+      const bytes = this.chunks[i]?.bytes;
+      if (!bytes) return;
+      const n = Math.min(end, bytes.length);
+      end -= n;
+      bytes.copy(result, end, bytes.length - n);
+    }
+    if (!end) return { data: result.toString(), seq: this.seq };
   }
   snapshot() {
     return {

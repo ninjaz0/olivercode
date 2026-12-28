@@ -16,8 +16,10 @@ import { text } from "../../app/text.ts";
 import { isComposing } from "../../composer/model.ts";
 import { Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { End, type EntryActions, EntryRow, type FinishActions, Progress } from "./Entries.tsx";
 import { useFind } from "./find.ts";
+import { Helpers } from "./Helpers/index.tsx";
 import { type Anchor, useHistory, visibleAnchor } from "./history.ts";
 import { FindText } from "./LongText.tsx";
 import { relativeLabel } from "./path.ts";
@@ -68,6 +70,8 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
   const { taskId } = task;
   const { settings } = useSettings();
   const route = useRoute();
+
+  const keys = useKeys();
   const client = useClient();
   const [find, setFind] = useState<string | undefined>(
     route.page === "task" ? route.search : undefined,
@@ -339,24 +343,24 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
   useEffect(() => {
     function key(e: KeyboardEvent) {
       if (isComposing(e) || hasLayer() || e.defaultPrevented || e.repeat) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      if (e.target instanceof Element && e.target.closest(".xterm")) return;
+      if (keys.match(e, "find")) {
         e.preventDefault();
         showFind();
+        return;
       }
-      if (
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        !(e.target instanceof HTMLElement && e.target.closest("input,textarea,select,.xterm"))
-      ) {
-        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-          e.preventDefault();
-          previous(e.key === "ArrowDown");
-        }
-        if (e.key === "End") {
-          e.preventDefault();
-          latest();
-        }
+      const editable =
+        e.target instanceof HTMLElement &&
+        e.target.closest("input,textarea,select,[contenteditable]");
+      if (!editable && (keys.match(e, "prevTurn") || keys.match(e, "nextTurn"))) {
+        e.preventDefault();
+        previous(keys.match(e, "nextTurn"));
+        return;
+      }
+      if (!editable && keys.match(e, "lastTurn")) {
+        e.preventDefault();
+        latest();
+        return;
       }
       if (e.key === "Escape" && open) {
         e.preventDefault();
@@ -527,6 +531,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
                 </div>
               ))
             )}
+            <Helpers task={task} inline />
             {page?.newer ? (
               <button type="button" className="btn sm" onClick={() => extend(false)}>
                 {t.newer}

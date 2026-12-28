@@ -7,6 +7,7 @@ import type {
   ConfigOption,
   Cursor,
   LoginState,
+  NativeHelper,
   Question,
   Quota,
   Settings,
@@ -19,6 +20,7 @@ import type { AgentMode, FailureReason } from "./config.ts";
 export type AgentEvent =
   | { type: "output"; toolCallId: string; text: string; append?: boolean }
   | { type: "suggestion"; text?: string }
+  | { type: "child_updated"; child: NativeHelper }
   | { type: "commands"; commands: AgentCommand[] }
   | { type: "message"; role: "assistant" | "thought"; text: string; messageId?: string }
   | (ToolDetails & {
@@ -44,7 +46,17 @@ export type AgentEvent =
   | { type: "cursor"; cursor: Cursor }
   | { type: "end"; reason: string };
 
+export type ToolBinding = () => Promise<
+  | {
+      name: string;
+      command: string;
+      args: string[];
+      env: { name: string; value: string }[];
+    }
+  | undefined
+>;
 export interface Agent {
+  bindTools?(binding: ToolBinding): void;
   status(): Promise<AgentStatus>;
   login(methodId: string): Promise<void>;
   logout(): Promise<void>;
@@ -73,6 +85,7 @@ export type AgentFactory = ((
   nativeSuggestions?: boolean;
   label?: string;
   textOnly?: (cwd: string, emit: AgentSink) => Agent;
+  grantIdentity?: string;
   modes?: { plan: boolean; readOnly: boolean; keys: ReadonlySet<string> };
 };
 export class AgentError extends Error {

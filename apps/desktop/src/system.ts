@@ -1,4 +1,4 @@
-import type { AppSettings, EngineEvent, ShellApi, Task } from "@olivercode/contracts";
+import type { AppSettings, EngineEvent, ShellApi, SoundEvent, Task } from "@olivercode/contracts";
 import { noticeMode } from "@olivercode/contracts";
 import {
   app,
@@ -19,6 +19,8 @@ type Go = Extract<z.infer<typeof ShellApi.events>, { type: "go" }>;
 type Hooks = {
   open(route?: Go): void;
   quit(): void;
+  rescue(): void;
+  sound(event: SoundEvent): void;
   notice(title: string, body: string, taskId: string): void;
 };
 
@@ -76,7 +78,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
     const need = all.filter(waiting);
     const busy = all.filter(working);
     awake(prefs().keepAwake && busy.length > 0);
-    setBadge(need.length);
+    setBadge(new Set(need.map((task) => task.delegate?.rootTaskId ?? task.taskId)).size);
     const rows = [...need, ...busy].map((task) => ({
       label: `${plain(task.title || text.app).replaceAll("&", "&&")}    ${label(task)}`,
       click: () => go(task.taskId),
@@ -88,6 +90,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
         { label: text.newTask, click: create },
         { label: text.board, click: board },
         { label: text.open, click: open },
+        { label: text.rescue, click: hooks.rescue },
         { type: "separator" },
         { label: text.quit, click: hooks.quit },
       ]),
@@ -107,6 +110,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
             { label: text.board, click: board },
             { label: text.preferences, click: () => hooks.open({ type: "go", to: "settings" }) },
             { type: "separator" },
+            { label: text.rescue, click: hooks.rescue },
             { role: "hide" },
             { role: "hideOthers" },
             { role: "unhide" },
@@ -128,25 +132,33 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
         },
         {
           label: text.window,
-          submenu: [{ role: "minimize" }, { role: "zoom" }, { role: "close" }],
+          submenu: [
+            { role: "minimize" },
+            { role: "zoom" },
+            { label: text.closeWindow, click: () => win.close() },
+          ],
         },
       ]),
     );
   } else Menu.setApplicationMenu(null);
 
   const queue = noticeQueue(({ taskId, title, body, action, kind }) => {
-    const { notify } = prefs();
+    const { notify, sounds } = prefs();
     const mode = noticeMode(notify, kind);
     if (mode === "off") return;
-    if (mode === "sound" || (mode === "both" && (!notify.system || !Notification.isSupported())))
-      shell.beep();
+    // The three task cues have a single player. Quota remains a system cue.
+    if (mode === "sound" || mode === "both") {
+      if (kind === "quota") {
+        if (mode === "sound" || !notify.system || !Notification.isSupported()) shell.beep();
+      } else if (!win.isFocused() || sounds?.foreground) hooks.sound(kind);
+    }
     if (mode === "sound") return;
     if (notify.inApp && win.isFocused()) hooks.notice(plain(title), plain(body), taskId);
     if (!notify.system || !Notification.isSupported()) return;
     const item = new Notification({
       title: plain(title),
       body: plain(body),
-      silent: mode !== "both",
+      silent: kind !== "quota" || mode !== "both",
       actions: [{ type: "button", text: action }],
     });
     notices.get(taskId)?.close();

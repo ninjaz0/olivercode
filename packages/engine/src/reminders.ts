@@ -114,10 +114,12 @@ export class Reminders {
   private enabled(task: Task) {
     if (
       task.sideOf ||
+      task.delegate ||
       task.goal ||
       task.box === "archived" ||
       task.folderMissing ||
-      task.state !== "quota_exhausted"
+      task.state !== "quota_exhausted" ||
+      this.ledger.db.get("turns", task.turnId)?.turn.helperNotice
     )
       return false;
     try {
@@ -148,7 +150,7 @@ export class Reminders {
     const now = Date.now();
     let next = Infinity;
     for (const task of db.all("tasks")) {
-      if (task.sideOf) continue;
+      if (task.sideOf || task.delegate) continue;
       if (task.box === "snoozed" && task.wakeAt !== undefined) {
         if (task.wakeAt <= now) db.transaction(() => this.wake(task, "time"));
         else next = Math.min(next, task.wakeAt);
@@ -217,7 +219,8 @@ export class Reminders {
       task.agentId !== original.agentId ||
       task.resetsAt !== original.resetsAt ||
       pathKey(task.workDir) !== pathKey(original.workDir) ||
-      task.state !== "quota_exhausted"
+      task.state !== "quota_exhausted" ||
+      this.ledger.db.get("turns", task.turnId)?.turn.helperNotice
     )
       return;
     task.quota = quota;

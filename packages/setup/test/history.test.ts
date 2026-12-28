@@ -178,7 +178,8 @@ test("no sink or a failed write cannot be reported as a successful import", asyn
 });
 
 test("导入按项目最近对话预选，90 天内勾选，更早的保留可选", async (t) => {
-  const { homeDir, task, start } = await fixture(t);
+  const { homeDir, options, task, start } = await fixture(t);
+  if (process.platform === "win32") options.system.platform = "win32";
   const sessions = join(homeDir, ".codex", "sessions");
   const now = Date.now();
   for (const [i, days] of [120, 89, 91].entries()) {

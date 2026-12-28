@@ -294,6 +294,34 @@ export function duration(ms: number) {
 }
 
 export const copyText = {
+  peersChanged: "有同伴的状态已经改变，已保留它们现在的位置。",
+  protectedCopy: "已按设置保留放回过的副本。",
+  sharedCopy: "有多个任务在用这一份，已保留。",
+  inspect: "查看恢复办法",
+  restoreTitle: "恢复单独这一份",
+  restoreReason: {
+    offline: "原来的磁盘或存放位置暂时不可用。请接好磁盘后重新检查。",
+    moved: "找到了被挪走的副本。可以把它移回原位，保留里面的内容。",
+    removed: "这一份之前已经清理了。",
+    found: "已核对原来的副本，可以重新连接。",
+    lost: "在原位置和附近没找到这一份。",
+    changed: "原处有其他文件或无法核对身份。请检查位置，不会替换里面的内容。",
+    interrupted: "上次恢复中断了，可以核对已写入的文件后继续。",
+  },
+  stages: { folder: "正在创建文件夹", files: "正在恢复文件", verify: "正在核对文件" },
+  resume: "继续恢复",
+  reconnect: "重新连接",
+  restoreFiles: "从快照恢复",
+  restoreElsewhere: "保留这里的文件，换个新目录恢复",
+  restoreInfo: (n: number, at: string) =>
+    `可恢复${at}的 ${n} 个文件。新建一份普通文件夹，不改动原位置，不恢复分支、暂存区或此后没备份的内容。`,
+  restoreShared: (n: number) => `共用这一份的 ${n} 个任务都会跟着恢复。`,
+  notSaved: "没有可用的完整备份，可以从原文件夹重新开始。",
+  omitted: "快照未包含",
+  latest: "最近一次备份",
+  restoredCopy: "已恢复，可以继续了",
+  restoreFailed: "恢复未完成。请检查剩余空间和文件占用，再查看恢复进度。",
+
   put: "放回文件夹",
   short: "放回",
   undo: "退回",

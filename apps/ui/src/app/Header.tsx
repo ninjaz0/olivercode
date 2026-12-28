@@ -18,7 +18,7 @@ export function counts(tasks: ReadonlyMap<string, Task>) {
     queued = 0,
     done = 0;
   for (const t of tasks.values()) {
-    if (t.box !== "active") continue;
+    if (t.delegate || t.sideOf || t.box !== "active") continue;
     if (t.state === "running") running++;
     if (t.state === "queued") queued++;
     if (t.state === "completed" && !isWaiting(t) && !(t.batchId && grouped.get(t.batchId)?.picking))

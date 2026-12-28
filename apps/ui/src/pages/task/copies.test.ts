@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AppSettings, type EnginePort, Project, Task } from "@olivercode/contracts";
+import { AppSettings, Project, Task } from "@olivercode/contracts";
 import { batches, waitingItems } from "../../app/batches.ts";
 import { taskList } from "../../app/list.ts";
 import type { AppState } from "../../app/store.ts";
@@ -9,15 +9,7 @@ import { issue } from "../../composer/model.ts";
 import { MockEngine } from "../../mock/engine.ts";
 import { boardGroups } from "../board/model.ts";
 import { copyList } from "../settings/copyList.ts";
-import {
-  checkTask,
-  copyError,
-  movePeers,
-  originalMissing,
-  selected,
-  writeCount,
-} from "./copies.ts";
-import { pickedPeers, rememberPick } from "./picked.ts";
+import { checkTask, copyError, originalMissing, selected, writeCount } from "./copies.ts";
 
 const projectDir = "D:\\咖啡";
 const first = Task.parse({
@@ -137,34 +129,28 @@ test("已审阅的任务换轮、换目录、丢失信任或正在恢复时不�
   assert.match(copyError({ code: "project_busy" }), /原文件夹/);
   assert.match(copyError(new Error("copy_removed")), /单独/);
 });
-test("收好中途失败就停，只重试剩下的，不能收起等人处理的任务", async () => {
-  const calls: string[] = [];
-  let fail = true;
-  const engine: EnginePort = {
-    subscribe: () => () => {},
-    async request(q) {
-      if (q.type !== "set_box") throw new Error("unexpected");
-      calls.push(q.taskId);
-      if (q.taskId === "b" && fail) throw new Error("failed");
-      return { type: "receipt", commandId: q.commandId, status: "done" };
-    },
-  };
-  const read = () => state(first, second, third);
-  const partial = await movePeers(engine, read, [first, second, third], false);
-  assert.deepEqual(partial.moved, [first]);
-  assert.deepEqual(partial.remaining, [second, third]);
-  assert.deepEqual(calls, ["a", "b"]);
-  fail = false;
-  assert.deepEqual((await movePeers(engine, read, partial.remaining, false)).remaining, []);
-  assert.deepEqual(calls, ["a", "b", "b", "c"]);
-  const waiting = await movePeers(
-    engine,
-    () => state({ ...second, planReady: "plan" }),
-    [second],
-    false,
-  );
-  assert.equal(waiting.moved.length, 0);
-  assert.deepEqual(calls, ["a", "b", "b", "c"]);
+async function pick(engine: MockEngine) {
+  const items = await engine.request({ type: "tasks" });
+  assert.ok(items.type === "tasks");
+  const peers = items.tasks
+    .filter((t) => t.batchId === "winter" && t.taskId !== "winter-a")
+    .map(({ taskId, updatedAt, turnId }) => ({ taskId, updatedAt, turnId }));
+  return issue(engine, {
+    type: "put_back",
+    taskId: "winter-a",
+    paths: ["首页.html"],
+    pick: { batchId: "winter", peers },
+  });
+}
+test("部分放回只记录实际收好的同伴，有人状态变了不会收起它", async () => {
+  const e = new MockEngine("batch", false, true, { failure: "settle_partial" });
+  const record = (await pick(e)).putBack;
+  assert.equal(record?.partial, true);
+  assert.equal(record?.written, 1);
+  assert.deepEqual(record?.settled, ["winter-b"]);
+  assert.deepEqual(record?.unchangedPeers, ["winter-c"]);
+  const waiting = new MockEngine("batch", false, true, { failure: "plan" });
+  await assert.rejects(pick(waiting), /source_changed/);
 });
 test("清理按工作目录核对占用，跳过没放回的、正在做的和待看的方案，未知大小不当零", () => {
   const base = {
@@ -215,36 +201,23 @@ test("模拟引擎与真实副本行为一致，部分放回不记为全部完�
   await assert.rejects(issue(engine, { type: "undo_put_back", taskId }), /no_put_back/);
 });
 
-test("重开后只拿回这次收好的同批任务，忽略过期、跨目录和用户重新整理过的任务", (t) => {
-  const prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-  const memory = new Map<string, string>();
-  Object.defineProperty(globalThis, "localStorage", {
-    configurable: true,
-    value: {
-      getItem: (key: string) => memory.get(key) ?? null,
-      setItem: (key: string, value: string) => memory.set(key, value),
-      removeItem: (key: string) => memory.delete(key),
-    },
-  });
-  t.after(() => {
-    if (prior) Object.defineProperty(globalThis, "localStorage", prior);
-    else Reflect.deleteProperty(globalThis, "localStorage");
-  });
-  const chosen = Task.parse({ ...first, workspace: { ...first.workspace, putBackAt: 2 } });
-  const settled = { ...second, box: "settled" as const };
-  const others = state(settled, { ...third, box: "settled" }).tasks;
-  rememberPick(chosen, [settled]);
-  assert.deepEqual(pickedPeers(chosen, others), [settled]);
-  assert.equal(pickedPeers(first, others).length, 0);
-  for (const peer of [
-    { ...settled, updatedAt: 102 },
-    { ...settled, turnId: "new" },
-    { ...settled, projectDir: "/other" },
-    { ...settled, batchId: "other" },
-  ])
-    assert.equal(pickedPeers(chosen, state(peer).tasks).length, 0);
-  rememberPick(chosen, []);
-  assert.equal(pickedPeers(chosen, others).length, 0);
+test("退回依据引擎保存的记录，只拿回这次收好的同伴，不覆盖手动操作", async () => {
+  const e = new MockEngine("batch", false, true, { failure: "three" });
+  const put = await pick(e);
+  const current = await e.request({ type: "conversation", taskId: "winter-a" });
+  assert.ok(current.type === "conversation" && current.task.workspace.kind === "copy");
+  assert.deepEqual(current.task.workspace.lastPutBack, put.putBack);
+  await issue(e, { type: "set_box", taskId: "winter-b", box: "active" });
+  await issue(e, { type: "set_box", taskId: "winter-b", box: "settled" });
+  await assert.rejects(
+    issue(e, { type: "undo_put_back", taskId: "winter-a", putBackId: "stale" }),
+    /source_changed/,
+  );
+  await issue(e, { type: "undo_put_back", taskId: "winter-a", putBackId: put.putBack?.id });
+  const result = await e.request({ type: "tasks" });
+  assert.ok(result.type === "tasks");
+  assert.equal(result.tasks.find((t) => t.taskId === "winter-b")?.box, "settled");
+  assert.equal(result.tasks.find((t) => t.taskId === "winter-c")?.box, "active");
 });
 
 test("副本丢失也会标记 folderMissing，只在原目录真的丢失时要求重新选位置", async () => {

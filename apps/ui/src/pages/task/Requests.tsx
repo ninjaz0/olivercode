@@ -13,7 +13,10 @@ import { useAction } from "../../composer/actions.ts";
 import { type Action, baseName, isComposing, issue, once } from "../../composer/model.ts";
 import { Button, Icon, Key, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
+import { useKeys } from "../../shortcuts/useKeys.ts";
 import { useAnswerFiles } from "./AnswerFiles.tsx";
+import { scopeText } from "./Helpers/Grants.tsx";
+import { h } from "./Helpers/text.ts";
 import { PathLabel } from "./PathLabel.tsx";
 import { relativeLabel } from "./path.ts";
 import { type Field, fields, initialValues, primaryOption, validate, visible } from "./schema.ts";
@@ -105,6 +108,7 @@ export function Details({
   );
 }
 export function ApprovalCard({ task, approval }: { task: Task; approval: Approval }) {
+  const keys = useKeys();
   const { submit, pending } = useRespond(task.taskId, approval.requestId);
   const best = primaryOption(approval);
   const kind = approval.toolKind;
@@ -113,25 +117,15 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
       ? t.unclearCommand
       : visible(relativeLabel(task.workDir, approval.title)) +
         (approval.detailsMissing ? `，${t.unclear}` : "");
-  const shortcut = !approval.detailsMissing && best;
+  const shortcut = !task.delegate && !approval.scope && !approval.detailsMissing && best;
   function choose(optionId: string) {
     submit({ type: "approve", taskId: task.taskId, requestId: approval.requestId, optionId });
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      if (!shortcut || hasLayer() || e.repeat || e.defaultPrevented || isComposing(e)) return;
       if (
-        !shortcut ||
-        hasLayer() ||
-        e.repeat ||
-        e.defaultPrevented ||
-        isComposing(e) ||
-        e.shiftKey ||
-        e.altKey
-      )
-        return;
-      if (
-        e.key === "Enter" &&
-        (e.ctrlKey || e.metaKey) &&
+        keys.match(e, "allow") &&
         !(
           e.target instanceof HTMLElement &&
           e.target.closest("input,textarea,button,select,[contenteditable],.xterm")
@@ -144,7 +138,7 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   });
-  const mod = document.querySelector(".win")?.getAttribute("data-os") === "mac" ? "⌘" : "Ctrl";
+
   return (
     <section className="need oc-request" aria-label={t.details} aria-busy={pending}>
       <div className="oc-request-body">
@@ -166,6 +160,15 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
           approval.title !== t.runCommand && (
             <div className="oc-label">{visible(relativeLabel(task.workDir, approval.title))}</div>
           )}
+        {approval.scope && (
+          <div className="oc-helper-scope">
+            <bdi>{scopeText(approval.scope)}</bdi>
+            <div className="t12">
+              <bdi>{visible(approval.scope.projectDir)}</bdi>
+            </div>
+            <div className="k2 t12">{h.grantHint}</div>
+          </div>
+        )}
         <Details info={approval} cwd={task.workDir} warnOutside compact={approval.detailsMissing} />
       </div>
       <div className="bs">
@@ -183,7 +186,7 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
             >
               {reject && approval.detailsMissing && option.name !== t.deny && <span>{t.deny}</span>}
               <bdi>{visible(option.name || option.optionId)}</bdi>
-              {option === shortcut && <Key>{mod} ↵</Key>}
+              {option === shortcut && keys.map.allow && <Key>{keys.keys("allow").join(" ")}</Key>}
             </Button>
           );
         })}
@@ -342,6 +345,7 @@ export function QuestionCard({ task, question: q }: { task: Task; question: Ques
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (
+        task.delegate ||
         !single ||
         e.repeat ||
         hasLayer() ||

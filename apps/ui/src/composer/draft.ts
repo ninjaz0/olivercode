@@ -1,12 +1,16 @@
-import type {
-  AppClient,
-  Attachment,
-  DraftBody,
-  DraftResult,
-  PermissionMode,
-  QueuedMessage,
-  Settings,
+import {
+  type AppClient,
+  type AppSettings,
+  type Attachment,
+  copyPreferences,
+  type DraftBody,
+  type DraftResult,
+  type EnginePort,
+  type PermissionMode,
+  type QueuedMessage,
+  type Settings,
 } from "@olivercode/contracts";
+import { issue } from "./model.ts";
 import { Autosave } from "./save.ts";
 import { words } from "./text.ts";
 
@@ -39,8 +43,18 @@ interface Draft extends Content {
   multi?: string[];
   startMenu?: "agent" | "permission" | "place" | "suggest";
   place?: "folder" | "copy";
+  placeDir?: string;
+  existingCopy?: { dir: string; taskId: string };
   base?: { dir: string; branch: string };
   setup?: { dir: string; planId: string; command: string };
+}
+export function copyChoice(d: Draft, dir: string, copies: AppSettings["copies"]) {
+  const fromTaskId = !d.multi && d.existingCopy?.dir === dir ? d.existingCopy.taskId : undefined;
+  const place = !d.placeDir || d.placeDir === dir ? d.place : undefined;
+  const separate =
+    !fromTaskId && (!!d.multi || (place ?? copyPreferences(copies, dir).place) === "copy");
+  const base = separate && d.base?.dir === dir ? d.base.branch : undefined;
+  return { fromTaskId, separate, base };
 }
 function content(text = "", files: Attachment[] = []): Content {
   return {
@@ -122,6 +136,39 @@ function deserialize(result: DraftResult) {
 }
 export class DraftStore {
   private save?: Autosave;
+  // The live composer owns this one candidate. No token or setup approval is saved.
+  private prepared?: { dir: string; draftId: string; cancel: () => void };
+  preparedFor(dir: string) {
+    return this.prepared?.dir === dir ? this.prepared.draftId : undefined;
+  }
+  prepareCopy(engine: EnginePort, dir: string) {
+    this.prepared?.cancel();
+    const draftId = crypto.randomUUID();
+    const discard = () =>
+      void issue(engine, { type: "cancel_prepare_copy", draftId }).catch(() => {});
+    const cancel = () => {
+      if (this.prepared?.draftId !== draftId) return;
+      this.prepared = undefined;
+      discard();
+    };
+    this.prepared = { dir, draftId, cancel };
+    const ready = issue(engine, { type: "prepare_copy", projectDir: dir, draftId }).then(
+      (receipt) => {
+        // Desktop authorization can let cancellation arrive before preparation.
+        if (this.prepared?.draftId !== draftId) discard();
+        return receipt;
+      },
+      (error) => {
+        cancel();
+        throw error;
+      },
+    );
+    return { ready, cancel };
+  }
+  leaveFolder(dir: string) {
+    if (this.prepared?.dir === dir) this.prepared.cancel();
+    if (this.state.setup?.dir === dir) this.patch({ setup: undefined });
+  }
   failed = false;
   missing = false;
   constructor(client?: AppClient, slot?: string, side = false) {
@@ -189,7 +236,10 @@ export class DraftStore {
       fn();
     }
     return () => {
-      if (this.focus === fn) this.focus = undefined;
+      if (this.focus === fn) {
+        this.focus = undefined;
+        this.prepared?.cancel();
+      }
       void this.flush();
     };
   }
@@ -198,7 +248,17 @@ export class DraftStore {
     else if (onMount) this.focusOnMount = true;
   }
   patch(value: Partial<Draft>) {
-    if ("place" in value || "base" in value || "multi" in value || "plan" in value)
+    const empty = value.text !== undefined && !value.text.trim();
+    if (empty || value.editing || value.existingCopy || value.base || value.place === "folder")
+      this.prepared?.cancel();
+    if (
+      (empty && this.state.setup) ||
+      "place" in value ||
+      "existingCopy" in value ||
+      "base" in value ||
+      "multi" in value ||
+      "plan" in value
+    )
       this.state = { ...this.state, setup: undefined };
     this.state = { ...this.state, ...value };
     this.save?.change();
@@ -307,7 +367,16 @@ export class DraftStore {
     if (d.text !== original.text || d.parts !== original.parts || d.editing !== original.editing)
       return;
     if (d.editing) this.cancelEdit();
-    else this.patch({ ...content(), plan: undefined, setup: undefined });
+    else
+      this.patch({
+        ...content(),
+        plan: undefined,
+        setup: undefined,
+        existingCopy: undefined,
+        place: undefined,
+        placeDir: undefined,
+        base: undefined,
+      });
     void this.flush();
   }
 }

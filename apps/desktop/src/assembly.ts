@@ -2,6 +2,7 @@ import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type AgentFactory, acpFactory } from "@olivercode/agents";
+import { createAppearance } from "@olivercode/appearance/storage";
 import {
   type AgentStatus,
   AppSettings,
@@ -78,6 +79,8 @@ export async function assemble(
   const root = config.dataDir;
   const scratchDir = join(root, "scratch");
   let engine: Engine;
+  const terminals = new Map<string, string>();
+  const opening = new Set<{ root: string }>();
   let git: Awaited<ReturnType<typeof createGit>>;
   let current: AppSettings;
   async function applySettings(next: AppSettings) {
@@ -86,9 +89,11 @@ export async function assemble(
       next.keepBackupsDays !== current.keepBackupsDays ||
       next.keepStepsDays !== current.keepStepsDays ||
       next.autoSettleDays !== current.autoSettleDays ||
+      !isDeepStrictEqual(next.textLimits, current.textLimits) ||
       JSON.stringify(next.textModels) !== JSON.stringify(current.textModels) ||
       JSON.stringify(next.snoozePresets) !== JSON.stringify(current.snoozePresets) ||
-      JSON.stringify(next.copies) !== JSON.stringify(current.copies)
+      JSON.stringify(next.copies) !== JSON.stringify(current.copies) ||
+      JSON.stringify(next.taskSettings) !== JSON.stringify(current.taskSettings)
     ) {
       await engine.updateSettings({
         maxFileMegabytes: next.maxFileMegabytes,
@@ -96,8 +101,10 @@ export async function assemble(
         keepStepsDays: next.keepStepsDays,
         autoSettleDays: next.autoSettleDays,
         textModels: next.textModels,
+        textLimits: next.textLimits,
         snoozePresets: next.snoozePresets,
         copies: next.copies,
+        taskSettings: next.taskSettings,
       });
     }
     current = next;
@@ -122,6 +129,7 @@ export async function assemble(
   // enqueue a new prepare operation during the orphan scan.
   engine = await openEngine({
     dataDir: paths.engine,
+    mcp: { command: config.adapter.executable, script: join(import.meta.dirname, "bridge.mjs") },
     gitPath: config.gitPath,
     setupCopy: (task, id, signal) => git.setupCopy(task, id, signal),
     agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
@@ -130,10 +138,15 @@ export async function assemble(
     keepStepsDays: current.keepStepsDays,
     autoSettleDays: current.autoSettleDays,
     textModels: current.textModels,
+    textLimits: current.textLimits,
     snoozePresets: current.snoozePresets,
     copies: current.copies,
+    taskSettings: current.taskSettings,
+    copyInUse: (root) =>
+      [...terminals.values()].includes(root) || [...opening].some((p) => p.root === root),
     autoResumeQuota: () => current.autoResumeQuota,
     resumeAfterRestart: () => current.resumeAfterRestart,
+    compactQueueOnRestart: () => current.compactQueueOnRestart,
     resolveSeed: seeds.resolveSeed,
     releaseSeed: seeds.releaseSeed,
     async listSeeds() {
@@ -277,7 +290,10 @@ export async function assemble(
     },
   });
   const services = {
+    appearance: createAppearance(root, () => current, atomic),
     git,
+    delegates: engine.delegates,
+    secrets: engine.secrets,
     schedules,
     settings,
     tools,
@@ -290,6 +306,11 @@ export async function assemble(
     }),
     files: createFiles({ scratchDir, isTrusted }),
     terminal: createTerminals({
+      dataDir: paths.engine,
+      defaults: () => current.terminalActions ?? [],
+      engine,
+      tasks,
+      demo,
       isTrusted,
       shell,
       // Only real AIs have an account. The page names the AI, never the program.
@@ -297,6 +318,13 @@ export async function assemble(
     }),
   };
   const unsubscribe = [
+    services.terminal.subscribe((event) => {
+      if (event.type === "terminal") {
+        if (event.terminal.running)
+          terminals.set(event.terminal.terminalId, event.terminal.projectDir);
+        else terminals.delete(event.terminal.terminalId);
+      } else if (event.type === "closed") terminals.delete(event.terminalId);
+    }),
     engine.subscribe((event) => {
       if (event.type === "agent") rememberAgent(event.status);
       if (event.type === "agent_removed") available.delete(event.agentId);
@@ -364,7 +392,8 @@ export async function assemble(
         : undefined;
     });
     if ("attachments" in input) {
-      let workDir = input.type === "create" ? input.projectDir : undefined;
+      const source = input.type === "create" ? input.copy?.fromTaskId : undefined;
+      let workDir = input.type === "create" && !source ? input.projectDir : undefined;
       for (const file of input.attachments ?? []) {
         if (file.type !== "file") continue;
         if (isAbsolute(file.path)) {
@@ -375,7 +404,11 @@ export async function assemble(
         if (!workDir) {
           const result = await engine.request({ type: "tasks" });
           if (result.type === "tasks")
-            workDir = result.tasks.find((task) => task.taskId === input.taskId)?.workDir;
+            workDir = result.tasks.find(
+              (task) =>
+                task.taskId === (source ?? input.taskId) &&
+                (input.type !== "create" || task.projectDir === input.projectDir),
+            )?.workDir;
         }
         if (!workDir || !(await isTrusted(workDir))) throw new ServiceError("untrusted_project");
         const target = await fileTarget(workDir, file.path, "folder");
@@ -456,6 +489,16 @@ export async function assemble(
       }
       if (call.service === "files" || call.service === "terminal") {
         const { projectDir } = call.input as { projectDir?: string };
+        if (projectDir && (call.service === "files" || call.method === "create")) {
+          const token = { root: projectDir };
+          opening.add(token);
+          try {
+            if (!(await isTrusted(projectDir))) throw new ServiceError("untrusted_project");
+            return await invoke(services[call.service].handlers, call);
+          } finally {
+            opening.delete(token);
+          }
+        }
         if (projectDir && !(await isTrusted(projectDir)))
           throw new ServiceError("untrusted_project");
       }
@@ -513,6 +556,7 @@ export async function assemble(
         saveIndex,
         schedules.close(),
         settings.close(),
+        services.appearance.close(),
         git.close(),
         services.files.close(),
         services.speech.close(),

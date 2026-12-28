@@ -29,7 +29,12 @@ export function useTerminals({ workDir: projectDir, taskId }: Task): Sessions {
       (!info.taskId || info.taskId === taskId) &&
       info.projectDir === projectDir;
     const apply = (old: TerminalInfo[], event: Update) => {
-      if (event.type === "closed") return old.filter((x) => x.terminalId !== event.terminalId);
+      if (event.type === "closed")
+        return old.filter(
+          (x) =>
+            x.terminalId !== event.terminalId ||
+            (!!event.instance && event.instance !== x.instance),
+        );
       if (!belongs(event.terminal)) return old;
       const i = old.findIndex((x) => x.terminalId === event.terminal.terminalId);
       return i === -1 ? [...old, event.terminal] : old.with(i, event.terminal);
@@ -44,7 +49,7 @@ export function useTerminals({ workDir: projectDir, taskId }: Task): Sessions {
     void terminal.list({ projectDir }).then(
       ({ terminals }) => {
         if (disposed) return;
-        const base = terminals.filter((x) => !x.loginAgentId && (!x.taskId || x.taskId === taskId));
+        const base = terminals.filter(belongs);
         setSessions(pending?.reduce(apply, base) ?? base);
         pending = undefined;
       },
@@ -61,65 +66,4 @@ export function useTerminals({ workDir: projectDir, taskId }: Task): Sessions {
     };
   }, [terminal, taskId, projectDir, retry, subscribe]);
   return shared ?? { sessions, error, reload };
-}
-
-// Subscribe before requesting replay. Drop duplicate events included in the reply and
-// fetch a fresh snapshot on a sequence gap instead of appending to a corrupted screen.
-export function follow(
-  terminal: AppClient["terminal"],
-  terminalId: string,
-  write: (data: string, reset: boolean) => void,
-  failed: () => void,
-) {
-  let seq = 0;
-  let disposed = false;
-  let buffer: Extract<Event, { type: "output" }>[] | undefined = [];
-  let gap = false;
-  function apply(event: Extract<Event, { type: "output" }>) {
-    if (buffer) {
-      buffer.push(event);
-      return;
-    }
-    if (event.seq <= seq) return;
-    if (event.seq > seq + 1) {
-      if (gap) {
-        disposed = true;
-        off();
-        failed();
-        return;
-      }
-      gap = true;
-      buffer = [event];
-      void replay();
-    } else {
-      gap = false;
-      seq = event.seq;
-      write(event.data, false);
-    }
-  }
-  async function replay() {
-    try {
-      const data = await terminal.replay({ terminalId });
-      if (disposed) return;
-      seq = data.seq;
-      write(data.data, true);
-      const held = buffer ?? [];
-      buffer = undefined;
-      for (const e of held) if (!disposed) apply(e);
-      if (!buffer) gap = false;
-    } catch {
-      if (!disposed) {
-        off();
-        failed();
-      }
-    }
-  }
-  const off = terminal.subscribe((e) => {
-    if (e.type === "output" && e.terminalId === terminalId) apply(e);
-  });
-  void replay();
-  return () => {
-    disposed = true;
-    off();
-  };
 }
