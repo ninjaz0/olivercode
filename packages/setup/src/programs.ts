@@ -12,6 +12,7 @@ import {
 import { claude, codex, type Launch } from "../../agents/src/config.ts";
 import { launchPlan } from "../../agents/src/process.ts";
 import { vendors } from "../../agents/src/vendors/index.ts";
+import { vendorOptions } from "../../agents/src/vendors/options.ts";
 import { piArguments } from "../../agents/src/vendors/pi.ts";
 import { registryPath, registryPlan, verifyFile } from "./catalog.ts";
 import { mergeEnvironment, validateArgs, validateVariables } from "./policy.ts";
@@ -80,6 +81,7 @@ export interface Program {
   defaultModelId?: string;
   fallbackModelId?: string;
   color?: SetupAgent["color"];
+  vendor?: SetupAgent["vendor"];
   loginMethod?: string;
   timeoutSeconds?: number;
   registryId?: string;
@@ -147,6 +149,7 @@ export function validateProgram(
   )
     throw new ServiceError("invalid_argument");
   if (legacy) return;
+  vendorOptions(driverOf(program), program.vendor);
   const unrecognized = validateArgs(args);
   const driver = builtin(driverOf(program));
   if (driver?.id === "pi" && !piArguments(args)) throw new ServiceError("unsafe_argument");
@@ -329,6 +332,7 @@ export async function inspectProgram(
     fallbackModelId: program.fallbackModelId,
     color: program.color,
     loginMethod: program.loginMethod,
+    vendor: program.vendor,
     timeoutSeconds: program.timeoutSeconds,
     path: path ?? program.path,
     terminalLogin: false,
@@ -352,10 +356,15 @@ export async function inspectProgram(
   if (!(await safeRoot(options.system, options.dataDir).catch(() => undefined))) return info;
   if (program.registryId) {
     try {
-      const plan = registryPlan(options.system, agentId);
+      const plan = registryPlan(options.system, agentId, { path });
       if (path !== (await registryPath(options.dataDir, plan))) return info;
       await verifyFile(path, plan);
-      return { ...info, state: "ready", version: plan.version };
+      return {
+        ...info,
+        registryVersions: plan.registryVersions,
+        state: "ready",
+        version: plan.version,
+      };
     } catch {
       return info;
     }
@@ -462,12 +471,22 @@ export function launchOf(
       : { id, name: program.name, command: info.path };
   if (!isAbsolute(base.command) || (!program.registryId && !search.safe(base.command)))
     throw new ServiceError("invalid_adapter");
-  checkBatch(base.command, program.args, system);
+  const { args: extra, kiroMode } = vendorOptions(id, program.vendor, info.version);
+  const args = [...program.args, ...extra];
+  checkBatch(base.command, args, system);
   const env: Record<string, string> = { ...program.env, ...base.env };
   // A .cmd shim may look up node or another helper after the engine changes cwd.
   if (system.platform === "win32") {
     env.NoDefaultCurrentDirectoryInExePath = "1";
     if (!Object.keys(env).some((key) => key.toUpperCase() === "PATH")) env.PATH = search.path;
   }
-  return { ...base, id: program.agentId, name: program.name, args: [...program.args], env };
+  return {
+    ...base,
+    id: program.agentId,
+    name: program.name,
+    args,
+    env,
+    ...(program.vendor && { vendor: program.vendor }),
+    ...(kiroMode && { kiroMode }),
+  };
 }

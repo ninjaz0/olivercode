@@ -23,6 +23,7 @@ import { commit, commitPlan } from "../src/commit.ts";
 import { createGit, type GitHost } from "../src/index.ts";
 import { preparationCommand } from "../src/prepare.ts";
 import { Git, run } from "../src/process.ts";
+import { pullSource } from "../src/pull.ts";
 import { network } from "../src/remote.ts";
 import { repository } from "../src/repo.ts";
 
@@ -1342,4 +1343,317 @@ test("准备命令优先找项目的工具，支持带空格的中文脚本和�
   await write(file, "throw new Error()");
   await assert.rejects(launch(prepare), { code: "stale_plan" });
   assert.equal(await readFile(join(workDir, "first"), "utf8"), "第三 步");
+});
+
+test("私有合并请求只在同意后通过假 gh 取指定编号，核对来源且不留临时分支", async (t) => {
+  const { parent, workDir, host, cmd, git, seed } = await fixture(t);
+  const before = await seed();
+  const remote = join(parent, "remote");
+  cmd(parent, "clone", "-q", workDir, remote);
+  cmd(remote, "commit", "--allow-empty", "-qm", "source");
+  const head = cmd(remote, "rev-parse", "HEAD");
+  cmd(remote, "update-ref", "refs/pull/42/head", head);
+  const helper = join(parent, "fake gh"),
+    log = join(parent, "calls");
+  await writeFile(
+    helper,
+    `#!/bin/sh\necho "$*" >> '${log.replaceAll("\\", "/")}'\necho quit=true\n`,
+    { mode: 0o755 },
+  );
+  const systemConfig = join(parent, "empty");
+  await writeFile(systemConfig, "");
+  host.machine = { home: parent, systemConfig };
+  const transport = new Git(gitPath, await mkdtemp(join(parent, "home-")));
+  const original = transport.run.bind(transport);
+  const url = "https://example.invalid/team/demo.git";
+  transport.run = async (cwd, args, opts) => {
+    if (args[0] !== "fetch") return original(cwd, args, opts);
+    assert.equal(args.at(-2), url);
+    assert.equal(args.at(-1), "refs/pull/42/head:refs/heads/source");
+    assert.equal(opts?.env?.GIT_ALLOW_PROTOCOL, "https");
+    await original(cwd, ["credential", "fill"], {
+      ...opts,
+      input: "protocol=https\nhost=example.invalid\n\n",
+      accept: [128],
+    });
+    assert.equal((await readFile(log, "utf8")).trim(), "auth git-credential get");
+    return original(
+      cwd,
+      args.map((v) => (v === url ? remote : v)),
+      { ...opts, env: { ...opts?.env, GIT_ALLOW_PROTOCOL: "file" } },
+    );
+  };
+  const prepare = pullSource(host, transport, parent);
+  const signal = new AbortController().signal;
+  const source = { projectDir: workDir, url, number: 42, head, private: true, githubCli: helper };
+  const denied = await prepare(source, signal);
+  assert.equal(denied.info?.helper, "GitHub CLI");
+  await assert.rejects(denied.bring(undefined, signal), { code: "confirmation_required" });
+  assert.equal(existsSync(log), false);
+  const allowed = await prepare(source, signal);
+  assert.ok(allowed.info);
+  await allowed.bring({ ...version(allowed.info), choice: "once" }, signal);
+  assert.equal(git("cat-file", "-t", head), "commit");
+  assert.equal(git("rev-parse", "HEAD"), before);
+  assert.equal(git("branch", "--list"), "* main");
+  await assert.rejects(allowed.bring(undefined, signal), { code: "stale_plan" });
+  assert.equal((await prepare(source, signal)).info, undefined);
+});
+
+async function tracked(t: TestContext) {
+  const f = await fixture(t);
+  const { parent, workDir, seed, cmd, git } = f;
+  const before = await seed();
+  const origin = join(parent, "online");
+  cmd(parent, "clone", "-q", workDir, origin);
+  git("remote", "add", "origin", origin);
+  git("fetch", "-q", "origin");
+  git("remote", "set-head", "origin", "main");
+  git("branch", "--set-upstream-to=origin/main", "main");
+  await writeFile(join(origin, "说明.txt"), "网上修改\n");
+  cmd(origin, "commit", "-qam", "online");
+  return { ...f, before, origin, tip: cmd(origin, "rev-parse", "HEAD") };
+}
+test("从网上开始单独一份只取所选分支，已删除时不用本机缓存", async (t) => {
+  const { origin, at, api, cmd, git, write, tip, before } = await tracked(t);
+  await write("未存", "保留");
+  const plan = await api.startPlan(at);
+  assert.equal(plan.branch, "main");
+  const result = await api.fetchStart({ ...at, ...operation(), ...version(plan) });
+  assert.deepEqual(result, { base: "origin/main", baseCommit: tip });
+  assert.equal(git("rev-parse", "HEAD"), before);
+  assert.equal(git("rev-parse", "origin/main"), before);
+  assert.match(git("status", "--porcelain"), /\?\?/);
+  await assert.rejects(api.fetchStart({ ...at, ...operation(), ...version(plan) }), {
+    code: "stale_plan",
+  });
+  cmd(origin, "branch", "topic");
+  const deleted = await api.startPlan({ ...at, remoteRef: "refs/remotes/origin/topic" });
+  cmd(origin, "branch", "-D", "topic");
+  await assert.rejects(api.fetchStart({ ...at, ...operation(), ...version(deleted) }), {
+    code: "remote_deleted",
+  });
+});
+for (const mode of ["clean", "dirty", "busy", "changed", "diverged", "duringBackup"]) {
+  test(`自动更新只快进已确认的空闲主分支 · ${mode}`, async (t) => {
+    const { at, api, host, git, write, tip, before, workDir } = await tracked(t);
+    const request = { ...at, background: true };
+    assert.equal((await api.autoUpdate(request)).result, "off");
+    const { autoKey } = await api.refreshPlan(at);
+    assert.ok(autoKey);
+    host.preferences = () => ({ autoKey, interval: 1, backgroundInterval: 10 });
+    let backups = 0;
+    host.backup = async () => {
+      backups++;
+      if (mode === "duringBackup") await write("说明.txt", "刚刚手改");
+    };
+    if (mode === "busy")
+      host.exclusive = async () => {
+        throw new Error("project_busy");
+      };
+    if (mode === "dirty") await write("新建笔记", "不要动");
+    if (mode === "changed") git("switch", "-qc", "topic");
+    if (mode === "diverged") git("commit", "--allow-empty", "-qm", "local");
+    const head = git("rev-parse", "HEAD");
+    const { result } = await api.autoUpdate(request);
+    const expected: Record<string, string> = {
+      clean: "updated",
+      dirty: "dirty",
+      busy: "project_busy",
+      changed: "auto_changed",
+      diverged: "diverged",
+      duringBackup: "dirty",
+    };
+    assert.equal(result, expected[mode]);
+    assert.equal(git("rev-parse", "HEAD"), mode === "clean" ? tip : head);
+    if (mode === "dirty" || mode === "busy") assert.equal(git("rev-parse", "origin/main"), before);
+    assert.equal(backups, Number(mode === "clean" || mode === "duringBackup"));
+    if (mode === "duringBackup")
+      assert.equal(await readFile(join(workDir, "说明.txt"), "utf8"), "刚刚手改");
+    assert.equal((await api.autoUpdate(request)).result, "waiting");
+  });
+}
+test("删除前列出未合入数，复查占用和目标版本", async (t) => {
+  const { at, api, git, seed } = await fixture(t);
+  const before = await seed();
+  git("switch", "-qc", "topic");
+  git("commit", "-qm", "pending", "--allow-empty");
+  git("switch", "-q", "main");
+  const preview = () => api.branchPlan({ ...at, move: { kind: "delete", name: "topic" } });
+  const plan = await preview();
+  assert.equal(plan.unmerged, 1);
+  await assert.rejects(api.applyBranch({ ...at, ...version(plan) }), { code: "unmerged" });
+  const stale = await preview();
+  git("branch", "-f", "topic", before);
+  await assert.rejects(api.applyBranch({ ...at, ...version(stale), confirmUnmerged: true }), {
+    code: "stale_plan",
+  });
+  const final = await preview();
+  assert.equal(final.unmerged, 0);
+  await api.applyBranch({ ...at, ...version(final) });
+  assert.equal(git("branch", "--list"), "* main");
+});
+
+test("模板和近期标题读取目标版本，忽略手改内容", async (t) => {
+  const { api, at, git, seed, write, workDir } = await fixture(t);
+  await seed();
+  await mkdir(join(workDir, ".github"));
+  const path = ".github/PULL_REQUEST_TEMPLATE.md";
+  await write(path, "## 内容\n## 验证");
+  git("add", path);
+  git("commit", "-qm", "feat: 模板");
+  await write(path, "未提交");
+  const { template, titles, tip } = await api.writingContext({
+    ...at,
+    base: "refs/heads/main",
+    history: true,
+  });
+  assert.equal(template, "## 内容\n## 验证");
+  assert.equal(tip, git("rev-parse", "HEAD"));
+  assert.deepEqual(titles, ["feat: 模板", "第一版"]);
+  await assert.rejects(api.writingContext({ ...at, base: "HEAD:private" }), {
+    code: "invalid_branch",
+  });
+});
+test("只取已核对的附属仓库版本，跳过已有文件并拒绝过期计划", async (t) => {
+  const { api, at, git, seed, parent, cmd, workDir, write } = await fixture(t);
+  const commit = await seed();
+  const url = join(parent, "module.git");
+  cmd(parent, "clone", "-q", "--bare", workDir, url);
+  await write(
+    ".gitmodules",
+    `[submodule "lib"]\n path = lib\n url = ${url.replaceAll("\\", "/")}\n`,
+  );
+  git("add", ".gitmodules");
+  git("update-index", "--add", "--cacheinfo", "160000", commit, "lib");
+  git("commit", "-qm", "添加依赖");
+  await mkdir(join(workDir, "lib"));
+  const first = (await api.submodules(at)).modules[0];
+  assert.ok(first && !first.exists);
+  assert.equal(first.commit, commit);
+  await write("lib/用户.txt", "保留");
+  await assert.rejects(api.downloadModule({ ...at, ...version(first), ...operation() }), {
+    code: "stale_plan",
+  });
+  assert.equal((await api.submodules(at)).modules[0]?.exists, true);
+  assert.equal(await readFile(join(workDir, "lib/用户.txt"), "utf8"), "保留");
+  await rm(join(workDir, "lib/用户.txt"));
+  const next = (await api.submodules(at)).modules[0];
+  assert.ok(next);
+  await api.downloadModule({ ...at, ...version(next), ...operation() });
+  assert.equal(cmd(join(workDir, "lib"), "rev-parse", "HEAD"), commit);
+  assert.equal(git("status", "--porcelain"), "");
+});
+test("下载按网站和所有者分层，分支名不能退回默认或标签", async (t) => {
+  const { api, git, cmd, seed, parent, workDir } = await fixture(t);
+  await seed();
+  git("branch", "feature/导航");
+  git("tag", "v1");
+  const { downloadFolders } = await import("@olivercode/contracts");
+  assert.deepEqual(downloadFolders("git@Example.com:team/group/p.git"), [
+    "example.com",
+    "team",
+    "group",
+  ]);
+  assert.deepEqual(downloadFolders("https://example.com:8443/组/p.git"), [
+    "example.com-8443",
+    "组",
+  ]);
+  const copy = await api.clone({
+    parent,
+    name: "副本",
+    url: workDir,
+    branch: "feature/导航",
+    ...operation(),
+  });
+  assert.equal(cmd(copy.projectDir, "branch", "--show-current"), "feature/导航");
+  await assert.rejects(
+    api.clone({ parent, name: "标签", url: workDir, branch: "v1", ...operation() }),
+    { code: "invalid_branch" },
+  );
+  assert.equal(existsSync(join(parent, "标签")), false);
+});
+
+for (const mode of ["ok", "conflict", "changed"]) {
+  test(`隔离变基按原基点从底层重放并整组核对 · ${mode}`, async (t) => {
+    const { git, write, seed, service, parent, cmd, workDir } = await fixture(t);
+    await seed();
+    git("config", "user.name", "测试");
+    git("config", "user.email", "test@example.invalid");
+    git("checkout", "-qb", "one");
+    await write("one", "1");
+    git("add", ".");
+    git("commit", "-qm", "one");
+    const one = git("rev-parse", "HEAD");
+    git("checkout", "-qb", "two");
+    await write("two", "2");
+    git("add", ".");
+    git("commit", "-qm", "two");
+    const two = git("rev-parse", "HEAD");
+    git("checkout", "-q", "main");
+    await write(mode === "conflict" ? "two" : "new", "main");
+    git("add", ".");
+    git("commit", "-qm", "main");
+    const base = git("rev-parse", "HEAD");
+    const url = join(parent, "stack.git");
+    cmd(parent, "clone", "-q", "--bare", workDir, url);
+    const remote = (...args: string[]) => cmd(url, ...args);
+    const { signal } = new AbortController();
+    const plan = await service.prepareReplay(
+      {
+        projectDir: workDir,
+        url,
+        base,
+        baseBranch: "main",
+        layers: [
+          { number: 1, branch: "one", head: one },
+          { number: 2, branch: "two", head: two },
+        ],
+      },
+      signal,
+    );
+    await write("已有", "不改");
+    const run = () =>
+      plan.apply(undefined, signal, async () => {
+        if (mode === "changed") remote("update-ref", "refs/heads/two", one);
+      });
+    if (mode === "ok") {
+      assert.deepEqual(await run(), [
+        { number: 1, outcome: "done" },
+        { number: 2, outcome: "done" },
+      ]);
+      assert.equal(remote("rev-parse", "one^"), base);
+      assert.equal(remote("rev-parse", "two^"), remote("rev-parse", "one"));
+      assert.equal(remote("rev-list", "--count", "main..two"), "2");
+    } else {
+      await assert.rejects(run(), { code: mode === "conflict" ? "replay_conflict" : "stale_plan" });
+      assert.equal(remote("rev-parse", "one"), one);
+      assert.equal(remote("rev-parse", "two"), mode === "changed" ? one : two);
+    }
+    assert.equal(git("rev-parse", "HEAD"), base);
+    assert.equal(git("rev-parse", "two"), two);
+    assert.equal(await readFile(join(workDir, "已有"), "utf8"), "不改");
+  });
+}
+
+test("链接匹配列出同一项目的多个来源，略过含登录信息的网址", async (t) => {
+  const { git, api, seed, at } = await fixture(t);
+  await seed();
+  git("remote", "add", "origin", "https://example.invalid/team/project.git");
+  git("remote", "add", "other", "https://fake:pw@example.invalid/team/hidden.git");
+  git("remote", "add", "upstream", "git@example.invalid:company/repo.git");
+  assert.deepEqual((await api.remotes(at)).remotes, [
+    { name: "origin", url: "https://example.invalid/team/project.git" },
+    { name: "upstream", url: "git@example.invalid:company/repo.git" },
+  ]);
+});
+
+test("启用前刚刚刷新过时，前后台都等满检查间隔", async (t) => {
+  const { at, api, host } = await tracked(t);
+  const plan = await api.refreshPlan(at);
+  await api.refresh({ ...at, ...operation(), ...version(plan) });
+  host.preferences = () => ({ autoKey: plan.autoKey, interval: 1, backgroundInterval: 15 });
+  for (const background of [true, false]) {
+    assert.equal((await api.autoUpdate({ ...at, background })).result, "waiting");
+  }
 });

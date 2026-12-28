@@ -45,6 +45,14 @@ import {
 } from "./port.ts";
 import { endTree, startChild } from "./process.ts";
 import { transport } from "./transport.ts";
+import {
+  asyncMeta,
+  BackgroundCommands,
+  supportsAsync,
+  terminalOutput,
+} from "./vendors/background.ts";
+import { claudeSession } from "./vendors/claude.ts";
+import { vendorCommands } from "./vendors/options.ts";
 import { accountDigest } from "./vendors/session.ts";
 
 const nativeUpdate = z.object({
@@ -124,6 +132,7 @@ export function acpFactory(config: Launch): AgentFactory {
             config.env?.CODEX_PATH,
             config.env?.CLAUDE_CODE_EXECUTABLE,
             config.mcp,
+            ...(config.vendor ? [config.vendor] : []),
           ]),
         )
         .digest("hex"),
@@ -157,6 +166,8 @@ class AcpAgent implements Agent {
   private sessionId?: string;
   private earlyCommands?: { sessionId: string; update: SessionUpdate };
   private running?: Promise<string>;
+  private commands: BackgroundCommands;
+  private negotiated = false;
   private readonly background = new Set<string>();
   private finishedChildren?: () => void;
   private stopping = false;
@@ -189,17 +200,35 @@ class AcpAgent implements Agent {
       )
         emit(event, this.draining);
     };
+    this.commands = new BackgroundCommands(this.emit, (toolCallId, title) => {
+      this.observeTool({
+        toolCallId,
+        kind: "execute",
+        title: this.tools.get(toolCallId)?.title ?? title,
+      });
+    });
     this.child = startChild(config, cwd);
     let deadline: NodeJS.Timeout | undefined;
     // A descendant can keep stdout open after the peer exits.
-    this.stream = transport(this.child, () => {
-      if (this.closing) return;
-      deadline ??= setTimeout(
-        () => this.connection.close(new AgentError("agent_failed")),
-        this.stopMs,
-      );
-      deadline.unref();
-    });
+    this.stream = transport(
+      this.child,
+      () => {
+        if (this.closing) return;
+        deadline ??= setTimeout(
+          () => this.connection.close(new AgentError("agent_failed")),
+          this.stopMs,
+        );
+        deadline.unref();
+      },
+      (frame) =>
+        !!(
+          this.negotiated &&
+          this.running &&
+          !this.stopping &&
+          this.sessionId &&
+          this.commands.consume(frame, this.sessionId)
+        ),
+    );
     const app = new ClientApp({ name: "OliverCode" })
       .onNotification("session/update", ({ params }) => {
         if (!this.sessionId && params.update.sessionUpdate === "available_commands_update")
@@ -248,7 +277,14 @@ class AcpAgent implements Agent {
           status: "pending",
           toolCallId: params.toolCall.toolCallId,
           title: tool.title ?? "",
-          options: params.options,
+          options:
+            this.config.driverId === "opencode"
+              ? params.options.map((option) =>
+                  option.kind === "allow_always" && option.optionId === "always"
+                    ? { ...option, name: "在这个项目里一直允许同类操作" }
+                    : option,
+                )
+              : params.options,
         });
         return new Promise<RequestPermissionResponse>((resolve) => {
           this.track(requestId, signal, {
@@ -377,9 +413,24 @@ class AcpAgent implements Agent {
     // A partial patch must not clear a previous command or destructive edit.
     if (requiresReview(update, tool)) this.manualReviewTools.add(id);
     if (tool.toolKind === "edit" && this.manualReviewTools.has(id)) tool.detailsMissing = true;
+    const shell = this.commands.get(id);
+    if (shell) {
+      tool.backgroundCommand = shell.status;
+      tool.status =
+        shell.status.state === "completed"
+          ? "completed"
+          : shell.status.state === "failed" || shell.status.state === "stopped"
+            ? "failed"
+            : "in_progress";
+    }
     this.tools.set(id, tool);
     if (!isDeepStrictEqual(previous, tool)) this.emit(tool);
     if (tool.command || tool.toolKind === "execute") {
+      const data = terminalOutput(update._meta, id);
+      if (data) {
+        this.commands.output(id, data);
+        return tool;
+      }
       const blocks = update.content?.flatMap((c) =>
         c.type === "content" && c.content.type === "text" ? [c.content.text] : [],
       );
@@ -419,9 +470,12 @@ class AcpAgent implements Agent {
         this.info.capabilities.compact = u.availableCommands.some((c) => c.name === "compact");
         this.emit({
           type: "commands",
-          commands: u.availableCommands
-            .filter(availableCommand)
-            .map(({ name, description }) => ({ name, description })),
+          commands: vendorCommands(
+            this.config.driverId ?? this.config.id,
+            u.availableCommands
+              .filter(availableCommand)
+              .map(({ name, description }) => ({ name, description })),
+          ),
         });
         break;
       case "agent_message_chunk":
@@ -511,7 +565,7 @@ class AcpAgent implements Agent {
     params: AgentRequestParamsByMethod[M],
   ): Promise<AgentRequestResponsesByMethod[M]>;
   private call(
-    method: "_session/steering" | "_olivercode/review_permission",
+    method: "_session/async_task/stop" | "_session/steering" | "_olivercode/review_permission",
     params: unknown,
   ): Promise<unknown>;
   private async call(method: string, params: unknown) {
@@ -648,10 +702,13 @@ class AcpAgent implements Agent {
       if (!this.info.models.some((m) => m.id === id)) this.info.models.push({ id, name: id });
   }
   private async initialize() {
+    const claude =
+      (this.config.driverId ?? this.config.id) === "claude" && !!this.config.adapterVersion;
     const result = await this.call("initialize", {
       protocolVersion: 1,
       clientInfo: { name: "OliverCode", version: "0.1.0" },
       clientCapabilities: {
+        _meta: { terminal_output_delta: true, ...(claude && asyncMeta) },
         session: {
           cursors: {},
           configOptions: { boolean: {} },
@@ -663,6 +720,7 @@ class AcpAgent implements Agent {
       },
     });
     if (result.protocolVersion !== 1) throw new AgentError("version_mismatch");
+    this.negotiated = claude && supportsAsync(result._meta);
     const caps = result.agentCapabilities ?? {};
     const session = caps.sessionCapabilities;
     this.info.installed = true;
@@ -675,7 +733,9 @@ class AcpAgent implements Agent {
     const extensions = z
       .object({ autoReview: z.boolean().optional(), mcp: z.boolean().optional() })
       .safeParse(result._meta?.olivercode).data;
+    const ttl = this.config.env?.CLAUDE_CODE_PROMPT_CACHE_TTL;
     this.info.capabilities = {
+      ...(claude && { claudeCache: ttl === "1h" || ttl === "5m" ? ttl : "unknown" }),
       image: caps.promptCapabilities?.image === true,
       // ACP v1 requires resource links even without embedded context.
       file: true,
@@ -761,10 +821,15 @@ class AcpAgent implements Agent {
     const server = this.info.capabilities.mcp
       ? await this.binding?.().catch(() => undefined)
       : undefined;
+    const meta = mode === "readOnly" ? this.config.modes?.readOnlyMeta : undefined;
     return {
       cwd: this.cwd,
       mcpServers: server ? [server] : [],
-      _meta: mode === "readOnly" ? this.config.modes?.readOnlyMeta : undefined,
+      _meta: this.info.capabilities.claudeCache
+        ? claudeSession(meta, this.config.vendor, mode === "do")
+        : this.config.kiroMode
+          ? { ...meta, kiro: { modeId: this.config.kiroMode } }
+          : meta,
       configOptions: configOptions.length ? configOptions : undefined,
     };
   }
@@ -781,6 +846,13 @@ class AcpAgent implements Agent {
   ) {
     // Both pinned peers may silently skip unsupported initial values.
     this.models(result.configOptions, true);
+    if (
+      this.config.kiroMode &&
+      (result.modes?.currentModeId ??
+        result.configOptions?.find((option) => option.id === "mode")?.currentValue) !==
+        this.config.kiroMode
+    )
+      throw new AgentError("unsupported_config");
     if (
       result.modes &&
       this.config.modes &&
@@ -850,6 +922,16 @@ class AcpAgent implements Agent {
     });
     return z.object({ optionId: z.string().optional() }).parse(result).optionId;
   }
+  async refreshOutput(call: string) {
+    if (this.sessionId && this.running && !this.stopping)
+      await this.commands.refresh(call, this.sessionId, this.config.env?.CLAUDE_CODE_TMPDIR);
+  }
+  async stopCommand(call: string, id: string) {
+    if (!this.negotiated || !this.sessionId || !this.running || this.stopping) return false;
+    return this.commands.stop(call, id, () =>
+      this.call("_session/async_task/stop", { sessionId: this.sessionId, asyncTaskId: id }),
+    );
+  }
   async steer(text: string, attachments?: Attachment[]) {
     requireFeature(this.info.capabilities.steer && this.running && !this.stopping);
     this.assertMode();
@@ -881,6 +963,14 @@ class AcpAgent implements Agent {
     let reason = "agent_failed";
     try {
       reason = await run;
+      if (reason === "end_turn" && !this.stopping && this.negotiated) {
+        await Promise.race([
+          this.commands.wait(),
+          this.connection.closed.then(() => {
+            if (!this.stopping && !this.closing) throw new AgentError("transport_lost");
+          }),
+        ]);
+      }
       // The adapter can finish its own reply before its explicitly reported
       // children. Keep the folder and connection until they settle or time out.
       if (reason === "end_turn" && this.background.size && !this.stopping) {
@@ -903,6 +993,7 @@ class AcpAgent implements Agent {
       if (e instanceof AgentError) reason = e.message;
       throw e;
     } finally {
+      this.commands.clear();
       this.background.clear();
       this.running = undefined;
       this.cancelAll();
@@ -911,6 +1002,7 @@ class AcpAgent implements Agent {
   }
   async stop() {
     this.stopping = true;
+    this.commands.clear();
     this.finishedChildren?.();
     const run = this.running;
     const sessionId = this.sessionId;
@@ -944,6 +1036,7 @@ class AcpAgent implements Agent {
     return this.closing;
   }
   private async dispose() {
+    this.commands.clear();
     this.finishedChildren?.();
     this.shutdown.abort(new AgentError("cancelled"));
     this.cancelAll();

@@ -1026,3 +1026,30 @@ test("local Git, prewarming, cleanup and recovery queue on the original reposito
   assert.ok(restored.type === "receipt" && restored.status === "done");
   assert.equal(read((await f.conversation()).task.workDir, "a"), read(root, "a"));
 });
+
+test("网上起点按确认过的提交建独立命名副本，不带原目录未存内容", async (t) => {
+  const f = await fixture(t, { turns: [[{ op: "echo" }], [{ op: "echo" }]] });
+  const p = f.projectDir;
+  repo(p);
+  await f.trust();
+  const baseCommit = git(p, "rev-parse", "HEAD");
+  write(p, "a", "本机后来的版本");
+  git(p, "commit", "-qam", "update");
+  write(p, "a", "未存笔记");
+  for (const taskId of ["first", "other"]) {
+    await f.send({
+      type: "create",
+      taskId,
+      commandId: taskId,
+      projectDir: p,
+      agentId: "test",
+      text: "修复导航",
+      copy: { base: "origin/topic", baseCommit, branchStem: "team/修复导航" },
+    });
+    const task = await completed(f, taskId);
+    assert.equal(read(task.workDir, "a"), "committed\n");
+    assert.match(git(task.workDir, "branch", "--show-current"), /^team\/修复导航-[a-f0-9]{8}$/);
+  }
+  assert.equal(read(p, "a"), "未存笔记");
+  assert.equal(git(p, "branch", "--show-current"), "main");
+});

@@ -89,6 +89,20 @@ class Logins {
       openLoginWindow(this.engine, terminal, agentId, (value) => this.set(agentId, value));
     else void this.start(agentId, method.methodId);
   }
+  wait(agentId: string, signal: AbortSignal) {
+    return new Promise<boolean>((resolve) => {
+      const check = () => {
+        const current = this.state.get(agentId);
+        if (!signal.aborted && loggingIn(current)) return;
+        off();
+        signal.removeEventListener("abort", check);
+        resolve(!signal.aborted && current?.state === "done");
+      };
+      const off = this.subscribe(check);
+      signal.addEventListener("abort", check, { once: true });
+      check();
+    });
+  }
   async start(agentId: string, methodId: string) {
     if (loggingIn(this.state.get(agentId))) return;
     const commandId = crypto.randomUUID();

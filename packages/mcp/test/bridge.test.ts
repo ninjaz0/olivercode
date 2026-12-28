@@ -29,13 +29,13 @@ test("帮手回答只接受问题中的普通字段、正确类型和选项，�
 test("发现与调用用相同权限，只读、通知和动手三种入口均拒绝指定调用者", () => {
   assert.deepEqual(
     declarations("read").map((t) => t.name),
-    ["status", "agents", "history"],
+    ["app", "status", "agents", "history"],
   );
   assert.deepEqual(
     declarations("notify").map((t) => t.name),
-    ["status", "answer", "agents", "history"],
+    ["app", "status", "answer", "agents", "history"],
   );
-  assert.equal(declarations("write").length, 8);
+  assert.equal(declarations("write").length, 9);
   const chart = declarations("write").find((tool) => tool.name === "html_render");
   assert.equal(chart?.annotations.readOnlyHint, false);
   assert.equal(chart?.inputSchema.type, "object");
@@ -125,7 +125,7 @@ test("本地管道先验证一次性票据，重复请求不执行，关闭连�
   send(1, "initialize", { protocolVersion: "2025-06-18" });
   assert.equal((await next()).result.protocolVersion, "2025-06-18");
   send(2, "tools/list", {});
-  assert.equal((await next()).result.tools.length, 8);
+  assert.equal((await next()).result.tools.length, 9);
   send(3, "tools/call", { name: "agents" });
   assert.match((await next()).result.content[0].text, /available/);
   send(3, "tools/call", { name: "agents" });

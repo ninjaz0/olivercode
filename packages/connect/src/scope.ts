@@ -32,6 +32,7 @@ export const builtins = [
   "agents",
   "request_secret",
   "html_render",
+  "app",
   "browser",
 ] as const;
 const normalize = (word: string) => word.normalize("NFKC").toLowerCase();

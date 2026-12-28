@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Icon, Key, Spinner } from "../kit/basic.tsx";
 import { type IconName, icons } from "../kit/icons.ts";
 import { Sheet, useToast } from "../kit/overlay.tsx";
+import { useLinks } from "../pages/pr/shared.tsx";
 import { t as pulls } from "../pages/pr/text.ts";
 import { h } from "../pages/task/Helpers/text.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
@@ -148,7 +149,10 @@ export function Search({
   const keys = useKeys();
   const [attempt, retry] = useState(0);
   const [active, setActive] = useState<string>();
-  const query = value.trim();
+  const raw = value.trim();
+  const exact = raw.match(/^(?:"(.+)"|“(.+)”)$/);
+  const query = exact?.[1] ?? exact?.[2] ?? raw;
+  const links = useLinks();
   const jump = parseTaskUrl(query);
   const remote = useResults(jump ? "" : query, attempt);
   const tasks = useApp((s) => s.tasks);
@@ -163,6 +167,10 @@ export function Search({
     const task = tasks.get(id);
     if (!task) return "";
     return [
+      task.workspace.kind === "copy" && task.workspace.branch,
+      ...links
+        .filter((l) => l.taskId === id)
+        .map((l) => [`#${l.number}`, l.branch, l.title].filter(Boolean).join(" ")),
       task.delegate && h.help,
       task.planReady && text.planReady,
       task.batchId && text.batchHint(task.batchId),
@@ -189,14 +197,17 @@ export function Search({
   for (const t of [...tasks.values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
     if (
       (query || t.box === "active") &&
-      includes(t.title + t.projectDir + context(t.taskId), query)
+      (/^#\d+$/.test(query)
+        ? links.some((l) => l.taskId === t.taskId && l.number === Number(query.slice(1)))
+        : [t.title, t.projectDir, context(t.taskId)].some((x) => includes(x, query)))
     )
       taskRow(t.taskId);
     if (seen.size >= (query ? 8 : 5)) break;
   }
-  for (const hit of remote?.hits ?? []) if (!hit.entryId) taskRow(hit.taskId);
+  for (const hit of remote?.hits ?? [])
+    if (!hit.entryId && !exact && !/^#\d+$/.test(query)) taskRow(hit.taskId);
   for (const { taskId, entryId, title, snippet } of remote?.hits
-    .filter((h) => h.entryId && tasks.has(h.taskId))
+    .filter((h) => h.entryId && tasks.has(h.taskId) && (!exact || includes(h.snippet ?? "", query)))
     .slice(0, 8) ?? []) {
     rows.push({
       section: text.conversation,

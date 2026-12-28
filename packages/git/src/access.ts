@@ -83,6 +83,7 @@ export async function connection(
   url: string,
   transfer: Transfer,
   dir: string,
+  githubCli?: string,
 ) {
   const to = await address(host, url);
   if (to.protocol === "file") fail("invalid_url");
@@ -160,7 +161,11 @@ export async function connection(
     helper = "OpenSSH";
     tool = m.ssh;
   } else if (m) {
-    const found = await findHelper(git, m, to.url);
+    const found =
+      (await findHelper(git, m, to.url)) ??
+      (githubCli && isAbsolute(githubCli)
+        ? { exe: githubCli, name: "gh", label: "GitHub CLI" }
+        : undefined);
     if (found) {
       helper = found.label;
       tool = found.exe;

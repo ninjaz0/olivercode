@@ -83,7 +83,36 @@ export function protectOutput(emit: AgentSink, secrets: string[]): AgentSink {
   let received: boolean | undefined;
   let discard = false;
   const limit = secrets.reduce((n, s) => Math.max(n, s.length), 8192);
+  const terminal = new Map<string, string | null>();
   return (event, draining) => {
+    if (event.type === "end") {
+      for (const [toolCallId, text] of terminal)
+        if (text)
+          emit(
+            redact({ type: "output", toolCallId, text, append: true } as const, secrets),
+            draining,
+          );
+      terminal.clear();
+    }
+    if (event.type === "output") {
+      // A credential can span terminal deltas just like assistant chunks.
+      const key = event.toolCallId;
+      const old = event.append ? terminal.get(key) : undefined;
+      let text = (old ?? "") + event.text;
+      if (old === null) {
+        const at = text.search(/\s/);
+        if (at < 0) return;
+        text = text.slice(at);
+      }
+      const at = boundary(text, secrets);
+      const tail = text.slice(at);
+      terminal.delete(key);
+      if (tail) terminal.set(key, tail.length > limit ? null : tail);
+      if (terminal.size > 64) terminal.delete(terminal.keys().next().value ?? "");
+      const ready = text.slice(0, at) + (tail.length > limit ? "[已隐藏]" : "");
+      if (ready || !event.append) emit(redact({ ...event, text: ready }, secrets), draining);
+      return;
+    }
     if (
       event.type === "end" ||
       (event.type === "message" &&

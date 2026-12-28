@@ -1,12 +1,19 @@
 import {
+  type ConnectContext,
   type EngineEvent,
   type EngineRequest,
+  type IssueLink,
+  type IssueScope,
+  type IssueStatus,
+  issueId,
   type Response,
   ServiceError,
   type Task,
   type TerminalInfo,
 } from "@olivercode/contracts";
 import type { Call, Push } from "../wire.ts";
+
+import { WindowVoice } from "./voice.ts";
 
 const denied = () => {
   throw new ServiceError("access_denied");
@@ -30,6 +37,7 @@ const engineActions = new Set([
   "approve",
   "answer",
   "stop",
+  "stop_command",
   "enqueue",
   "edit_queued",
   "send_queued",
@@ -57,6 +65,7 @@ const engineActions = new Set([
   "branch",
 ]);
 export class Scope {
+  readonly voice = new WindowVoice();
   readonly taskId: string;
   private tasks: ReadonlyMap<string, Task>;
   private terminals: ReadonlyMap<string, TerminalInfo>;
@@ -113,7 +122,17 @@ export class Scope {
   push(push: Push): Push | undefined {
     const { service, event } = push;
     if (service === "engine") return { service, event: this.event(event as EngineEvent) };
-    if (service === "settings") return push;
+    if (service === "speech") return this.voice.push(push);
+    if (["settings", "connect", "tools", "issues"].includes(service)) return push;
+    if (service === "shell") {
+      const e = event as {
+        type: string;
+        taskId?: string;
+        state?: { taskId?: string; testing?: boolean };
+      };
+      if (e.type === "browser" && e.taskId === this.taskId) return push;
+      if (e.type === "preview" && e.state?.testing && e.state.taskId === this.taskId) return push;
+    }
     if (service === "terminal") {
       const e = event as { terminalId?: string; terminal?: TerminalInfo };
       if (this.terminal(e.terminalId ?? e.terminal?.terminalId)) return push;
@@ -163,6 +182,7 @@ export class Scope {
       }
       if (
         q.type === "agents" ||
+        (q.type === "generate_text" && q.purpose === "speech") ||
         q.type === "snooze_times" ||
         (q.type === "project" && (projectDir === task.projectDir || projectDir === task.workDir)) ||
         (engineActions.has(q.type) && this.owns(taskId))
@@ -183,6 +203,74 @@ export class Scope {
           this.terminal(terminalId))
       )
         return dispatch(call);
+    }
+    if (service === "speech") return this.voice.call(call, dispatch, this.taskId);
+    if (service === "tools" && ["list", "readFile"].includes(method)) return dispatch(call);
+    if (service === "secrets" && taskId === this.taskId && ["submit", "decline"].includes(method))
+      return dispatch(call);
+    if (service === "shell") {
+      if (
+        ["microphone", "openMicrophoneSettings"].includes(method) ||
+        (taskId === this.taskId && ["previewPending", "previewAnswer"].includes(method))
+      )
+        return dispatch(call);
+      if (method === "previewAct") {
+        const { action, previewId } = input as { action: string; previewId: string };
+        if (!["take", "continue"].includes(action)) return denied();
+        const current = (await dispatch({
+          service,
+          method: "previewPending",
+          input: { taskId: this.taskId },
+        })) as { page?: { previewId: string } };
+        if (current.page && current.page.previewId === previewId) return dispatch(call);
+      }
+    }
+    if (service === "connect") {
+      if (method === "showApp" && taskId === this.taskId) return dispatch(call);
+      const ctx = ["change", "expand"].includes(method)
+        ? (input as { context: ConnectContext }).context
+        : (input as ConnectContext);
+      if (
+        ["skills", "status", "expand", "change"].includes(method) &&
+        ctx?.taskId === this.taskId &&
+        ctx.projectDir === task.projectDir
+      )
+        return dispatch(call);
+    }
+    if (service === "issues") {
+      if (["links", "unlink"].includes(method) && taskId === this.taskId) return dispatch(call);
+      const { ref, scope } = input as IssueLink & { scope: IssueScope };
+      if (method === "detail") {
+        const links = (await dispatch({
+          service,
+          method: "links",
+          input: { taskId: this.taskId },
+        })) as IssueLink[];
+        if (links.some((item) => issueId(item.ref) === issueId(ref))) return dispatch(call);
+      }
+      if (
+        method === "status" ||
+        method === "resolve" ||
+        (method === "link" && taskId === this.taskId)
+      ) {
+        const status = (await dispatch({ service, method: "status", input: {} })) as IssueStatus;
+        const bindings = status.bindings.filter((b) => b.projectDir === task.projectDir);
+        const bound = (s: IssueScope) =>
+          bindings.some(
+            (b) =>
+              b.tracker === s.tracker &&
+              b.host === s.host &&
+              b.account === s.account &&
+              b.scopes.includes(s.scope),
+          );
+        if (method === "status") {
+          const connections = status.connections
+            .map((c) => ({ ...c, scopes: c.scopes.filter((s) => bound({ ...c, scope: s.id })) }))
+            .filter((c) => c.scopes.length);
+          return { ...status, connections, bindings, views: [], pending: [] };
+        }
+        if (bound(method === "resolve" ? scope : ref)) return dispatch(call);
+      }
     }
     if (service === "forge" && method === "links") {
       const list = (await dispatch(call)) as { links: { taskId: string }[] };

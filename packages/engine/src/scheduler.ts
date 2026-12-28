@@ -23,6 +23,7 @@ import { protectedPath } from "./protected-paths.ts";
 import { exhausted } from "./reminders.ts";
 import { Signals, withoutMarkers } from "./signals.ts";
 import { active } from "./state.ts";
+import { limitedNotice } from "./store.ts";
 
 interface Job {
   mode: AgentMode;
@@ -38,7 +39,7 @@ interface Job {
   advance?: boolean;
   modeVersion?: number;
   helper?: boolean;
-  notice?: boolean;
+  limitedNotice?: boolean;
   bound?: boolean;
 }
 interface Connection {
@@ -462,7 +463,7 @@ export class Scheduler {
         workDir,
         controller: new AbortController(),
         helper: !!task.delegate,
-        notice: row.turn.helperNotice,
+        limitedNotice: limitedNotice(row),
         mode: reading ? "readOnly" : (row.turn.mode ?? "do"),
       };
       this.jobs.set(taskId, job);
@@ -498,7 +499,9 @@ export class Scheduler {
     const { modeVersion, agent, taskId, turnId } = job;
     const task = this.ledger.task(taskId);
     const permission = task.permission;
-    if (approval.scope || job.notice || !agent || permission === "ask" || job.mode !== "do") return;
+    if (this.delegates?.apps.approvals.owns(job.taskId, approval.requestId)) return;
+    if (approval.scope || job.limitedNotice || !agent || permission === "ask" || job.mode !== "do")
+      return;
     const decide = async () => {
       if (task.workspace?.kind === "copy") await this.trusted(task.workDir);
       if (permission === "auto") return agent.review(approval);
@@ -569,7 +572,7 @@ export class Scheduler {
     const job = this.jobs.get(taskId);
     return job && !job.abort && !job.settling ? job.steering : undefined;
   }
-  async stop(taskId: string, state: "interrupted" | "stopped", advance = false) {
+  async stop(taskId: string, state: "interrupted" | "stopped", advance = false, force = false) {
     const job = this.jobs.get(taskId);
     if (!job) throw new Error("task_not_running");
     job.advance = advance;
@@ -582,7 +585,8 @@ export class Scheduler {
       return;
     }
     try {
-      await job.agent?.stop();
+      if (force) await job.agent?.close();
+      else await job.agent?.stop();
     } finally {
       await job.done;
     }
@@ -885,7 +889,6 @@ export class Scheduler {
         : plan.text;
       this.delegates?.beforeStart(task);
       this.delegates?.started(task.taskId);
-      if (job.mode === "do" && !job.notice) this.delegates?.startTools(task.taskId);
       if (plan.notices) {
         // The user may have answered or stopped a helper during session startup.
         const notices = this.delegates?.relevant(job.taskId, plan.notices);
@@ -894,9 +897,12 @@ export class Scheduler {
           reason = "end_turn";
           return;
         }
-        const updates = notices.map(({ child, state }) => ({ helper: child, state }));
+        const updates = notices.map(({ child, state, appWait }) =>
+          appWait ? { taskId: child, state } : { helper: child, state },
+        );
         text += `\n${JSON.stringify(updates)}`;
       }
+      if (job.mode === "do" && !job.limitedNotice) this.delegates?.startTools(task.taskId);
       if (plan.awaitingPrompt) {
         const { db } = this.ledger;
         db.transaction(() => {

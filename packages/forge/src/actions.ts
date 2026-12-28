@@ -7,6 +7,7 @@ import {
   forgeLines,
 } from "@olivercode/contracts";
 import type { Cli } from "./cli.ts";
+import { mergeMessage } from "./credits.ts";
 import { type GitHub, localKey, obj, root } from "./github.ts";
 import { codeOf, fail, hash, key, match, type Records } from "./safety.ts";
 export type Edit = Extract<ForgeAction, { number: number }>;
@@ -31,6 +32,7 @@ export function check(s: ForgeScope, a: Edit, d: ForgeDetail) {
     ));
   if (d.state !== "open") fail("stale_plan");
   switch (a.kind) {
+    case "replay":
     case "stack":
       fail();
       break;
@@ -59,6 +61,12 @@ export function check(s: ForgeScope, a: Edit, d: ForgeDetail) {
       break;
     case "request":
       require("request", !a.reviewers.includes(d.author));
+      break;
+    case "maintainers":
+      require("edit", d.author === s.account &&
+        d.canPushBack === "fork" &&
+        d.maintainerCanModify !== undefined &&
+        d.maintainerCanModify !== a.allow);
       break;
     case "edit":
     case "ready":
@@ -108,6 +116,7 @@ export function stamp({ detail: d, refId }: Snapshot) {
     d.auto,
     d.mergeable,
     d.source,
+    d.maintainerCanModify,
     refId,
     d.reviewers,
     d.title,
@@ -118,7 +127,7 @@ export function edits(cli: Cli, gh: GitHub, store: Records) {
   async function submit(
     s: ForgeScope,
     a: Edit,
-    { detail: d, refId }: Snapshot,
+    { detail: d, refId, messages }: Snapshot,
     signal: AbortSignal,
   ): Promise<Outcome> {
     const path = root(s),
@@ -134,8 +143,20 @@ export function edits(cli: Cli, gh: GitHub, store: Records) {
     const pr = { pullRequestId: d.id };
     switch (a.kind) {
       case "copy":
+      case "replay":
       case "stack":
         return fail();
+      case "maintainers": {
+        const updated = obj(await send(pull, { maintainer_can_modify: a.allow }, "PATCH"));
+        if (
+          updated.node_id !== d.id ||
+          obj(updated.head).sha !== d.head ||
+          obj(updated.base).sha !== d.base ||
+          updated.maintainer_can_modify !== a.allow
+        )
+          fail("result_unknown");
+        break;
+      }
       case "edit":
         // Leave out what the user did not touch, so it can never be overwritten.
         await send(
@@ -184,7 +205,16 @@ export function edits(cli: Cli, gh: GitHub, store: Records) {
         break;
       case "merge": {
         const result = obj(
-          await send(`${pull}/merge`, { merge_method: a.method, sha: d.head }, "PUT"),
+          await send(
+            `${pull}/merge`,
+            {
+              merge_method: a.method,
+              sha: d.head,
+              ...(a.removeCredits &&
+                a.method !== "rebase" && { commit_message: mergeMessage(a, d.body, messages) }),
+            },
+            "PUT",
+          ),
         );
         if (result.merged !== true) fail("result_unknown");
         return "merged";
@@ -193,6 +223,8 @@ export function edits(cli: Cli, gh: GitHub, store: Records) {
         await mutate("enablePullRequestAutoMerge", {
           ...pr,
           mergeMethod: a.method.toUpperCase(),
+          ...(a.removeCredits &&
+            a.method !== "rebase" && { commitBody: mergeMessage(a, d.body, messages) }),
           expectedHeadOid: d.head,
         });
         return "automatic";
@@ -241,6 +273,9 @@ export function edits(cli: Cli, gh: GitHub, store: Records) {
         break;
       case "reopen":
         if (d.state === "open") return "opened";
+        break;
+      case "maintainers":
+        if (d.maintainerCanModify === a.allow) return "done";
         break;
       case "edit":
         if (d.title === a.title && d.body === a.body) return "done";

@@ -60,6 +60,7 @@ export const GitStatus = z.discriminatedUnion("kind", [
     lastCommit: GitReceipt.optional(),
     lastUpload: GitReceipt.optional(),
     refreshedAt: time.optional(),
+    autoSkipped: id.optional(),
   }),
 ]);
 export type GitStatus = z.infer<typeof GitStatus>;
@@ -158,6 +159,7 @@ export const GitMove = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("switch"), name: ref }),
   z.strictObject({ kind: z.literal("forward") }),
+  z.strictObject({ kind: z.literal("delete"), name: ref }),
 ]);
 export type GitMove = z.infer<typeof GitMove>;
 export const GitBranchPlan = z.object({
@@ -167,6 +169,7 @@ export const GitBranchPlan = z.object({
   branch: ref.optional(),
   head: oid,
   target: oid,
+  unmerged: time.optional(),
   dirty: z.boolean(),
   affected: z.array(z.object({ taskId: id, title: z.string(), busy: z.boolean() })),
 });
@@ -259,13 +262,61 @@ export const GitApi = {
     },
     refreshPlan: {
       input: z.strictObject(at),
+      output: z.object({ ...version, ...target, autoKey: id.optional() }),
+    },
+    startPlan: {
+      input: z.strictObject({ ...at, remoteRef: ref.optional() }),
       output: z.object({ ...version, ...target }),
+    },
+    fetchStart: {
+      input: z.strictObject({ ...execute, ...operation, access }),
+      output: z.object({ base: ref, baseCommit: oid }),
+    },
+    autoUpdate: {
+      input: z.strictObject({ ...at, background: z.boolean() }),
+      output: z.object({ result: id }),
+    },
+    remotes: {
+      input: z.strictObject(at),
+      output: z.object({ remotes: z.array(z.object({ name: id, url: id })) }),
+    },
+    writingContext: {
+      input: z.strictObject({ ...at, base: ref.optional(), history: z.boolean().optional() }),
+      output: z.object({
+        template: z.string().optional(),
+        titles: z.array(z.string()),
+        tip: oid.optional(),
+      }),
+    },
+    submodules: {
+      input: z.strictObject(at),
+      output: z.object({
+        modules: z.array(
+          z.object({ ...version, path: id, url: id, commit: oid, exists: z.boolean() }),
+        ),
+      }),
+    },
+    downloadModule: {
+      input: z.strictObject({ ...execute, ...operation, access }),
+      output: done,
     },
     refresh: { input: z.strictObject({ ...execute, ...operation, access }), output: GitStatus },
     branchPlan: { input: z.strictObject({ ...at, move: GitMove }), output: GitBranchPlan },
-    applyBranch: { input: z.strictObject(execute), output: GitStatus },
+    applyBranch: {
+      input: z.strictObject({ ...execute, confirmUnmerged: z.boolean().optional() }),
+      output: GitStatus,
+    },
     create: { input: z.strictObject({ ...destination, git: z.boolean() }), output: result },
-    clone: { input: z.strictObject({ ...destination, url: id.max(2048), access }), output: result },
+    clone: {
+      input: z.strictObject({
+        ...destination,
+        url: id.max(2048),
+        access,
+        organized: z.boolean().optional(),
+        branch: ref.optional(),
+      }),
+      output: result,
+    },
     preparations: {
       input: z.strictObject({ ...at, copy: z.boolean() }),
       output: z.object({ candidates: z.array(GitPreparation) }),
@@ -296,3 +347,15 @@ export const GitApi = {
     }),
   ]),
 } satisfies ServiceDef;
+
+// The folder preview and the desktop's existing-project check must agree.
+export function downloadFolders(url: string) {
+  const match =
+    /^(?:(?:https|ssh):\/\/(?:[\w.-]+@)?([\w.-]+)(?::(\d+))?\/|[\w.-]+@([\w.-]+):)([^?#]+)$/i.exec(
+      url,
+    );
+  if (!match) return [];
+  const paths = match[4]?.replace(/\/$/, "").split("/") ?? [];
+  const host = (match[1] ?? match[3] ?? "").toLowerCase();
+  return [host + (match[2] ? `-${match[2]}` : ""), ...paths.slice(0, -1)];
+}

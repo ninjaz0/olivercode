@@ -1,6 +1,8 @@
 import type { AppClient, SpeechModel } from "@olivercode/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
+import { owner } from "../app/ownership.ts";
+import { go } from "../app/route.ts";
 import { Button, IconButton, Spinner } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, useToast } from "../kit/overlay.tsx";
 import { bytes } from "../pages/settings/catalog.ts";
@@ -72,6 +74,14 @@ export function VoiceDownload({
       setBusy(false);
     }
   }
+  if (owner)
+    return (
+      <IconButton
+        icon="mic"
+        label="在主窗口设置语音"
+        onClick={() => go({ page: "settings", section: "voice" })}
+      />
+    );
   if (model && downloading) {
     const percent = Math.min(99, Math.floor((100 * (model.received ?? 0)) / model.bytes));
     return (

@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { ServiceError } from "@olivercode/contracts";
 import { directory, prefix } from "./directory.ts";
 import type { SystemInfo } from "./programs.ts";
-import { pins, registry } from "./registry.ts";
+import { distributions, pins, previousPins, registry } from "./registry.ts";
 import { abortable, type Downloader } from "./runtime.ts";
 
 export { prefix };
@@ -20,15 +20,29 @@ export function platformKey(system: SystemInfo) {
 export function catalog(system: SystemInfo, source: "registry" | "vendors", query = "") {
   return directory(platformKey(system), source, query);
 }
-export function registryPlan(system: SystemInfo, agentId: string) {
+export function registryPlan(
+  system: SystemInfo,
+  agentId: string,
+  selected?: { version?: string; path?: string },
+) {
   const platform = platformKey(system);
-  const pin = pins.find((p) => p.platform === platform && prefix + p.id === agentId);
+  // A previous install stores the checksum in its directory name. Only a
+  // reviewed platform pin can match it. Callers also verify path and contents.
+  const versions = distributions(agentId.slice(prefix.length), platform);
+  const sha = selected?.path ? basename(dirname(selected.path)) : undefined;
+  const pin =
+    (agentId.startsWith(prefix) &&
+      versions.find(
+        (p) => (!selected?.version || p.version === selected.version) && (!sha || p.sha256 === sha),
+      )) ||
+    undefined;
   const item = registry.find((i) => i.id === pin?.id);
   if (!pin || !item || !/^https:\/\//.test(pin.source) || !/^[a-f0-9]{64}$/.test(pin.sha256))
     throw new ServiceError("no_installer");
   return {
     name: item.name,
-    version: item.version,
+    version: pin.version,
+    registryVersions: versions.map((v) => v.version),
     source: pin.source,
     platform,
     integrity: pin.sha256,
@@ -66,7 +80,8 @@ export async function downloadBinary(
   { url, progress, signal }: Parameters<Downloader>[0],
   request = fetch,
 ) {
-  if (!pins.some((p) => p.source === url)) throw new ServiceError("download_failed");
+  if (![...pins, ...previousPins].some((p) => p.source === url))
+    throw new ServiceError("download_failed");
   const init = { signal, credentials: "omit", redirect: "manual" } as const;
   let response = await request(url, init);
   if ([301, 302, 303, 307, 308].includes(response.status)) {

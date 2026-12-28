@@ -1,7 +1,7 @@
 import type { CatalogItem } from "@olivercode/contracts";
 import { vendors } from "../../agents/src/vendors/index.ts";
 import { piFlags } from "../../agents/src/vendors/pi.ts";
-import { pins, registry } from "./registry.ts";
+import { distributions, registry } from "./registry.ts";
 export const prefix = "custom-registry-";
 export function directory(platform: string, source: "registry" | "vendors", query = "") {
   const items: CatalogItem[] =
@@ -14,12 +14,14 @@ export function directory(platform: string, source: "registry" | "vendors", quer
           action: v.script ? ("install" as const) : ("local" as const),
         }))
       : registry.map((item) => {
-          const pin = pins.find((p) => p.platform === platform && p.id === item.id);
+          const versions = distributions(item.id, platform);
+          const pin = versions[0];
           return {
             sourceId: prefix + item.id,
             platform,
             name: item.name,
             version: item.version,
+            registryVersions: pin ? versions.map((p) => p.version) : undefined,
             homepage: item.homepage,
             command: pin ? [pin.file, ...pin.args].join(" ") : item.manual,
             source: pin?.source,

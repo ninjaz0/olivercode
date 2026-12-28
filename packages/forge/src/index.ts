@@ -6,7 +6,9 @@ import {
   ForgeDraft,
   type ForgeDriver,
   ForgePlan,
+  type ForgePull,
   type ForgeReceipt,
+  type ForgeScope,
   forgeLayers,
   type GitHubRequest,
   type GitPushPlan,
@@ -16,6 +18,7 @@ import {
 import { z } from "zod";
 import { check, type Edit, edits, stamp } from "./actions.ts";
 import { createCli } from "./cli.ts";
+import { mergeMessage } from "./credits.ts";
 import { github } from "./github.ts";
 import { links } from "./links.ts";
 import { type Host, local, taskFor } from "./local.ts";
@@ -71,7 +74,12 @@ export async function createForge(options: Host) {
   };
   const tasks = links(host, gh, store, emit);
   const writes = edits(cli, gh, store);
-  const plans = new Plans<{ input: Input<"plan">; transfer?: GitPushPlan }>();
+  const plans = new Plans<{
+    input: Input<"plan">;
+    transfer?: GitPushPlan;
+    copy?: Awaited<ReturnType<typeof projects.prepareCopy>>;
+    replay?: Awaited<ReturnType<typeof projects.prepareReplay>>;
+  }>();
   const preparing = new Map<string, AbortController>();
   let revision = 0,
     closed = false;
@@ -102,7 +110,7 @@ export async function createForge(options: Host) {
       d = snapshot.detail;
     if (d.head !== a.head || d.base !== a.base) fail("stale_plan");
     let taskStamp: unknown;
-    if (a.kind === "copy") {
+    if (a.kind === "copy" || a.kind === "replay") {
       const t = await taskFor(host, a.taskId);
       const target = await projects.target({ taskId: t.taskId });
       if (!match(target.repo, repo)) fail("repo_mismatch");
@@ -114,12 +122,49 @@ export async function createForge(options: Host) {
         fail("stale_plan");
     }
     const items = [];
-    for (const edit of layers(a)) {
-      const value = edit.number === a.number ? snapshot : await gh.read(s, edit.number, signal);
-      check(s, edit, value.detail);
-      items.push({ edit, value });
-    }
+    let replayBranches: string[] | undefined;
+    if (a.kind === "replay") {
+      const bottom = d.stack[0];
+      if (
+        !bottom ||
+        d.stack.at(-1)?.number !== a.number ||
+        d.incomplete.includes("stack") ||
+        bottom.baseBranch !== d.access.defaultBranch ||
+        hash(a.layers.map(version)) !== hash(d.stack.map(version))
+      )
+        fail("invalid_stack");
+      replayBranches = [bottom.baseBranch, ...d.stack.map((x) => x.headBranch)];
+      if (new Set(replayBranches).size !== replayBranches.length) fail("invalid_stack");
+      for (const layer of d.stack) {
+        const value = layer.number === a.number ? snapshot : await gh.read(s, layer.number, signal);
+        const row = value.detail;
+        if (
+          row.state !== "open" ||
+          row.head !== layer.head ||
+          row.base !== layer.base ||
+          row.headBranch !== layer.headBranch ||
+          row.baseBranch !== layer.baseBranch ||
+          row.queued ||
+          row.auto ||
+          row.canPushBack !== "allowed" ||
+          !match(row.source, repo) ||
+          !row.access.abilities.includes("upload") ||
+          !row.access.abilities.includes("deleteBranch")
+        )
+          fail("invalid_stack");
+        items.push({ edit: a, value });
+      }
+    } else
+      for (const edit of layers(a)) {
+        const value = edit.number === a.number ? snapshot : await gh.read(s, edit.number, signal);
+        check(s, edit, value.detail);
+        items.push({ edit, value });
+      }
+    const message = mergeMessage(a, d.body, snapshot.messages);
+    verifyText(message);
     const preview = {
+      replayBranches,
+      mergeMessage: message,
       repo,
       account,
       action: a,
@@ -143,7 +188,7 @@ export async function createForge(options: Host) {
     };
   }
   async function perform(input: Input<"execute">, signal: AbortSignal): Promise<ForgeReceipt> {
-    const { input: stored, transfer } = plans.take(input),
+    const { input: stored, transfer, copy, replay } = plans.take(input),
       { repo, account, action: a } = stored,
       s = { repo, account };
     if (a.kind === "publish" && a.public && !input.confirmPublic) fail("confirmation_required");
@@ -153,8 +198,26 @@ export async function createForge(options: Host) {
     let result: ForgeReceipt;
     if (!("number" in a) && current.local)
       result = await projects.execute(s, a, current.local, input, signal);
-    else if (a.kind === "copy") result = await projects.copy(s, a, signal);
-    else if (current.items) {
+    else if (a.kind === "copy")
+      result = await (copy ?? fail("stale_plan")).apply(input.copyAccess, signal);
+    else if (a.kind === "replay") {
+      if (!input.confirmRewrite) fail("confirmation_required");
+      const results = await (replay ?? fail("stale_plan")).apply(
+        input.copyAccess,
+        signal,
+        async () => {
+          if ((await inspect(stored, signal)).version !== input.version) fail("stale_plan");
+        },
+      );
+      return {
+        layers: results,
+        outcome: results.every((x) => x.outcome === "done")
+          ? "done"
+          : results.some((x) => x.outcome === "unknown")
+            ? "unknown"
+            : "unchanged",
+      };
+    } else if (current.items) {
       const finished: NonNullable<ForgeReceipt["layers"]> = [];
       for (const { edit, value } of current.items) {
         try {
@@ -181,12 +244,34 @@ export async function createForge(options: Host) {
     } else return fail();
     if (result.number && (a.kind === "open" || a.kind === "copy")) {
       const taskId = result.taskId ?? a.taskId;
-      result.linked = await tasks.link({ ...s, number: result.number, taskId }).then(
-        () => true,
-        () => false,
-      );
+      result.linked = await tasks
+        .link(
+          { ...s, number: result.number, taskId },
+          false,
+          undefined,
+          a.kind === "copy" ? a.reviewTask : undefined,
+        )
+        .then(
+          () => true,
+          () => false,
+        );
     }
     return result;
+  }
+  async function associate(s: ForgeScope, taskId: string | undefined, pulls: ForgePull[]) {
+    if (!taskId || !pulls.length) return;
+    try {
+      const target = await projects.target({ taskId });
+      if (!target.branch || !target.repo || !match(target.repo, s.repo)) return;
+      const matching = pulls.filter(
+        (p) => p.state === "open" && match(p.source, s.repo) && p.headBranch === target.branch,
+      );
+      if (matching.length !== 1 || !matching[0]) return;
+      const p = matching[0];
+      await tasks.link({ ...s, number: p.number, taskId }, false, p, undefined, true);
+    } catch {
+      /* Offline/missing task must not block the PR list. */
+    }
   }
   const handlers: Handlers<typeof ForgeApi> = {
     target: projects.target,
@@ -231,9 +316,14 @@ export async function createForge(options: Host) {
       preparing.get(actionId)?.abort();
       return { ok: true };
     },
-    list: (s) => gh.list(s),
+    async list(s) {
+      const result = await gh.list(s);
+      await associate(s, s.taskId, result.pulls);
+      return result;
+    },
     async detail(s) {
       const d = (await gh.read(s, s.number)).detail;
+      await associate(s, s.taskId, [d]);
       tasks.update(s, d);
       return d;
     },
@@ -247,10 +337,26 @@ export async function createForge(options: Host) {
       preparing.set(id, controller);
       try {
         const p = await inspect(input, controller.signal);
+        const copy =
+          input.action.kind === "copy"
+            ? await projects.prepareCopy(input, input.action, p.preview.private, controller.signal)
+            : undefined;
+        const replay =
+          input.action.kind === "replay" &&
+          "replayBranches" in p.preview &&
+          p.preview.replayBranches
+            ? await projects.prepareReplay(
+                input,
+                input.action,
+                p.preview.replayBranches,
+                controller.signal,
+              )
+            : undefined;
         if (controller.signal.aborted) fail("cancelled");
         return ForgePlan.parse({
+          copyConnection: copy?.info ?? replay?.info,
           ...p.preview,
-          ...plans.add({ input, transfer: p.local?.transfer }, p.version),
+          ...plans.add({ input, copy, replay, transfer: p.local?.transfer }, p.version),
         });
       } finally {
         preparing.delete(id);
@@ -280,7 +386,7 @@ export async function createForge(options: Host) {
       return { links: tasks.all() };
     },
     async link(input) {
-      await tasks.link(input, input.remove);
+      await tasks.link(input, input.remove, undefined, input.reviewTask);
       return { ok: true };
     },
     async watch(input) {

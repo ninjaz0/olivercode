@@ -7,6 +7,7 @@ import {
   CopyCleanup,
   CopyDays,
   CopyPlace,
+  GitPreferences,
   NoticePolicy,
   PermissionMode,
   PrepareCommand,
@@ -14,6 +15,7 @@ import {
   ProjectSettings,
   ResponseMode,
   TaskSettings,
+  TextModel,
 } from "./project-settings.ts";
 import { id, none, type ServiceDef } from "./service.ts";
 import { DictationModel, SpeechLanguage, SpeechProvider } from "./speech.ts";
@@ -61,12 +63,8 @@ export function textDay(at: number) {
   const to = date.setDate(date.getDate() + 1);
   return { from, to };
 }
-export const TextModel = z.discriminatedUnion("mode", [
-  z.strictObject({ mode: z.literal("off") }),
-  z.strictObject({ mode: z.literal("cheap") }),
-  z.strictObject({ mode: z.literal("model"), agentId: id, modelId: id }),
-]);
-export type TextModel = z.infer<typeof TextModel>;
+export { TextModel } from "./project-settings.ts";
+
 // Per-device display preferences. Membership, reminders and manual task/group
 // positions stay in the engine. A saved view contains a query, never task rows.
 const grouping = z.enum(["folder", "repository"]);
@@ -136,6 +134,7 @@ export const AppSettings = z.object({
   organizer: Organizer.optional(),
   browser: BrowserSettings.prefault({}),
   browserAccess: BrowserAccess.default("ask"),
+  git: GitPreferences.optional(),
   gitAuthor: z.strictObject({ name: id.max(200), email: id.max(320) }).optional(),
   // Enabling a purpose can send a short excerpt to a model and consume quota.
   textModels: z.partialRecord(TextPurpose, TextModel).default({}),
@@ -274,6 +273,8 @@ export const AppSettings = z.object({
   keepAwake: z.boolean().default(true),
   resumeAfterRestart: z.boolean().default(false),
   resumeInterrupted: z.boolean().default(false),
+  cachePolicy: z.enum(["remind", "off", "auto5m", "auto1h"]).default("off"),
+  compactAfterSchedule: z.boolean().default(false),
   idleCompaction: z.enum(["off", "halfHour", "twoHours"]).default("off"),
   // Only affects a previously queued message when reopening a full conversation.
   // If compaction cannot be confirmed, keep it paused for the user.

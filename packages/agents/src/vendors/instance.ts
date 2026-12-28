@@ -186,6 +186,12 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
           ? (binding) => client.bindTools?.(binding)
           : undefined,
       prompt: (text, attachments) => client.prompt(text, attachments),
+      async stopCommand(toolCallId, id) {
+        return !instance.custom && ((await client.stopCommand?.(toolCallId, id)) ?? false);
+      },
+      async refreshOutput(toolCallId) {
+        if (!instance.custom) await client.refreshOutput?.(toolCallId);
+      },
       async steer(text, attachments) {
         if (instance.custom) throw new AgentError("unsupported");
         await client.steer(text, attachments);

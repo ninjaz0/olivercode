@@ -16,7 +16,7 @@ import { Select } from "./Controls.tsx";
 import { shared, words as w } from "./text.ts";
 import { usePreferences, useRead } from "./useAction.ts";
 
-function modelOptions(agents: AgentStatus[]) {
+export function modelOptions(agents: AgentStatus[]) {
   const options: Array<{ label: string; hint?: string; value: TextModel }> = [
     { label: f.off, value: { mode: "off" } },
     { label: f.cheap, hint: f.cheapHint, value: { mode: "cheap" } },

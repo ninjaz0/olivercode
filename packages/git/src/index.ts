@@ -13,6 +13,7 @@ import {
 } from "@olivercode/contracts";
 import { keyForRoot } from "@olivercode/snapshots";
 import { type Access, connection } from "./access.ts";
+import { autoKey, update } from "./automatic.ts";
 import { applyBranch, branchPlan } from "./branch.ts";
 import { changes, file } from "./changes.ts";
 import { commit, commitPlan, preview } from "./commit.ts";
@@ -21,21 +22,26 @@ import { machineSettings } from "./machine.ts";
 export { desktopMachine } from "./machine.ts";
 
 import { inspect } from "./inspect.ts";
+import { submodules, writingContext } from "./metadata.ts";
 import { candidates, prepare } from "./prepare.ts";
 import { fail, Git, type GitEvent, type Input, same } from "./process.ts";
 import { project } from "./projects.ts";
+import { pullSource } from "./pull.ts";
 import {
   address,
   destination,
+  fetchStart,
   lastUpload,
   push,
   pushPlan,
   pushTarget,
   refresh,
   refreshPlan,
+  startPlan,
   type Transfer,
   verifyUpload,
 } from "./remote.ts";
+import { replaySource } from "./replay.ts";
 import { branches, commits, discover, type Host, type Repo, repository, status } from "./repo.ts";
 import { LocalState } from "./state.ts";
 
@@ -89,7 +95,10 @@ export async function createGit(host: Host) {
   const uploads = new Plans<{ plan: GitPushPlan; access?: Access }>();
   const pins = await realpath(await mkdtemp(join(tmpdir(), "olivercode-hosts-")));
   const connections = new Plans<Awaited<ReturnType<typeof connection>>>();
+  const starts = new Plans<Awaited<ReturnType<typeof startPlan>>>();
+  const attempts = new Map<string, { at: number; skipped?: string; running?: boolean }>();
   const updates = new Plans<Version & { url: string }>();
+  const modules = new Plans<Awaited<ReturnType<typeof submodules>>[number]>();
   const moves = new Plans<GitBranchPlan>();
   const preparation = new Plans<GitPreparation>();
   const refreshed = new Map<string, number>();
@@ -166,7 +175,11 @@ export async function createGit(host: Host) {
   }
   async function report(r: Repo, result: ReturnType<typeof status>) {
     const info = await result;
-    return { ...info, lastUpload: await lastUpload(host, r, info) };
+    return {
+      ...info,
+      autoSkipped: attempts.get(keyForRoot(r.root))?.skipped,
+      lastUpload: await lastUpload(host, r, info),
+    };
   }
   const handlers: Handlers<typeof GitApi> = {
     async connection({ url, actionId }) {
@@ -188,6 +201,44 @@ export async function createGit(host: Host) {
       if (!location) return { kind: "folder" };
       if (!location.allowed) return { kind: "needs_root", root: location.root };
       return read(workDir, (r) => report(r, status(r, refreshed.get(keyForRoot(location.root)))));
+    },
+    async remotes({ workDir }) {
+      const r = await repository(host, git, workDir, true);
+      const remotes = [];
+      for (const [key, urls] of r.settings) {
+        const name = /^remote\.([\w][\w.-]*)\.url$/.exec(key)?.[1];
+        if (!name || urls.length !== 1 || !urls[0]) continue;
+        const dest = await address(host, urls[0]).catch(() => undefined);
+        if (dest) remotes.push({ name, url: dest.url });
+      }
+      return { remotes };
+    },
+    async writingContext(input) {
+      return read(input.workDir, (r) => writingContext(r, input));
+    },
+    async submodules({ workDir }) {
+      const plans = await read(workDir, (r) => submodules(host, r));
+      for (const plan of plans) if (!plan.info.exists) modules.save(workDir, plan.info, plan);
+      return { modules: plans.map((p) => p.info) };
+    },
+    async downloadModule(input) {
+      const { workDir, actionId } = input;
+      const { info, parent, name, empty } = modules.read(input);
+      const verify = async () => {
+        const plans = await read(workDir, (r) => submodules(host, r));
+        if (!plans.some((p) => p.info.version === info.version && !p.info.exists))
+          fail("stale_plan");
+      };
+      return action(actionId, async (transfer) => {
+        transfer.access = await claim(info.url, input.access);
+        await project(host, git, { parent, name, url: info.url, actionId }, transfer, undefined, {
+          commit: info.commit,
+          empty,
+          verify,
+        });
+        emit({ type: "changed", workDir });
+        return { ok: true as const };
+      });
     },
     async branches(input) {
       return read(input.workDir, (r) => branches(r, input));
@@ -315,9 +366,61 @@ export async function createGit(host: Host) {
       );
     },
     async refreshPlan({ workDir }) {
-      const { info } = await refreshPlan(host, await repo(workDir));
+      const r = await repo(workDir),
+        plan = await refreshPlan(host, r);
+      const { info } = plan;
       updates.save(workDir, info, info);
-      return info;
+      return { ...info, autoKey: same(workDir, r.root) ? await autoKey(r, plan) : undefined };
+    },
+    async startPlan({ workDir, remoteRef }) {
+      const r = await repo(workDir);
+      if (!same(workDir, r.root)) fail("needs_root");
+      const plan = await startPlan(host, r, remoteRef);
+      starts.save(workDir, plan.info, plan);
+      return plan.info;
+    },
+    async fetchStart(input) {
+      return action(input.actionId, (transfer) =>
+        write(input.workDir, async (r, verify) => {
+          const plan = starts.read(input);
+          transfer.access = await claim(plan.to.url, input.access);
+          return fetchStart(host, r, plan, transfer, verify);
+        }),
+      );
+    },
+    async autoUpdate({ workDir, background }) {
+      const prefs = host.preferences?.(workDir);
+      if (!prefs?.autoKey) return { result: "off" };
+      const key = keyForRoot(workDir),
+        last = attempts.get(key);
+      const minutes = background ? (prefs.backgroundInterval ?? 30) : (prefs.interval ?? 5);
+      if (last && (last.running || Date.now() - last.at < minutes * 60000))
+        return { result: "waiting" };
+      attempts.set(key, { at: Date.now(), running: true });
+      let result = "git_failed";
+      try {
+        result = await action(randomUUID(), (transfer) =>
+          write(workDir, async (r, verify) => {
+            if (!same(r.root, workDir)) fail("needs_root");
+            return update(host, r, transfer, pins, verify);
+          }),
+        );
+        refreshed.set(key, Date.now());
+      } catch (e) {
+        result =
+          e instanceof ServiceError
+            ? e.code
+            : e instanceof Error && e.message === "project_busy"
+              ? "project_busy"
+              : "git_failed";
+      } finally {
+        attempts.set(key, {
+          at: Date.now(),
+          skipped: ["updated", "up_to_date"].includes(result) ? undefined : result,
+        });
+        emit({ type: "changed", workDir });
+      }
+      return { result };
     },
     async refresh(input) {
       return action(input.actionId, (transfer) =>
@@ -327,6 +430,7 @@ export async function createGit(host: Host) {
           await refresh(host, r, plan.version, transfer, verify);
           const now = Date.now();
           refreshed.set(keyForRoot(r.root), now);
+          attempts.set(keyForRoot(r.root), { at: now });
           return report(r, status(r, now));
         }),
       );
@@ -338,7 +442,7 @@ export async function createGit(host: Host) {
     },
     async applyBranch(input) {
       return write(input.workDir, (r, verify) =>
-        report(r, applyBranch(host, r, moves.read(input), verify)),
+        report(r, applyBranch(host, r, moves.read(input), verify, input.confirmUnmerged)),
       );
     },
     async create(input) {
@@ -401,6 +505,8 @@ export async function createGit(host: Host) {
   for (const key of Object.keys(handlers) as (keyof typeof handlers)[]) wrap(key);
   return {
     handlers,
+    preparePull: pullSource(host, git, pins),
+    prepareReplay: replaySource(host, git, pins),
     setupCopy,
     subscribe(listener: (event: GitEvent) => void) {
       listeners.add(listener);
@@ -415,5 +521,9 @@ export async function createGit(host: Host) {
       await rm(pins, { recursive: true, force: true, maxRetries: 3 });
       await rm(home, { recursive: true, force: true, maxRetries: 3 });
     },
-  } satisfies Service<typeof GitApi> & { setupCopy: typeof setupCopy };
+  } satisfies Service<typeof GitApi> & {
+    setupCopy: typeof setupCopy;
+    preparePull: ReturnType<typeof pullSource>;
+    prepareReplay: ReturnType<typeof replaySource>;
+  };
 }

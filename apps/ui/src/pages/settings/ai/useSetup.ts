@@ -14,6 +14,7 @@ import {
   type Failure,
   type LoginMethod,
   loggingIn,
+  loginMethod,
   useLogins,
 } from "./login.ts";
 import { copy, problem } from "./text.ts";
@@ -51,6 +52,9 @@ export function useSetup() {
   const [loadError, setLoadError] = useState("");
   const [localErrors, setErrors] = useState(new Map<string, string>());
   const [localBusy, setBusy] = useState(new Map<string, string>());
+  const batch = useRef<AbortController | undefined>(undefined);
+  const [batchActive, setBatchActive] = useState(false);
+  const batchRuns = useRef(new Set<string>());
   const pending = useRef(new Set<string>());
   const error = useCallback((id: string, text: string) => {
     setErrors((before) => new Map(before).set(id, text));
@@ -179,18 +183,21 @@ export function useSetup() {
       if (phase === "starting" || phase === "cancelled") error(id, "");
       if (phase === "done") {
         logins.clear(id);
-        void perform(id, "inspect");
+        if (!batchRuns.current.delete(event.runId)) void perform(id, "inspect");
       }
     });
     return () => {
       alive = false;
+      batch.current?.abort();
       unsubscribe();
     };
   }, [setup, load, perform, error, logins]);
 
-  async function install(items: SetupAgent[], plans: { planId?: string }[]) {
+  async function install(items: SetupAgent[], plans: { planId?: string }[], signal?: AbortSignal) {
     for (const [index, { agentId }] of items.entries()) {
+      if (signal?.aborted) return false;
       const runId = crypto.randomUUID();
+      if (signal) batchRuns.current.add(runId);
       const event: InstallProgress = { type: "install", agentId, runId, phase: "starting" };
       setInstalls((before) => new Map(before).set(agentId, event));
       try {
@@ -208,8 +215,48 @@ export function useSetup() {
               ? before
               : new Map(before).set(agentId, problem(e, copy.failedInstall)),
           );
-        break;
+        batchRuns.current.delete(runId);
+        return false;
       }
+    }
+    return true;
+  }
+  async function setupBatch(items: SetupAgent[], plans: { planId?: string }[]) {
+    if (batch.current) return;
+    const control = new AbortController();
+    const { signal } = control;
+    batch.current = control;
+    setBatchActive(true);
+    try {
+      // Finish all approved installs before waiting for a person to log in.
+      if (!(await install(items, plans, signal)) || signal.aborted) return;
+      for (const { agentId: id } of items) {
+        if (signal.aborted) return;
+        try {
+          const agent = (await setup.status({})).agents.find((a) => a.agentId === id);
+          if (signal.aborted) return;
+          if (!agent?.enabled || agent.state !== "ready") continue;
+          if (!(await inspect(agent)) || signal.aborted) return;
+          const result = await engine.request({ type: "agents" });
+          if (signal.aborted || result.type !== "agents") return;
+          const status = result.agents.find((a) => a.status.agentId === id)?.status;
+          if (usable(agent, status)) continue;
+          const method = loginMethod(agent.terminalLogin, status, agent.loginMethod);
+          if (!method || status?.installed === false) {
+            error(id, copy.failedInspect);
+            return;
+          }
+          if ([...logins.get().values()].some(loggingIn)) return;
+          startLogin(id, method);
+          if (!(await logins.wait(id, signal))) return;
+        } catch {
+          error(id, copy.failedInspect);
+          return;
+        }
+      }
+    } finally {
+      batch.current = undefined;
+      setBatchActive(false);
     }
   }
   const configure = async (input: Parameters<typeof setup.configure>[0]) => {
@@ -285,6 +332,9 @@ export function useSetup() {
     perform,
     inspect,
     install,
+    batchActive,
+    setupBatch,
+    endBatch: () => batch.current?.abort(),
     configure,
   };
 }

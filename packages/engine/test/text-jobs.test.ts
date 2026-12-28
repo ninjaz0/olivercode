@@ -222,3 +222,24 @@ test("旧版共享限额按当日真实调用拆分，用完一种不占另一�
   assert.ok(allowed.type === "generate_text" && allowed.source === "model");
   assert.equal(trace(f.agentDir).filter((x) => x === "prompt").length, 1);
 });
+
+test("项目文案模型覆盖全局，保留项目助手限制和本地回退", async (t) => {
+  let app = AppSettings.parse({});
+  const f = await fixture(
+    t,
+    { turns: [], readTurn: [{ op: "text", text: "修复导航" }] },
+    3,
+    undefined,
+    { appSettings: () => app },
+  );
+  const { projectDir } = f;
+  app = AppSettings.parse({ projectSettings: { [projectDir]: { git: { writer: model } } } });
+  const result = await f.send({ ...request, projectDir });
+  assert.ok(result.type === "generate_text" && result.source === "model");
+  app = AppSettings.parse({ ...app, projectAllowedAgents: { [projectDir]: [] } });
+  const blocked = await f.send({ ...request, projectDir, requestId: "2" });
+  assert.ok(blocked.type === "generate_text" && blocked.source === "local");
+  const other = await f.send({ ...request, projectDir: join(projectDir, "other"), requestId: "3" });
+  assert.ok(other.type === "generate_text" && other.source === "local");
+  assert.equal(trace(f.agentDir).filter((x) => x === "prompt").length, 1);
+});

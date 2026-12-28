@@ -281,6 +281,24 @@ export function usePreferenceGroups(
           previousAgent && !compact ? w.noCompact : w.compactHint,
         ),
         choice(
+          "对话缓存快过期时",
+          s.cachePolicy,
+          [
+            ["off", "不提醒"],
+            ["remind", "提醒我"],
+            ["auto5m", "自动精简（5 分钟的缓存）"],
+            ["auto1h", "自动精简（1 小时的缓存）"],
+          ],
+          (v) => void save({ cachePolicy: v }),
+          "只对 Claude 有用。缓存过期后接着聊会多用额度，提前精简也会用一点。时间是估算的。",
+        ),
+        toggle(
+          "定时续聊后自动精简",
+          s.compactAfterSchedule,
+          (v) => void save({ compactAfterSchedule: v }),
+          "仅限支持精简且沿用原会话的任务，会用额度。",
+        ),
+        choice(
           w.idleCompaction,
           s.idleCompaction,
           [

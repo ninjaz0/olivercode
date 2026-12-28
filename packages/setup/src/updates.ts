@@ -79,6 +79,21 @@ export async function checkVersion(
   receipt?: string,
   busy = false,
 ): Promise<SetupAgent> {
+  const latestPin = agent.registryVersions?.[0];
+  if (latestPin) {
+    const available = latestPin !== agent.version;
+    return {
+      ...agent,
+      latestVersion: latestPin,
+      update: {
+        owner: "registry",
+        state: available ? "available" : "current",
+        checkedAt: Date.now(),
+        source: "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+        canUpdate: available && !busy && agent.enabled && agent.state === "ready",
+      },
+    };
+  }
   const driver = agent.driverId ?? agent.agentId;
   const source = feeds.get(driver);
   const vendor = vendors.find((v) => v.id === driver);

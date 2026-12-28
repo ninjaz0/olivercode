@@ -15,7 +15,7 @@ export const target = z.discriminatedUnion("page", [
     citation: Citation.optional(),
     find: z.boolean().optional(),
     search: z.string().max(4096).optional(),
-    open: z.enum(["context", "swap", "rewind", "undo", "putBack"]).optional(),
+    open: z.enum(["context", "swap", "rewind", "undo", "putBack", "taskTools"]).optional(),
     filePosition: z
       .object({ line: z.int().nonnegative(), column: z.int().nonnegative() })
       .optional(),

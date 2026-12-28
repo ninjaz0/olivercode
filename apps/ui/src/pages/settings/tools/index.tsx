@@ -8,7 +8,7 @@ import type {
 } from "@olivercode/contracts";
 import { useEffect, useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
-import { useRoute } from "../../../app/route.ts";
+import { go, useRoute } from "../../../app/route.ts";
 import { useApp } from "../../../app/store.ts";
 import { Button, Icon, IconButton, Spinner } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
@@ -16,7 +16,7 @@ import { openAsTool } from "../../tools/openAsTool.ts";
 import { row, Select, toggle } from "../Controls.tsx";
 import { baseName } from "../operations.ts";
 import { Editor } from "./Editor.tsx";
-import { type Key, type Manage, scopeFor, useManage } from "./model.ts";
+import { type Key, keyOf, type Manage, scopeFor, useManage } from "./model.ts";
 import { ServerDetails, ServerRow } from "./Server.tsx";
 import { Switch } from "./Switch.tsx";
 import { builtinNames, w } from "./text.ts";
@@ -75,7 +75,32 @@ type Layer =
   | { type: "edit"; server?: ConnectServer; candidate?: ConnectCandidate }
   | { type: "server"; key: Key }
   | { type: "skill"; skill: SkillDescriptor };
-function Content({ context }: { context: ConnectContext }) {
+export function TaskSwitches({
+  task,
+  close,
+}: {
+  task: Required<ConnectContext>;
+  close: () => void;
+}) {
+  const [context] = useState(() => ({ taskId: task.taskId, projectDir: task.projectDir }));
+  return (
+    <Sheet label={w.taskSettings} width={520} onClose={close} className="oc-connect-sheet">
+      <div className="f">
+        <b>{w.taskSettings}</b>
+        <span className="sp" />
+        <span className="k3 t12">{w.next}</span>
+        <Button size="sm" onClick={close}>
+          {w.done}
+        </Button>
+      </div>
+      <Content context={context} taskOnly />
+      <Button size="sm" onClick={() => go({ page: "settings", section: "mcp" })}>
+        在主窗口管理工具
+      </Button>
+    </Sheet>
+  );
+}
+function Content({ context, taskOnly }: { context: ConnectContext; taskOnly?: boolean }) {
   const { shell, connect: api } = useClient();
   const manage = useManage(api, context);
   const { busy, act } = manage;
@@ -125,6 +150,87 @@ function Content({ context }: { context: ConnectContext }) {
     );
   const { status, skills } = data;
   const { servers, preferences: prefs, builtins } = status;
+  if (taskOnly)
+    return (
+      <fieldset className="oc-connect" disabled={busy}>
+        {servers.map((s) => (
+          <div key={s.serverId} className="gp">
+            <div className="sr">
+              <bdi>{s.draft.name}</bdi>
+              <span className="v">
+                {!s.tools.length || s.changed ? (
+                  <small>{s.changed ? w.changed : w.untested}</small>
+                ) : (
+                  <Switch
+                    label={s.draft.name}
+                    value={s}
+                    target={{ kind: "server", ...keyOf(s) }}
+                    manage={manage}
+                  />
+                )}
+              </span>
+            </div>
+            {s.enabled &&
+              s.tools.map((t) => (
+                <div className="sr" key={t.name}>
+                  <bdi>{t.name}</bdi>
+                  <span className="v">
+                    <Switch
+                      label={t.name}
+                      value={t}
+                      target={{ kind: "server", ...keyOf(s), tool: t.name }}
+                      manage={manage}
+                    />
+                  </span>
+                </div>
+              ))}
+          </div>
+        ))}
+        {skills.length > 0 && (
+          <>
+            <h5>{w.skills}</h5>
+            <div className="gp">
+              {skills.map((s) => (
+                <div className="sr" key={s.skillId}>
+                  <span>
+                    <bdi>{s.name}</bdi>
+                    <small>{s.source}</small>
+                  </span>
+                  <span className="v">
+                    {s.control === "disabled" ? (
+                      w.disabled
+                    ) : (
+                      <Switch
+                        label={s.name}
+                        value={s}
+                        target={{ kind: "skill", name: s.name }}
+                        manage={manage}
+                      />
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+        <h5>{w.builtins}</h5>
+        <div className="gp">
+          {builtins.map((b) => (
+            <div className="sr" key={b.name}>
+              <span>{builtinNames[b.name] ?? b.name}</span>
+              <span className="v">
+                <Switch
+                  label={b.name}
+                  value={b}
+                  target={{ kind: "builtin", name: b.name }}
+                  manage={manage}
+                />
+              </span>
+            </div>
+          ))}
+        </div>
+      </fieldset>
+    );
   const server =
     layer?.type === "server"
       ? servers.find((s) => s.serverId === layer.key.serverId && s.version === layer.key.version)

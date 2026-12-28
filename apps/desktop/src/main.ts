@@ -180,7 +180,7 @@ async function start() {
   });
   detached = children;
   function publish(push: Push) {
-    if (!replacing) children.push(push);
+    if (!replacing && children.push(push)) return;
     // Crash recovery replays events into the same document. Mode changes must
     // keep the new database's events away from the previous document.
     if (!replacing && !win.isDestroyed() && win.webContents.getURL() === home)

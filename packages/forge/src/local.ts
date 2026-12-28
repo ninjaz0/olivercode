@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { promisify } from "node:util";
+import { lstat, readFile, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type {
   EnginePort,
   ForgeAction,
@@ -15,10 +13,12 @@ import type {
   GitPushPlan,
   Handlers,
 } from "@olivercode/contracts";
+import type { createGit } from "@olivercode/git";
 import { z } from "zod";
 import { once } from "./actions.ts";
 import type { Cli, CliOptions } from "./cli.ts";
 import { type GitHub, obj, root } from "./github.ts";
+import { trusted } from "./install.ts";
 import {
   addressRepo,
   codeOf,
@@ -37,6 +37,8 @@ export interface Host extends CliOptions {
   engine: EnginePort;
   git: Handlers<typeof GitApi>;
   gitPath: string;
+  prepareReplay?: Awaited<ReturnType<typeof createGit>>["prepareReplay"];
+  preparePull: Awaited<ReturnType<typeof createGit>>["preparePull"];
   isTrusted: (dir: string) => Promise<boolean>;
   exclusive: <T>(root: string, fn: () => Promise<T>) => Promise<T>;
   // Local bare repositories in integration tests only. Never part of IPC.
@@ -45,7 +47,6 @@ export interface Host extends CliOptions {
 type Local = Exclude<ForgeAction, { number: number }>;
 type Preview = Omit<ForgePlan, "planId" | "expiresAt" | "version">;
 const receipt = z.object({ id: z.string(), private: z.boolean() });
-const command = promisify(execFile);
 const cap = 1000;
 const url = (s: ForgeScope) => `https://${s.repo.host}/${s.repo.owner}/${s.repo.name}.git`;
 export async function taskFor(host: Host, taskId: string) {
@@ -358,6 +359,7 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
                 head: preview.branch,
                 base: a.baseBranch,
                 draft: a.draft,
+                maintainer_can_modify: a.maintainers,
               },
               "POST",
               signal,
@@ -436,112 +438,83 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
       signal.removeEventListener("abort", stop);
     }
   }
-  async function copy(
+  async function prepareCopy(
     s: ForgeScope,
     a: Extract<ForgeAction, { kind: "copy" }>,
+    isPrivate: boolean,
     signal: AbortSignal,
-  ): Promise<ForgeReceipt> {
+  ) {
     const { projectDir } = await taskFor(host, a.taskId);
-    const base = `oc-pr-${a.number}-${a.head.slice(0, 10)}-${randomUUID().slice(0, 8)}`;
-    // Fetch a numeric pull ref in an empty bare repository, never in a checkout.
-    // Only import a matching commit. Never use a source branch name from the network.
-    await host.exclusive(projectDir, async () => {
-      const meta = join(projectDir, ".git"),
-        objects = join(meta, "objects");
-      for (const folder of [meta, objects, join(meta, "refs", "heads")])
-        if ((await realpath(folder)) !== folder) fail("unsafe_config");
-      const scratch = await mkdtemp(join(host.dir, "fetch-"));
-      try {
-        const env = {
-          HOME: scratch,
-          USERPROFILE: scratch,
-          SystemRoot: host.env.SystemRoot,
-          PATH: dirname(host.gitPath),
-          GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: join(scratch, "empty"),
-          GIT_TERMINAL_PROMPT: "0",
-          GIT_NO_REPLACE_OBJECTS: "1",
-          GIT_ALLOW_PROTOCOL: host.fake && host.fixture ? "file" : "https",
-        };
-        const run = (cwd: string, args: string[], shared = false) =>
-          command(
-            host.gitPath,
-            [
-              "-c",
-              "credential.helper=",
-              "-c",
-              "http.followRedirects=false",
-              "-c",
-              `core.hooksPath=${join(scratch, "empty-hooks")}`,
-              "-c",
-              "core.fsmonitor=false",
-              "-c",
-              "fetch.fsckObjects=true",
-              ...args,
-            ],
-            {
-              cwd,
-              env: shared ? { ...env, GIT_OBJECT_DIRECTORY: objects } : env,
-              signal,
-              timeout: 180000,
-              windowsHide: true,
-            },
-          );
-        await run(scratch, ["init", "--bare", "--template="]);
-        const available = await run(scratch, ["cat-file", "-t", a.head], true).then(
-          (x) => x.stdout.trim() === "commit",
-          () => false,
-        );
-        if (!available) {
-          await run(
-            scratch,
-            [
-              "fetch",
-              "--no-tags",
-              "--no-recurse-submodules",
-              "--",
-              address(s),
-              `refs/pull/${a.number}/head:refs/heads/source`,
-            ],
-            true,
-          );
-          if (
-            (await run(scratch, ["rev-parse", "refs/heads/source"], true)).stdout.trim() !== a.head
-          )
-            fail("stale_plan");
+    const githubCli =
+      isPrivate && !host.fake && !host.simulate
+        ? await trusted(host.dir, host.projects, host.env)
+        : undefined;
+    const source = await host.preparePull(
+      {
+        projectDir,
+        head: a.head,
+        number: a.number,
+        url: address(s),
+        private: isPrivate,
+        githubCli,
+      },
+      signal,
+    );
+    return {
+      info: source.info,
+      async apply(
+        access: Input<"execute">["copyAccess"],
+        signal: AbortSignal,
+      ): Promise<ForgeReceipt> {
+        try {
+          await source.bring(access, signal);
+        } catch (error) {
+          if (signal.aborted) fail("cancelled");
+          if (codeOf(error) === "remote_failed") fail("fetch_failed");
+          throw error;
         }
         const now = await gh.inspect(s, a.number, signal);
-        if (
-          now.item.head !== a.head ||
-          now.item.base !== a.base ||
-          !(await host.isTrusted(projectDir))
-        )
+        const task = await taskFor(host, a.taskId);
+        if (now.item.head !== a.head || now.item.base !== a.base || task.projectDir !== projectDir)
           fail("stale_plan");
-        await run(projectDir, [
-          "update-ref",
-          "--no-deref",
-          `refs/heads/${base}`,
-          a.head,
-          "0".repeat(40),
-        ]);
-      } catch (e) {
         if (signal.aborted) fail("cancelled");
-        if (codeOf(e) === "stale_plan") throw e;
-        fail("fetch_failed");
-      } finally {
-        await rm(scratch, { recursive: true, force: true, maxRetries: 2 });
-      }
-    });
-    const taskId = randomUUID();
-    const r = await engine.request({
-      type: "branch",
-      commandId: randomUUID(),
-      newTaskId: taskId,
-      taskId: a.taskId,
-      copy: { base },
-    });
-    if (r.type !== "receipt" || r.status !== "done") fail("copy_failed");
-    return { outcome: "copied", taskId, number: a.number };
+        const taskId = randomUUID();
+        const r = await engine.request({
+          type: "branch",
+          commandId: randomUUID(),
+          newTaskId: taskId,
+          taskId: a.taskId,
+          copy: { base: `PR-${a.number}`, baseCommit: a.head },
+        });
+        if (r.type !== "receipt" || r.status !== "done") fail("copy_failed");
+        return { outcome: "copied", taskId, number: a.number };
+      },
+    };
   }
-  return { target, prepare, execute, copy };
+  async function prepareReplay(
+    s: ForgeScope,
+    a: Extract<ForgeAction, { kind: "replay" }>,
+    branches: string[],
+    signal: AbortSignal,
+  ) {
+    const { projectDir } = await taskFor(host, a.taskId);
+    const githubCli =
+      !host.fake && !host.simulate ? await trusted(host.dir, host.projects, host.env) : undefined;
+    const first = a.layers[0] ?? fail("invalid_stack");
+    return (host.prepareReplay ?? fail("unsupported"))(
+      {
+        projectDir,
+        url: address(s),
+        base: first.base,
+        baseBranch: branches[0] ?? fail("invalid_stack"),
+        layers: a.layers.map((x, i) => ({
+          ...x,
+          branch: branches[i + 1] ?? fail("invalid_stack"),
+        })),
+        githubCli,
+      },
+      signal,
+    );
+  }
+  return { target, prepare, execute, prepareCopy, prepareReplay };
 }

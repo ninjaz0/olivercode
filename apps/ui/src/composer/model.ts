@@ -96,7 +96,7 @@ export function firstMockMenu(client: AppClient) {
 }
 export function triggerAt(text: string, cursor: number) {
   const start = text.slice(0, cursor);
-  const m = /(?:^|\s)([@/$:])([^@/\s]*)$/u.exec(start);
+  const m = /(?:^|\s)([@/$:#])([^@/\s]*)$/u.exec(start);
   if (!m || m[2] === undefined || (m[1] === "/" && start.trimStart()[0] !== "/")) return;
   return { symbol: m[1], query: m[2], from: cursor - m[2].length - 1, to: cursor };
 }

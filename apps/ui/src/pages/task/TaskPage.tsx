@@ -16,6 +16,7 @@ import { BrowserActivity } from "../../panels/WebPanel/Activity.tsx";
 import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { useKeys } from "../../shortcuts/useKeys.ts";
 import { TaskLink } from "../pr/shared.tsx";
+import { TaskSwitches } from "../settings/tools";
 import { TurnNotice } from "./Backup.tsx";
 import { ReturnConclusion } from "./Branches.tsx";
 import { ContextSheet } from "./ContextSheet.tsx";
@@ -293,6 +294,9 @@ function Workspace({ task }: { task: Task }) {
         ) : (
           <Right {...{ task, turn, summary, panel, path }} />
         ))}
+      {route.page === "task" && open === "taskTools" && (
+        <TaskSwitches task={task} close={() => go({ ...route, open: undefined })} />
+      )}
       {open === "context" && <ContextSheet key={task.turnId} task={task} />}
       {inline && <InlinePanel {...inline} task={task} close={() => setInline(undefined)} />}
       {rewind && <Rewind task={task} entry={rewind} close={() => setRewind(undefined)} />}

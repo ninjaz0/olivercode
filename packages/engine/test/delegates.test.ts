@@ -13,6 +13,7 @@ import {
 } from "@olivercode/contracts";
 import { type Script, testingAgent, testingLaunch, trace } from "@olivercode/testing-agent";
 import { instanceFactory } from "../../agents/src/vendors/instance.ts";
+import type { EngineOptions } from "../src/index.ts";
 import { Secrets } from "../src/secrets.ts";
 import { fixture, temporary } from "./fixture.ts";
 
@@ -31,10 +32,12 @@ async function setup(
   parent: Script,
   helper: Script = { turns: [[{ op: "text", text: "不可信的结果" }]] },
   resumeAfterRestart = false,
+  gateway?: EngineOptions["gateway"],
 ) {
   const temp = temporary(t);
   const f = await fixture(t, { ...parent, mcp: true }, 3, temp, {
     mcp,
+    gateway,
     resumeAfterRestart: () => resumeAfterRestart,
     compactQueueOnRestart: () => resumeAfterRestart,
     agents: new Map([
@@ -328,10 +331,17 @@ test("取消信任会关闭管道、取消密钥请求、停止排队的帮手�
   await assert.rejects(f.create("again"), /untrusted_project/);
 });
 
-test("自动通知即使主任务原来全部允许也必须请用户同意，不得再派人或索要密钥", async (t) => {
-  const { f, approve } = await setup(t, {
-    turns: [[delegate], [delegate, secret, { op: "permission" }]],
-  });
+test("帮手提问的通知即使主任务全部不问也不能自动批准、再派人或索要密钥", async (t) => {
+  const { f, approve } = await setup(
+    t,
+    {
+      turns: [
+        [{ ...delegate, args: { ...delegate.args, copy: true } }],
+        [delegate, secret, { op: "permission" }],
+      ],
+    },
+    { turns: [[{ op: "question" }]] },
+  );
   await f.create();
   await f.send({ type: "set_permission", permission: "all", taskId: "t", commandId: "all" });
   await approve();
@@ -347,6 +357,81 @@ test("自动通知即使主任务原来全部允许也必须请用户同意，�
   assert.ok(trace(f.agentDir).includes("mcp request_secret denied"));
   await f.send({ type: "stop", taskId: "t", commandId: "stop" });
 });
+
+for (const permission of ["all", "ask"] as const)
+  test(`帮手完成后正常使用外接工具、交付和写文件，${permission === "all" ? "全部不问自动完成" : "每次都问等待用户"}`, async (t) => {
+    const starts: string[] = [];
+    const handled: string[] = [];
+    const { f, approve } = await setup(
+      t,
+      {
+        turns: [
+          [delegate],
+          [
+            { op: "mcp", name: "tool_search", args: { query: "订单" } },
+            { op: "mcp", name: "app", args: { name: "send_to_user", args: { text: "正在汇总" } } },
+            { op: "permission", kind: "edit", title: "写入汇总文件" },
+            { op: "write", name: "汇总.txt", text: "核对完成" },
+          ],
+        ],
+      },
+      undefined,
+      false,
+      {
+        onInvalidate: () => () => {},
+        bind(task, _signal, canCall) {
+          return {
+            menu: { gateway: canCall },
+            start() {
+              starts.push(task.turnId);
+            },
+            async handle() {
+              handled.push(task.turnId);
+              return { items: [] };
+            },
+            async close() {},
+          };
+        },
+      },
+    );
+    await f.send({
+      type: "create",
+      permission,
+      taskId: "t",
+      projectDir: f.projectDir,
+      agentId: "test",
+      commandId: randomUUID(),
+      text: "派帮手检查后写汇总",
+    });
+    await approve();
+    const file = join(f.projectDir, "汇总.txt");
+    if (permission === "ask") {
+      const r = await f.wait("awaiting_approval");
+      const entry = r.entries.find((e) => e.kind === "approval" && e.approval.status === "pending");
+      assert.ok(entry?.kind === "approval");
+      assert.equal(entry.approval.title, "写入汇总文件");
+      assert.ok(!existsSync(file));
+      await f.send({
+        type: "approve",
+        taskId: "t",
+        commandId: randomUUID(),
+        requestId: entry.approval.requestId,
+        optionId: "allow:1",
+      });
+    }
+    await settled(t, f, 2);
+    const { turns, entries } = await f.conversation();
+    const last = turns[1];
+    assert.ok(last?.helperNotice);
+    assert.ok(starts.includes(last.turnId));
+    assert.deepEqual(handled, [last.turnId]);
+    assert.ok(entries.some((e) => e.kind === "message" && e.text === "正在汇总"));
+    const card = entries.find((e) => e.kind === "approval" && e.turnId === last.turnId);
+    assert.ok(card?.kind === "approval");
+    assert.equal(card.approval.status, "answered");
+    assert.equal(!!card.approval.automatic, permission === "all");
+    assert.equal(readFileSync(file, "utf8"), "核对完成");
+  });
 
 test("用户在通知轮启动时先回答，已答的题不会再发送给上层 AI", async (t) => {
   const { f, approve } = await setup(

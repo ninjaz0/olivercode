@@ -19,11 +19,13 @@ export const SetupModel = ModelChoice.extend({
 });
 export type SetupModel = z.infer<typeof SetupModel>;
 export const UpdatePreferences = z.strictObject({
+  automatic: z.boolean().optional(),
   notify: z.boolean(),
   minutes: z.union([z.literal(5), z.literal(30), z.literal(60)]),
 });
 export type UpdatePreferences = z.infer<typeof UpdatePreferences>;
 export const CatalogItem = z.object({
+  registryVersions: z.array(id).optional(),
   sourceId: id,
   name: text,
   homepage: z.url(),
@@ -35,12 +37,25 @@ export const CatalogItem = z.object({
   action: z.enum(["local", "install", "manual", "unsupported"]),
 });
 export type CatalogItem = z.infer<typeof CatalogItem>;
+// Native names only. These values are never interpreted as command lines or file paths.
+const vendorName = z.string().regex(/^[\p{L}\p{N}_][\p{L}\p{N}._-]*$/u);
+const skillName = z.string().regex(/^[\p{L}\p{N}_][\p{L}\p{N}._:-]*$/u);
+export const VendorPreferences = z.strictObject({
+  disabledTools: z.array(vendorName).optional(),
+  disabledServers: z.array(vendorName).optional(),
+  disabledSkills: z.array(skillName).optional(),
+  chrome: z.boolean().optional(),
+  agent: vendorName.optional(),
+});
+export type VendorPreferences = z.infer<typeof VendorPreferences>;
 const preferences = {
+  vendor: VendorPreferences.optional(),
   color: z.enum(["blue", "green", "orange", "purple", "gray"]).optional(),
   timeoutSeconds: z.int().min(5).max(600).optional(),
   loginMethod: id.optional(),
 };
 export const SetupAgent = z.object({
+  registryVersions: z.array(id).optional(),
   ...preferences,
   agentId: id,
   name: z.string(),
@@ -144,7 +159,7 @@ export const SetupApi = {
     updatePreferences: { input: UpdatePreferences, output: UpdatePreferences },
     // What `install` would run, for "看看会运行什么".
     installPlan: {
-      input: agent.extend({ planId: id.optional() }),
+      input: agent.extend({ planId: id.optional(), version: id.optional() }),
       output: z.object({
         command: z.string(),
         source: z.url(),
@@ -187,7 +202,7 @@ export const SetupApi = {
       }),
       output: SetupAgent,
     },
-    removeCustom: { input: agent, output: done },
+    removeCustom: { input: agent.extend({ removeVersion: id.optional() }), output: done },
     test: {
       input: agent.extend({
         // A draft can be probed without first saving or enabling it.

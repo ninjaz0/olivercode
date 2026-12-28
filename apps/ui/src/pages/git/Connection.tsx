@@ -7,10 +7,15 @@ import { clean, version } from "./shared.tsx";
 import { gitText as t } from "./text.ts";
 
 type Choice = "once" | "remember" | "anonymous" | "saved";
-export function useConnection(url: string, busy: boolean) {
+export function useConnection(url: string, busy: boolean, offered?: GitConnection) {
   const { git } = useClient();
   const [state, set] = useState<{ url: string; plan: GitConnection; choice?: Choice }>();
-  const current = state?.url === url ? state : undefined;
+  const current =
+    state?.url === url
+      ? state
+      : offered?.helper && !offered.approved
+        ? { url, plan: offered, choice: undefined }
+        : undefined;
   const plan = current?.plan;
   const keys = plan && githubKeys(plan);
   const reset = () => set(undefined);
@@ -18,7 +23,7 @@ export function useConnection(url: string, busy: boolean) {
     reset,
     blocked: !!current && !current.choice,
     async ask(actionId: string) {
-      const info = plan ?? (await git.connection({ url, actionId }));
+      const info = plan ?? offered ?? (await git.connection({ url, actionId }));
       if (githubKeys(info) === "mismatch") {
         set({ url, plan: info });
         return null;

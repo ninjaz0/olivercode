@@ -79,3 +79,115 @@ test("任务窗口只转发自己的终端，其他服务默认关闭", async ()
     true,
   );
 });
+test("独立窗口只操作当前任务的密钥、浏览器和工具，不能改项目规则", async () => {
+  const run = async () => true;
+  for (const service of ["secrets", "shell", "connect"] as const) {
+    const methods =
+      service === "secrets"
+        ? ["submit", "decline"]
+        : service === "shell"
+          ? ["previewAnswer", "previewPending"]
+          : ["showApp"];
+    for (const method of methods) {
+      assert.ok(await scope.call({ service, method, input: { taskId: "a" } }, run));
+      await assert.rejects(scope.call({ service, method, input: { taskId: "b" } }, run));
+    }
+  }
+  for (const method of ["status", "skills", "change", "expand"]) {
+    for (const context of [
+      { projectDir: "/a", taskId: "a" },
+      { projectDir: "/a" },
+      { projectDir: "/b", taskId: "a" },
+      { projectDir: "/a", taskId: "b" },
+    ]) {
+      const exec = scope.call(
+        {
+          service: "connect",
+          method,
+          input: ["change", "expand"].includes(method) ? { context } : context,
+        },
+        run,
+      );
+      if (context.taskId === "a" && context.projectDir === "/a") assert.ok(await exec);
+      else await assert.rejects(exec);
+    }
+  }
+  assert.ok(await scope.call({ service: "tools", method: "list", input: {} }, run));
+  await assert.rejects(scope.call({ service: "tools", method: "save", input: {} }, run));
+  assert.equal(
+    scope.push({ service: "shell", event: { type: "browser", taskId: "b" } }),
+    undefined,
+  );
+  assert.ok(scope.push({ service: "shell", event: { type: "browser", taskId: "a" } }));
+});
+test("独立窗口隔离录音、临时文字和朗读，关闭时仅释放自己的会话", async () => {
+  const a = new Scope("a", tasks, new Map());
+  const b = new Scope("b", tasks, new Map());
+  const calls: { method: string; input: unknown }[] = [];
+  const dispatch = async (c: { method: string; input: unknown }) => {
+    calls.push(c);
+    return c.method === "finish" ? { recording: { clipId: "mine" } } : {};
+  };
+  const record = {
+    service: "speech",
+    method: "start",
+    input: { sessionId: "same", taskId: "a" },
+  } as const;
+  await assert.rejects(b.call(record, dispatch));
+  await a.call(record, dispatch);
+  assert.ok(calls[0]);
+  const { sessionId } = calls[0].input as { sessionId: string };
+  assert.notEqual(sessionId, "same");
+  const partial = {
+    service: "speech",
+    event: { type: "partial", sessionId, text: "hello" },
+  } as const;
+  assert.deepEqual(a.push(partial)?.event, { ...partial.event, sessionId: "same" });
+  assert.equal(b.push(partial), undefined);
+  for (const method of ["cancel", "push", "finish", "cancelSynthesis"])
+    await assert.rejects(b.call({ ...record, method, input: { sessionId } }, dispatch));
+  await a.call({ ...record, method: "finish" }, dispatch);
+  const clip = { ...record, method: "listen", input: { clipId: "mine" } };
+  await a.call(clip, dispatch);
+  await assert.rejects(b.call(clip, dispatch));
+  await assert.rejects(a.call({ ...clip, method: "recordings" }, dispatch));
+  await a.call(record, dispatch);
+  a.voice.close();
+  assert.equal(calls.at(-1)?.method, "cancel");
+  const previous = calls.at(-2);
+  assert.ok(previous);
+  assert.deepEqual(calls.at(-1)?.input, {
+    sessionId: (previous.input as { sessionId: string }).sessionId,
+  });
+});
+test("独立窗口仅显示项目绑定，详情必须是已关联工单", async () => {
+  const account = { tracker: "github", host: "example.org", account: "me" };
+  const ref = { ...account, scope: "one", key: "42" };
+  const run = async ({ method }: { method: string }) =>
+    method === "links"
+      ? [{ taskId: "a", ref }]
+      : method === "status"
+        ? {
+            bindings: [
+              { ...account, projectDir: "/a", scopes: ["one"] },
+              { ...account, projectDir: "/b", scopes: ["two"] },
+            ],
+            connections: [{ ...account, scopes: [{ id: "one" }, { id: "two" }] }],
+            views: [{}],
+            pending: [{}],
+          }
+        : true;
+  const call = (method: string, input: unknown) =>
+    scope.call({ service: "issues", method, input }, run);
+  const status = (await call("status", {})) as {
+    connections: { scopes: unknown[] }[];
+    pending: unknown[];
+  };
+  assert.deepEqual(status.connections[0]?.scopes, [{ id: "one" }]);
+  assert.deepEqual(status.pending, []);
+  assert.ok(await call("link", { taskId: "a", ref }));
+  assert.ok(await call("detail", { ref }));
+  await assert.rejects(call("detail", { ref: { ...ref, key: "43" } }));
+  await assert.rejects(call("link", { taskId: "a", ref: { ...ref, scope: "two" } }));
+  await assert.rejects(call("unlink", { taskId: "b", ref }));
+});

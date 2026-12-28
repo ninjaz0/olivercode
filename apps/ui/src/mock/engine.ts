@@ -1258,12 +1258,12 @@ export class MockEngine implements EnginePort {
   }
   private copy(
     projectDir: string,
-    { base }: { base?: string },
+    { base, baseCommit, branchStem }: { base?: string; baseCommit?: string; branchStem?: string },
     state: "ready" | "preparing" | "seed" = "preparing",
   ): Pick<Task, "workDir" | "workspace"> {
     const options = this.options(projectDir);
     if (!options.available && state !== "seed") throw new Error(options.reason);
-    if (base && !options.branches.includes(base)) throw new Error("unsupported");
+    if (base && !baseCommit && !options.branches.includes(base)) throw new Error("unsupported");
     const name = id().slice(0, 8);
     return {
       workDir: projectDir.startsWith("/") ? `/OliverCode/c/${name}` : `C:\\OliverCode\\c\\${name}`,
@@ -1271,7 +1271,11 @@ export class MockEngine implements EnginePort {
         kind: "copy",
         method: options.git ? "worktree" : "files",
         state: state === "seed" ? "ready" : state,
-        branch: options.git ? `olivercode/${name}` : undefined,
+        branch: options.git
+          ? branchStem
+            ? `${branchStem}-${name}`
+            : `olivercode/${name}`
+          : undefined,
         base: base ?? options.current,
         leftOut: options.git ? ["node_modules"] : [],
         canUndoPutBack: false,
@@ -2818,6 +2822,8 @@ export class MockEngine implements EnginePort {
         if (!this.jobs.has(task.taskId)) this.play(c, this.work(c));
         break;
       }
+      case "stop_command":
+        throw new Error("unsupported");
       case "stop":
         for (const child of this.conversations.values())
           if (child.task.delegate?.rootTaskId === task.taskId && busy(child.task.state))

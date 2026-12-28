@@ -1,3 +1,4 @@
+import { gitPreferences } from "@olivercode/contracts";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useClient } from "../app/client.tsx";
 import { useSettings } from "../app/settings.tsx";
@@ -5,6 +6,9 @@ import { MenuItems } from "../app/shared.tsx";
 import { useApp } from "../app/store.ts";
 import { Button, Icon, Spinner } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
+import { Branches } from "../pages/git/Branch.tsx";
+import { startOnline } from "../pages/git/start.ts";
+import { gitText as git } from "../pages/git/text.ts";
 import { pathKey } from "../pages/settings/operations.ts";
 import { visible } from "../pages/task/schema.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
@@ -27,6 +31,9 @@ export function CopyPicker({
   const state = useSyncExternalStore(draft.subscribe, draft.get);
   const tasks = useApp((s) => s.tasks);
   const { fromTaskId: shared, separate: copy, base } = copyChoice(state, dir, settings.copies);
+  const prefs = gitPreferences(settings, dir);
+  const online = startOnline(prefs, dir, state);
+  const [selectRemote, setRemote] = useState(false);
   const available = new Map(
     [...tasks.values()]
       .filter(
@@ -46,6 +53,9 @@ export function CopyPicker({
   const early =
     copy &&
     !base &&
+    !online &&
+    !prefs.prefix &&
+    (!prefs.naming || prefs.naming === "random") &&
     !state.editing &&
     settings.copies.prepareWhileTyping &&
     options?.available &&
@@ -176,15 +186,40 @@ export function CopyPicker({
             type="button"
             ref={branch}
             className="pl oc-copy-base"
-            title={base ?? words.currentHint}
+            title={online ? (base ?? git.autoBase) : (base ?? words.currentHint)}
             aria-expanded={menu?.branches ?? false}
             onClick={(e) => show({ branches: true, anchor: anchorOf(e.currentTarget) })}
           >
             <Icon name="branch" size="s" />
-            <span className="el">{words.base(base)}</span>
+            <span className="el">
+              {online ? `${git.latest} · ${base ?? git.autoBase}` : words.base(base)}
+            </span>
             <Icon name="cd" size="xs" />
           </button>
         )
+      )}
+      {selectRemote && (
+        <Branches
+          workDir={dir}
+          remoteOnly
+          byName={async (name) => {
+            const { remotes } = await client.git
+              .remotes({ workDir: dir })
+              .catch(() => ({ remotes: [] }));
+            const named = remotes.some((r) => name.startsWith(`${r.name}/`));
+            const fallback = remotes.length === 1 ? remotes[0]?.name : "origin";
+            draft.patch({
+              base: { dir, branch: named ? name : `${fallback ?? "origin"}/${name}`, remote: true },
+              localStart: undefined,
+            });
+            setRemote(false);
+          }}
+          close={() => setRemote(false)}
+          choose={(b) => {
+            draft.patch({ base: { dir, branch: b.name, remote: true }, localStart: undefined });
+            setRemote(false);
+          }}
+        />
       )}
       {menu && (
         <Popover
@@ -199,9 +234,9 @@ export function CopyPicker({
                 <button
                   type="button"
                   className="mi oc-permission"
-                  aria-pressed={!base}
+                  aria-pressed={!base && !online}
                   onClick={() => {
-                    draft.patch({ base: undefined });
+                    draft.patch({ base: undefined, localStart: dir });
                     show(undefined);
                   }}
                 >
@@ -210,7 +245,20 @@ export function CopyPicker({
                     <small className="k3 t12">{words.currentHint}</small>
                   </span>
                   <span className="sp" />
-                  {!base && <Icon name="check" />}
+                  {!base && !online && <Icon name="check" />}
+                </button>
+                <button
+                  type="button"
+                  className="mi"
+                  onClick={() => {
+                    show(undefined);
+                    setRemote(true);
+                  }}
+                >
+                  <Icon name="branch" />
+                  {git.online}
+                  <span className="sp" />
+                  {online && <Icon name="check" />}
                 </button>
                 <div className="sep" />
                 <div className="lab">{words.branchBaseHint}</div>
@@ -220,7 +268,7 @@ export function CopyPicker({
                     className="mi"
                     key={branch}
                     title={branch}
-                    aria-pressed={branch === base}
+                    aria-pressed={!online && branch === base}
                     onClick={() => {
                       draft.patch({ base: { dir, branch } });
                       show(undefined);
@@ -229,7 +277,7 @@ export function CopyPicker({
                     <Icon name="branch" size="s" />
                     <bdi className="el">{branch}</bdi>
                     <span className="sp" />
-                    {branch === base && <Icon name="check" />}
+                    {!online && branch === base && <Icon name="check" />}
                   </button>
                 ))}
               </>

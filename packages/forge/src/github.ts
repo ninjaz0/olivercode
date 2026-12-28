@@ -74,6 +74,18 @@ function pull(scope: ForgeScope, p: Row) {
     baseBranch: p.baseRefName,
     source: owner && name ? { host: scope.repo.host, owner, name } : null,
     checks: state(status.state),
+    awaitingReview:
+      p.state === "OPEN" &&
+      !p.isDraft &&
+      (p.reviewDecision === "REVIEW_REQUIRED" || reviewers(p).length > 0),
+    ready:
+      p.state === "OPEN" &&
+      p.isDraft === false &&
+      p.mergeable === "MERGEABLE" &&
+      p.mergeStateStatus === "CLEAN" &&
+      !p.autoMergeRequest &&
+      ["passed", "none"].includes(state(status.state)) &&
+      !["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(text(p.reviewDecision)),
     review:
       (
         {
@@ -255,7 +267,7 @@ export function github(cli: Cli, store: Records) {
           s.repo.host,
           "graphql",
           {
-            query: `query($ids:[ID!]!){viewer{login} nodes(ids:$ids){... on PullRequest{repository{nameWithOwner} ${fields}}}}`,
+            query: `query($ids:[ID!]!){viewer{login} nodes(ids:$ids){... on PullRequest{repository{nameWithOwner} mergeable mergeStateStatus autoMergeRequest{enabledAt} ${fields}}}}`,
             variables: { ids: stubs.map((x) => x.node_id) },
           },
           "POST",
@@ -404,11 +416,32 @@ export function github(cli: Cli, store: Records) {
         state: state(x.conclusion || x.status),
         source: obj(x.head_repository).full_name,
       }));
+    // This permission belongs to the author's fork. A missing field on an
+    // older host must not hide the rest of the pull request.
+    let maintainerCanModify: boolean | undefined;
+    if (
+      item.state === "open" &&
+      item.author === s.account &&
+      item.source &&
+      !match(item.source, s.repo) &&
+      p.headRef &&
+      grants.abilities.includes("edit")
+    ) {
+      const rights = await optional(async () => obj(await rest(s, path, signal)));
+      if (
+        rights.node_id === item.id &&
+        obj(rights.head).sha === item.head &&
+        obj(rights.base).sha === item.base &&
+        typeof rights.maintainer_can_modify === "boolean"
+      )
+        maintainerCanModify = rights.maintainer_can_modify;
+    }
     const check = await inspect(s, number, signal);
     if (hash(check.item) !== hash(item) || check.repo.id !== repo.id) fail("stale_plan");
     const detail = ForgeDetail.parse({
       ...item,
       access: grants,
+      maintainerCanModify,
       body: text(p.body),
       additions: p.additions,
       deletions: p.deletions,
@@ -420,6 +453,7 @@ export function github(cli: Cli, store: Records) {
             : p.mergeStateStatus === "CLEAN"
               ? "clean"
               : "blocked",
+      ready: item.ready && !obj(queue.pullRequest).mergeQueueEntry,
       queued: !!obj(queue.pullRequest).mergeQueueEntry,
       auto: !!p.autoMergeRequest,
       reviewers: reviewers(p),
@@ -460,7 +494,11 @@ export function github(cli: Cli, store: Records) {
                 : "allowed",
       checkedAt: Date.now(),
     });
-    return { detail, refId: text(obj(p.headRef).id) };
+    return {
+      detail,
+      refId: text(obj(p.headRef).id),
+      messages: history.map((c) => text(obj(c.commit).message)),
+    };
   }
   async function selected(input: Input<"detail"> & Pick<ForgePull, "head" | "base">) {
     const { detail } = await read(input, input.number);

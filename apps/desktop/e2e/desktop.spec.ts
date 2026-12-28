@@ -1497,6 +1497,45 @@ test("独立任务窗口交接审批和草稿，只创建一个窗口", async ()
   const before = await windowMemory(desktop);
   const child = await detachWindow(desktop);
   await expect(edit(child)).toHaveValue("分离时保存");
+  const started = Date.now();
+  const tool = await child.evaluate(
+    async () => (await window.olivercode.tools.list({})).tools[0]?.manifest.name,
+  );
+  if (!tool) throw new Error("missing built-in tools");
+  await edit(child).fill("/");
+  await expect(
+    child.locator(".oc-suggestions").getByText(tool, { exact: true }).first(),
+  ).toBeVisible();
+  console.log("独立窗口打开工具菜单毫秒", Date.now() - started);
+  await edit(child).press("Escape");
+  await edit(child).fill("分离时保存");
+  await child.locator(".oc-task-head").getByRole("button", { name: "更多" }).click();
+  await child.getByText("这项任务的外接工具和技能", { exact: true }).click();
+  const sheet = child.getByRole("dialog", { name: "这项任务的外接工具和技能" });
+  await expect(sheet.getByText("OliverCode 自带的工具")).toBeVisible();
+  const browser = sheet.getByRole("button", { name: /^browser，/ });
+  await browser.click();
+  await child.locator(".settings-option").getByText("关", { exact: true }).click();
+  await expect(browser).toHaveText("关");
+  await browser.click();
+  await child.locator(".settings-option").getByText("继承", { exact: true }).click();
+  await expect(browser).toContainText("继承");
+  await sheet.getByRole("button", { name: "完成" }).click();
+  expect(
+    await child.evaluate(async (taskId) => {
+      const { shell, speech, issues, connect } = window.olivercode;
+      const denied = () => false;
+      const ok = () => true;
+      return Promise.all([
+        shell.previewPending({ taskId }).then(ok, denied),
+        speech.status({}).then(ok, denied),
+        issues.links({ taskId }).then(ok, denied),
+        connect.status({}).then(ok, denied),
+        speech.recordings({}).then(ok, denied),
+        shell.previewPending({ taskId: "other" }).then(ok, denied),
+      ]);
+    }, id),
+  ).toEqual([true, true, true, false, false, false]);
   console.log("任务窗口工作集 KiB", JSON.stringify({ before, after: await windowMemory(desktop) }));
   const write = await page.evaluate(
     async (taskId) =>
@@ -1646,6 +1685,54 @@ test("网络代理默认跟随系统，错误地址不能试连，切换不用�
   );
   await page.setViewportSize({ width: 1440, height: 900 });
   await shot("网络代理-浅色-宽");
+  // Only replace the test process's resolver, never the OS or Electron proxy settings.
+  // Both CONNECT handlers reject before TLS. Neither mock forwards a request.
+  const endpoints: string[] = [];
+  const mocks = [407, 502].map((code) =>
+    createServer().on("connect", (req, socket) => {
+      endpoints.push(req.url ?? "");
+      socket.end(`HTTP/1.1 ${code} Mock\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
+    }),
+  );
+  try {
+    expect((await page.evaluate(() => window.olivercode.shell.getProxy({}))).inherited).toBe(false);
+    await desktop.evaluate(() => {
+      const dns = process.getBuiltinModule("node:dns/promises");
+      if (!dns) throw new Error("no_dns_mock");
+      Reflect.set(dns, "lookup", async () => [{ address: "203.0.113.2", family: 4 }]);
+      process.getBuiltinModule("node:module")?.syncBuiltinESMExports();
+    });
+    for (const [i, mock] of mocks.entries()) {
+      mock.listen(0, "127.0.0.1");
+      await once(mock, "listening");
+      const address = mock.address();
+      if (!address || typeof address === "string") throw new Error("no_port");
+      const port = address.port;
+      await desktop.evaluate(({ session }, port) => {
+        session.defaultSession.resolveProxy = async () => `PROXY 127.0.0.1:${port}`;
+      }, port);
+      expect(endpoints.length).toBe(i * 3);
+      const begin = Date.now();
+      await group.getByRole("button", { name: "试一下" }).click();
+      await expect(group.getByText(i === 0 ? /代理拒绝了登录/ : /连接失败/)).toHaveCount(3);
+      await expect(group.getByText(`http://127.0.0.1:${port} ·`)).toHaveCount(3);
+      await expect(group.getByText(/毫秒/)).toHaveCount(3);
+      // With nothing installed yet, the two most common programs stand in.
+      expect(endpoints.slice(-3).sort()).toEqual([
+        "chatgpt.com:443",
+        "claude.ai:443",
+        "github.com:443",
+      ]);
+      console.log(`试连三站第 ${i + 1} 次 ${Date.now() - begin} 毫秒`);
+    }
+  } finally {
+    for (const mock of mocks)
+      if (mock.listening) {
+        mock.close();
+        await once(mock, "close");
+      }
+  }
+
   await group.getByRole("button", { name: "自己填" }).click();
   const field = group.getByLabel("代理地址");
   await field.fill("127.0.0.1:99999");

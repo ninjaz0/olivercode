@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   type Handlers,
+  Schedule,
   ScheduleDraft,
   type ScheduleRun,
   type SchedulesApi,
@@ -632,16 +633,27 @@ export function createSchedules(options: Options & { deferStart?: boolean }): Sc
         runs: structuredClone(get(scheduleId).runs.slice(0, limit)),
       }));
     },
-    save({ scheduleId, schedule }) {
+    save({ scheduleId, schedule }, original?: Schedule) {
       const id = scheduleId ?? randomUUID();
       return change(id, async () => {
         const old = scheduleId ? get(id) : undefined;
+        // The in-process app caller supplies the schedule reviewed by the user.
+        // Check again inside the write lane, and never grant a new condition here.
+        if (
+          original &&
+          (!old || JSON.stringify(Schedule.parse(old.schedule)) !== JSON.stringify(original))
+        )
+          throw new ServiceError("changed");
         if (old?.active?.pending || old?.enqueue || old?.queued?.length)
           throw new ServiceError("schedule_pending");
         const draft = ScheduleDraft.parse(schedule);
         const { work } = draft;
         let approved: RecordData["approved"];
-        if (draft.condition) {
+        if (original) {
+          if (draft.condition !== original.condition || draft.projectDir !== original.projectDir)
+            throw new ServiceError("changed");
+          approved = old?.approved;
+        } else if (draft.condition) {
           if (
             !options.condition ||
             (await check(options, {

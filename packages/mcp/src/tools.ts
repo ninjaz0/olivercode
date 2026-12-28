@@ -1,6 +1,7 @@
 import { Answer } from "@olivercode/contracts";
 import { renderDefinition } from "@olivercode/render";
 import { z } from "zod";
+import { appDefinition } from "./app.ts";
 import { browserDefinition } from "./browser.ts";
 
 const label = (max: number) =>
@@ -35,6 +36,7 @@ export interface ToolMenu {
   hidden?: readonly string[];
 }
 const tools = {
+  app: appDefinition,
   ...gatewayTools,
   delegate: {
     read: false,
@@ -106,7 +108,7 @@ export function declarations(access: Access, menu?: ToolMenu) {
         name,
         description,
         inputSchema: { ...inputSchema, type: "object" },
-        annotations: { readOnlyHint: read },
+        annotations: { readOnlyHint: name === "app" ? access !== "write" : read },
       };
     });
 }

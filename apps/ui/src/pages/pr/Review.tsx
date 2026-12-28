@@ -4,9 +4,12 @@ import {
   type ForgeDraft,
   forgeLayers,
   forgeLines,
+  gitPreferences,
 } from "@olivercode/contracts";
 import { useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
+import { useSettings } from "../../app/settings.tsx";
+import { useApp } from "../../app/store.ts";
 import { useResource } from "../../diff/queries.ts";
 import { Button, Icon, IconButton, LineCount } from "../../kit/basic.tsx";
 import type { useDraft } from "./Draft.tsx";
@@ -288,8 +291,26 @@ export function EditorWindow({
     </Dialog>
   );
 }
-export function Merge({ d, close, plan }: { d: ForgeDetail; close: () => void; plan: Plan }) {
-  const [method, setMethod] = useState(d.access.methods[0] ?? "squash");
+export function Merge({
+  d,
+  close,
+  plan,
+  taskId,
+}: {
+  d: ForgeDetail;
+  close: () => void;
+  plan: Plan;
+  taskId?: string;
+}) {
+  const { settings } = useSettings();
+  const dir = useApp((s) => (taskId ? s.tasks.get(taskId)?.projectDir : undefined));
+  const prefs = gitPreferences(settings, dir);
+  const preferred = prefs.mergeMethod ?? "squash";
+  const [method, setMethod] = useState(
+    d.access.methods.includes(preferred) ? preferred : (d.access.methods[0] ?? "squash"),
+  );
+  const [strip, setStrip] = useState(!!prefs.removeCredits);
+  const removeCredits = strip && method !== "rebase";
   const has = (a: ForgeDetail["access"]["abilities"][number]) => d.access.abilities.includes(a);
   const clean =
     d.mergeable === "clean" &&
@@ -310,6 +331,12 @@ export function Merge({ d, close, plan }: { d: ForgeDetail; close: () => void; p
           {methods[m]}
         </label>
       ))}
+      {method !== "rebase" && (
+        <label>
+          <input type="checkbox" checked={strip} onChange={(e) => setStrip(e.target.checked)} />{" "}
+          合并说明去掉助手署名
+        </label>
+      )}
       {!clean && <p>{d.mergeable === "conflict" ? t.conflict : t.blocked}</p>}
       <div className="pr-row">
         {has("auto") && !d.queued && (
@@ -318,7 +345,7 @@ export function Merge({ d, close, plan }: { d: ForgeDetail; close: () => void; p
               plan(
                 d.auto
                   ? { kind: "cancelAuto", ...revision }
-                  : { kind: "auto", ...revision, method },
+                  : { kind: "auto", ...revision, method, removeCredits },
               )
             }
             disabled={!d.auto && (d.draft || d.mergeable === "conflict")}
@@ -338,7 +365,7 @@ export function Merge({ d, close, plan }: { d: ForgeDetail; close: () => void; p
         <Button
           kind="primary"
           disabled={!clean || !has("merge")}
-          onClick={() => plan({ kind: "merge", method, ...revision })}
+          onClick={() => plan({ kind: "merge", method, removeCredits, ...revision })}
         >
           {t.merge}
         </Button>
@@ -346,6 +373,16 @@ export function Merge({ d, close, plan }: { d: ForgeDetail; close: () => void; p
       {d.stack.length > 1 && (
         <>
           <b>{t.stack}</b>
+          {taskId && d.stack.at(-1)?.number === d.number && !d.incomplete.includes("stack") && (
+            <Button
+              size="sm"
+              onClick={() =>
+                plan({ kind: "replay", taskId, ...revision, layers: d.stack.map(rev) })
+              }
+            >
+              {actions.replay}
+            </Button>
+          )}
           <div className="pr-row">
             {(["merge", "auto", "cancelAuto", "close"] as const).map((op) => (
               <Button

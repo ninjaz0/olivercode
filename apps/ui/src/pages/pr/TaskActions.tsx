@@ -4,17 +4,20 @@ import {
   type ForgeReceipt,
   ForgeRepo,
   type ForgeScope,
+  gitPreferences,
   type Task,
 } from "@olivercode/contracts";
 import { type ComponentProps, useCallback, useMemo, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
 import { useResource } from "../../diff/queries.ts";
 import { Button, Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { GitFooter } from "../git/Branch.tsx";
 import { Commit, Transfer } from "../git/Commit.tsx";
 import { useConnection } from "../git/Connection.tsx";
+import { ReviewAddress } from "../git/RepoLinks.tsx";
 import { Confirm } from "./Confirm.tsx";
 import { useDraft, Write } from "./Draft.tsx";
 import { Settings } from "./Settings.tsx";
@@ -41,18 +44,26 @@ function Description({
   const [base, setBase] = useState(main),
     [draft, setDraft] = useState(false),
     [action, setAction] = useState<ForgeAction>();
+  const [maintainers, setMaintainers] = useState(false);
+  const { settings } = useSettings();
+  const { useTemplate, style } = gitPreferences(settings, task.projectDir);
+  const q = useResource(
+    useCallback(
+      () => pullFiles(git, task.workDir, head, base, { useTemplate, style }),
+      [git, task.workDir, head, base, useTemplate, style],
+    ),
+  );
+  const template = useTemplate !== false ? q.data?.context?.template : undefined;
   const form = useDraft(
     { ...scope, number: 0, head, kind: "open" },
     {
       title: safe(task.title) ? task.title.slice(0, 256) : "",
-      body: "",
+      body: template ?? "",
       lines: [],
       verdict: "COMMENT",
     },
   );
-  const q = useResource(
-    useCallback(() => pullFiles(git, task.workDir, head, base), [git, task.workDir, head, base]),
-  );
+
   const { title, body } = form.draft;
   return (
     <Dialog label={t.open} close={close} error={form.error}>
@@ -80,6 +91,19 @@ function Description({
             maxLength={60000}
             onChange={(e) => form.update({ body: e.target.value })}
           />
+          {template && body !== template && !body.trim() && (
+            <Button size="sm" onClick={() => form.update({ body: template })}>
+              填入仓库模板
+            </Button>
+          )}
+          <label>
+            <input
+              type="checkbox"
+              checked={maintainers}
+              onChange={(e) => setMaintainers(e.target.checked)}
+            />{" "}
+            允许项目维护者修改我的分支
+          </label>
           <div className="pr-row">
             <label className="sp">
               <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />{" "}
@@ -89,6 +113,7 @@ function Description({
               purpose="pull_request"
               task={task}
               items={q.data?.items ?? []}
+              context={q.data?.context}
               apply={(body) => form.update({ body })}
             />
           </div>
@@ -113,6 +138,7 @@ function Description({
                   title,
                   body,
                   draft,
+                  maintainers,
                 })
               }
             >
@@ -371,6 +397,7 @@ export function Create({
 }
 export function TaskFooter(props: ComponentProps<typeof GitFooter>) {
   const { task, bar } = props;
+  const [review, toggleReview] = useState(false);
   const [mode, setMode] = useState<Mode | undefined>(() =>
     !bar && new URLSearchParams(location.search).get("scene") === "prcommit" ? "commit" : undefined,
   );
@@ -414,9 +441,21 @@ export function TaskFooter(props: ComponentProps<typeof GitFooter>) {
               <Icon name="link" />
               {t.title}
             </button>
+            <button
+              type="button"
+              className="mi"
+              onClick={() => {
+                close();
+                toggleReview(true);
+              }}
+            >
+              <Icon name="ext" />
+              关联审查网址
+            </button>
           </>
         )}
       />
+      {review && <ReviewAddress task={task} close={() => toggleReview(false)} />}
       {mode && <Create task={task} mode={mode} close={() => setMode(undefined)} />}
     </>
   );

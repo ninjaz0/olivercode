@@ -61,7 +61,7 @@ export const copy = {
     { value: 30, label: "30 分钟" },
     { value: 60, label: "1 小时" },
   ] as const,
-  notifyHint: "只检查版本信息。安装前会请你确认。",
+  notifyHint: "定期检查已启用的助手。",
   updateState: {
     current: "已是最新版",
     unknown: "查不到新版",
@@ -227,6 +227,11 @@ export function problem(error: unknown, fallback: string) {
     case "login_mismatch":
     case "shared_login":
       return copy.sharedOnly;
+    case "program_shared":
+      return "还有其他账号使用这个程序。请关闭“同时删除程序”，或先更换其他账号的程序位置。";
+    case "program_remove_failed":
+    case "not_managed":
+      return "程序已变更或仍在使用，无法安全删除。可以只移除账号。";
     case "plan_expired":
       return "确认内容已变化或过期，请重新检查。";
     case "vault_failed":

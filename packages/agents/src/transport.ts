@@ -6,7 +6,11 @@ import { AgentError } from "./port.ts";
 // Keep the same bound as the SDK, including when the last line spans reads.
 const maxMessageBytes = 32 * 1024 * 1024;
 
-export function transport(child: ChildProcessWithoutNullStreams, onDisconnect: () => void) {
+export function transport(
+  child: ChildProcessWithoutNullStreams,
+  onDisconnect: () => void,
+  consume?: (frame: unknown) => boolean,
+) {
   const stdin = (Writable.toWeb(child.stdin) as WritableStream<Uint8Array>).getWriter();
   const output = new WritableStream<Uint8Array>({
     async write(frame) {
@@ -81,6 +85,7 @@ export function transport(child: ChildProcessWithoutNullStreams, onDisconnect: (
     {
       async pull(controller) {
         let item = await reader.read();
+        while (!item.done && consume?.(item.value)) item = await reader.read();
         if (item.done && tail) {
           drained.resolve();
           reader.releaseLock();

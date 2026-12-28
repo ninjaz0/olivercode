@@ -100,7 +100,10 @@ export function gitMock(params: URLSearchParams, initialBranch?: string): AppCli
       head: commits[0]?.oid ?? oid(0),
       source: branch,
       branch,
-      url: "https://example.invalid/cafe/site",
+      url:
+        initialBranch || params.has("gitAuth")
+          ? "https://github.com/olive-studio/coffee.git"
+          : "https://example.invalid/cafe/site",
       remote: "origin",
     };
   };
@@ -329,8 +332,30 @@ export function gitMock(params: URLSearchParams, initialBranch?: string): AppCli
       changed(workDir);
       return { outcome: "verified", head: target(workDir).head };
     },
+    async startPlan({ workDir, remoteRef }) {
+      return { ...target(workDir), branch: remoteRef?.split("/").slice(3).join("/") || "main" };
+    },
+    async fetchStart({ workDir, actionId }) {
+      await transfer(actionId, "receiving");
+      return { base: "origin/main", baseCommit: target(workDir).head };
+    },
+    async autoUpdate() {
+      return { result: "up_to_date" };
+    },
+    async remotes({ workDir }) {
+      return { remotes: [{ name: "origin", url: target(workDir).url }] };
+    },
+    async writingContext() {
+      return { template: "## 做了什么\n\n## 怎么验证", titles: ["更新营业时间"] };
+    },
+    async submodules() {
+      return { modules: [] };
+    },
+    async downloadModule() {
+      return { ok: true };
+    },
     async refreshPlan({ workDir }) {
-      return target(workDir);
+      return { ...target(workDir), autoKey: "a".repeat(64) };
     },
     async refresh({ workDir, actionId }) {
       await transfer(actionId, "receiving");
@@ -351,6 +376,7 @@ export function gitMock(params: URLSearchParams, initialBranch?: string): AppCli
         branch: r.branch,
         target: target(workDir).head,
         dirty: !!r.files.length,
+        unmerged: move.kind === "delete" ? 1 : undefined,
         affected:
           move.kind === "create" && !move.switchTo
             ? []
@@ -360,6 +386,7 @@ export function gitMock(params: URLSearchParams, initialBranch?: string): AppCli
     async applyBranch({ workDir, planId }) {
       const r = repo(workDir),
         move = plans.get(planId);
+      if (move?.kind === "delete") r.branches = r.branches.filter((b) => b !== move.name);
       if (move?.kind === "create") r.branches.push(move.name);
       if (move?.kind === "switch" || (move?.kind === "create" && move.switchTo))
         r.branch = move.name;

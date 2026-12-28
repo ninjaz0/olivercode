@@ -274,6 +274,9 @@ export function usageStore(db: DatabaseSync) {
   const prior = db.prepare(
     "SELECT snapshot FROM usage_turns WHERE session=? ORDER BY id DESC LIMIT 1",
   );
+  const previousHit = db.prepare(`SELECT 1 FROM usage_parts
+    WHERE turn=(SELECT CASE WHEN done=1 THEN id END FROM usage_turns WHERE session=? ORDER BY id DESC LIMIT 1)
+    AND model IS ? AND cached>0 LIMIT 1`);
   const insert = db.prepare(`INSERT INTO usage_turns(turn,task,at,agent,model,done,session,snapshot)
     VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(turn) DO NOTHING`);
   const part =
@@ -306,6 +309,21 @@ export function usageStore(db: DatabaseSync) {
       !task.delegate &&
       !turn.helperNotice &&
       !plan.compact;
+    if (done && session && counts.length && counts.every((c) => c.cached !== undefined)) {
+      const warm = counts.some((c) => !!c.cached || !!c.written);
+      // An omitted field, a fresh prefix or a model change isn't evidence of a missed read.
+      const missed =
+        !!plan.sessionId &&
+        !plan.cursor &&
+        counts.every((c) => c.cached === 0) &&
+        counts.some(
+          (c) =>
+            (c.input ?? 0) > 0 &&
+            (c.model ?? fallback) !== "unknown" &&
+            previousHit.get(session, c.model ?? fallback ?? null),
+        );
+      if (warm || missed) turn.cache = { warm, missed };
+    }
     const saved = insert.run(
       key(turn.turnId),
       key(turn.taskId),

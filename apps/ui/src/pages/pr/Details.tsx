@@ -1,12 +1,17 @@
 import type { ForgeAction, ForgeDetail, ForgeReceipt, ForgeScope } from "@olivercode/contracts";
 import { useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
+import { useApp } from "../../app/store.ts";
+import { draftFor } from "../../composer/draft.ts";
 import { useResource } from "../../diff/queries.ts";
 import { Button, Empty, Icon, IconButton, LineCount } from "../../kit/basic.tsx";
-import { useToast } from "../../kit/overlay.tsx";
+import type { IconName } from "../../kit/icons.ts";
+import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
+import { Cleanup } from "./Cleanup.tsx";
 import { Confirm } from "./Confirm.tsx";
 import { blank, useDraft } from "./Draft.tsx";
 import { Code, EditorWindow, Merge, PendingOrEmpty } from "./Review.tsx";
+import { feedbackPrompt } from "./selection.ts";
 import {
   Badge,
   Check,
@@ -26,7 +31,7 @@ import { Connections, Watch } from "./Watch.tsx";
 
 type Tab = "summary" | "files" | "checks" | "commits" | "guide" | "timeline";
 type Window =
-  "merge" | "more" | "edit" | "comment" | "review" | "request" | "link" | "watch" | "copy";
+  "fix" | "merge" | "edit" | "comment" | "review" | "request" | "link" | "watch" | "copy";
 type Run = ForgeDetail["runs"][number];
 function Logs({ ctx, run, close }: { ctx: Context; run: Run; close: () => void }) {
   const { forge } = useClient(),
@@ -161,6 +166,7 @@ export function Details({
   const toast = useToast();
   const [tab, setTab] = useState<Tab>(initial),
     [modal, show] = useState<Window | undefined>(merge ? "merge" : undefined),
+    [menu, setMenu] = useState<Anchor>(),
     [run, setRun] = useState<Run>(),
     [action, plan] = useState<ForgeAction>(),
     [commit, setCommit] = useState<string>();
@@ -170,7 +176,9 @@ export function Details({
     comment = useDraft({ ...key, kind: "comment" }),
     edit = useDraft({ ...key, kind: "edit" }, { ...blank, title: d.title, body: d.body });
   const form = modal === "edit" ? edit : modal === "comment" ? comment : review;
-  const { shell } = useClient();
+  const client = useClient();
+  const { shell } = client;
+  const task = useApp((s) => link && s.tasks.get(link.taskId));
   const url = `https://${scope.repo.host}/${scope.repo.owner}/${scope.repo.name}/pull/${d.number}`;
   const copy = (value: string) =>
     void navigator.clipboard.writeText(value).then(
@@ -188,6 +196,11 @@ export function Details({
     )
       (action.kind === "comment" ? comment : form).save(null);
     if (r.outcome === "copied" && r.taskId) {
+      if (action?.kind === "copy" && action.reviewTask) {
+        const draft = draftFor(client, r.taskId);
+        draft.insert(feedbackPrompt(d));
+        draft.requestFocus(true);
+      }
       taskPage(r.taskId);
       return;
     }
@@ -250,14 +263,23 @@ export function Details({
           <div className="pr-prose">{e.body || e.kind}</div>
         </div>
       ));
-  const extra = (kind: "ready" | "draft" | "revert" | "close" | "reopen" | "deleteBranch") => (
-    <Button
-      kind={kind === "deleteBranch" ? "danger" : undefined}
-      onClick={() => plan({ kind, ...version })}
+  const entry = (label: string, icon: IconName, onClick: () => void) => (
+    <button
+      type="button"
+      className="mi"
+      onClick={() => {
+        setMenu(undefined);
+        onClick();
+      }}
     >
-      {actions[kind]}
-    </Button>
+      <Icon name={icon} />
+      {label}
+    </button>
   );
+  const extra = (
+    kind: "ready" | "draft" | "revert" | "close" | "reopen" | "deleteBranch",
+    icon: IconName,
+  ) => entry(actions[kind], icon, () => plan({ kind, ...version }));
   return (
     <div className="pd2">
       <div className="ph pr-head">
@@ -274,6 +296,7 @@ export function Details({
             {t.copy}
           </Button>
         )}
+        <Cleanup task={task} d={d} />
         {isOpen && can("review") && (
           <Button size="sm" onClick={() => show("review")}>
             {t.review} {review.draft.lines.length || ""}
@@ -286,7 +309,12 @@ export function Details({
             <Icon name="cd" size="xs" />
           </Button>
         )}
-        <IconButton size="sm" icon="more" label={t.more} onClick={() => show("more")} />
+        <IconButton
+          size="sm"
+          icon="more"
+          label={t.more}
+          onClick={(e) => setMenu(anchorOf(e.currentTarget))}
+        />
       </div>
       <div className="tl">
         <div className="tabs">
@@ -516,51 +544,65 @@ export function Details({
         {tab === "guide" && <Guide ctx={{ ...ctx, taskId: link?.taskId }} />}
       </div>
       {run && <Logs ctx={ctx} run={run} close={() => setRun(undefined)} />}
-      {!action && modal === "merge" && <Merge d={d} close={close} plan={plan} />}
+      {!action && modal === "merge" && (
+        <Merge d={d} taskId={ctx.taskId} close={close} plan={plan} />
+      )}
       {modal === "watch" && link && <Watch link={link} close={close} />}
-      {(modal === "link" || modal === "copy") && (
+      {!action && (modal === "link" || modal === "copy" || modal === "fix") && (
         <Connections
           ctx={ctx}
           close={close}
           copy={
-            modal === "copy" ? (id) => plan({ kind: "copy", ...version, taskId: id }) : undefined
+            modal !== "link"
+              ? (id) => plan({ kind: "copy", ...version, taskId: id, reviewTask: modal === "fix" })
+              : undefined
           }
         />
       )}
-      {!action && modal === "more" && (
-        <Dialog label={t.more} close={close}>
-          <p>{pushBack[d.canPushBack]}</p>
-          <div className="pr-row">
-            <Button
-              size="sm"
-              onClick={() => void shell.openUrl({ url }).catch((e) => toast(problem(e)))}
-            >
-              {t.browse}
-            </Button>
-            <Button size="sm" onClick={() => copy(url)}>
-              {t.copyUrl}
-            </Button>
-            <Button size="sm" onClick={() => copy(String(d.number))}>
-              {t.copyNumber}
-            </Button>
-          </div>
-          <Button onClick={() => show("copy")}>{t.copy}</Button>
-          <Button onClick={() => show("link")}>{t.link}</Button>
-          {isOpen && can("request") && <Button onClick={() => show("request")}>{t.request}</Button>}
+      {menu && (
+        <Popover
+          anchor={menu}
+          width={260}
+          align="end"
+          label={t.more}
+          onClose={() => setMenu(undefined)}
+        >
+          {entry(
+            t.browse,
+            "ext",
+            () => void shell.openUrl({ url }).catch((e) => toast(problem(e))),
+          )}
+          {entry(t.copyUrl, "copy", () => copy(url))}
+          {entry(t.copyNumber, "copy", () => copy(String(d.number)))}
+          <div className="sep" />
+          {entry(t.copy, "fork", () => show("copy"))}
+          {isOpen && d.source && entry("按审查意见改", "pen", () => show("fix"))}
+          {entry(t.link, "pin", () => show("link"))}
+          {isOpen && can("request") && entry(t.request, "msg", () => show("request"))}
+          {can("edit") && (isOpen || d.state === "closed") && <div className="sep" />}
           {isOpen && can("edit") && (
             <>
-              <Button onClick={() => show("edit")}>{t.edit}</Button>
-              {extra(d.draft ? "ready" : "draft")}
-              {extra("close")}
+              {entry(t.edit, "pen", () => show("edit"))}
+              {d.maintainerCanModify !== undefined &&
+                d.author === scope.account &&
+                d.canPushBack === "fork" &&
+                entry(
+                  d.maintainerCanModify ? "收回维护者修改权限" : "允许项目维护者修改我的分支",
+                  "shield",
+                  () => plan({ kind: "maintainers", ...version, allow: !d.maintainerCanModify }),
+                )}
+              {extra(d.draft ? "ready" : "draft", d.draft ? "check" : "file")}
+              {extra("close", "x")}
             </>
           )}
-          {d.state === "closed" && can("edit") && extra("reopen")}
-          {d.state === "merged" && can("revert") && extra("revert")}
+          {d.state === "closed" && can("edit") && extra("reopen", "redo")}
+          {d.state === "merged" && can("revert") && extra("revert", "undo")}
           {d.state === "merged" &&
             can("deleteBranch") &&
             d.canPushBack === "allowed" &&
-            extra("deleteBranch")}
-        </Dialog>
+            extra("deleteBranch", "trash")}
+          {isOpen && <small className="k2 pr-menu-note">{pushBack[d.canPushBack]}</small>}
+        </Popover>
       )}
       {(modal === "comment" || modal === "review" || modal === "request" || modal === "edit") && (
         <EditorWindow mode={modal} d={d} form={form} close={close} plan={plan} />

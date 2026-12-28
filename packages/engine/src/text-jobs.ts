@@ -41,6 +41,9 @@ type Job = {
   purpose: TextPurpose;
   input: string;
   paths?: string[];
+  project?: string;
+  model?: Models[TextPurpose];
+  allowed?: (id: string) => boolean;
   valid?: () => boolean;
 };
 export interface JobMeter {
@@ -125,18 +128,18 @@ export class TextJobs {
       this.models = next;
     }
   }
-  enabled(purpose: TextPurpose) {
-    const choice = this.models[purpose];
+  enabled(purpose: TextPurpose, choice = this.models[purpose]) {
     return !!choice && choice.mode !== "off" && !this.closed;
   }
-  private choose(purpose: TextPurpose) {
-    const choice = this.models[purpose];
+  private choose(job: Job) {
+    const choice = job.model ?? this.models[job.purpose];
     if (!choice || choice.mode === "off") return;
     if (choice.mode === "model") return choice;
     const candidates = [];
     for (const [agentId, factory] of this.factories()) {
       const agent = this.ledger.db.get("agents", agentId);
       if (
+        job.allowed?.(agentId) === false ||
         !factory.textOnly ||
         !agent?.status.capabilities.textOnly ||
         agent.status.login === "unauthenticated" ||
@@ -176,7 +179,7 @@ export class TextJobs {
   run(job: Job) {
     const fallback = local(job);
     if (
-      !this.enabled(job.purpose) ||
+      !this.enabled(job.purpose, job.model) ||
       !safe(job) ||
       (job.purpose === "speech" && job.input.length > inputLimit.speech)
     )
@@ -187,6 +190,8 @@ export class TextJobs {
       if (
         old.job.input !== job.input ||
         job.purpose !== old.job.purpose ||
+        job.project !== old.job.project ||
+        !isDeepStrictEqual(job.model, old.job.model) ||
         !isDeepStrictEqual(job.paths, old.job.paths)
       )
         throw new Error("request_id_reused");
@@ -220,8 +225,8 @@ export class TextJobs {
   }
   private async execute(job: Job, key: string, signal: AbortSignal): Promise<Result | undefined> {
     if (signal.aborted || job.valid?.() === false) return;
-    const choice = this.choose(job.purpose);
-    if (!choice) return;
+    const choice = this.choose(job);
+    if (!choice || job.allowed?.(choice.agentId) === false) return;
     const { agentId, modelId } = choice;
     const factory = this.factories().get(agentId)?.textOnly;
     if (!factory) return;

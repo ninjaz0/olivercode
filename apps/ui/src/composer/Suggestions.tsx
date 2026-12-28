@@ -2,6 +2,7 @@ import type { Task, Tool } from "@olivercode/contracts";
 import {
   type KeyboardEvent,
   type RefObject,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -13,8 +14,11 @@ import { useClient } from "../app/client.tsx";
 import { go } from "../app/route.ts";
 import { toolIcon } from "../app/Search.tsx";
 import { useApp } from "../app/store.ts";
+import { useResource } from "../diff/queries.ts";
 import { Icon } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
+import { lookupPulls, repoURL } from "../pages/git/links.ts";
+import { matchesPull } from "../pages/pr/selection.ts";
 import { useSkillMenu } from "../pages/settings/tools/SkillMenu.ts";
 import { openContext } from "../pages/task/ContextSheet.tsx";
 import { attachment, type DraftStore } from "./draft.ts";
@@ -39,6 +43,7 @@ interface Args {
   compact: boolean;
   clear: boolean;
   enabled: boolean;
+  secret: () => void;
   plan?: () => void;
   side?: () => void;
   branch?: () => void;
@@ -55,6 +60,7 @@ export function useSuggestions({
   dir,
   compact,
   clear,
+  secret,
   plan,
   side,
   branch,
@@ -66,7 +72,7 @@ export function useSuggestions({
   logout,
   dismiss,
 }: Args) {
-  const command = useLocalCommand({ task, draft, plan, side, dismiss });
+  const command = useLocalCommand({ task, draft, secret, plan, side, dismiss });
   const id = useId();
   const client = useClient();
   const state = draft.get();
@@ -74,6 +80,9 @@ export function useSuggestions({
     enabled && state.start === state.end ? triggerAt(state.text, state.start) : undefined;
   const symbol = trigger?.symbol,
     query = trigger?.query ?? "";
+  const taskId = task?.taskId;
+  const loadPulls = useCallback(() => lookupPulls(client, taskId, dir), [client, taskId, dir]);
+  const pulls = useResource(symbol === "#" ? loadPulls : null);
   const skills = useSkillMenu(symbol, query, draft, dir, task);
   const projects = useApp((s) => (symbol === "@" ? s.projects : undefined));
   const tasks = useApp((s) => (symbol === "@" ? s.tasks : undefined));
@@ -130,6 +139,29 @@ export function useSuggestions({
   }, [client, draft, symbol, match, query, dir]);
   const first = response?.items ?? [];
   const extra: Item[] = [];
+  if (symbol === "#" && pulls.data) {
+    const { repo, pulls: rows } = pulls.data;
+    const matches = rows.filter((p) => matchesPull(p, query)).slice(0, 8);
+    for (const p of matches) {
+      const url = `${repoURL(repo)}/pull/${p.number}`;
+      extra.push({
+        id: `pr-${p.number}`,
+        name: `#${p.number} ${p.title}`,
+        info: p.headBranch,
+        icon: "merge",
+        choose: () => draft.insert(`${url} `),
+      });
+    }
+    if (/^[1-9]\d*$/.test(query) && Number.isSafeInteger(Number(query))) {
+      extra.push({
+        id: "open-pull",
+        name: `在软件内打开 #${query}`,
+        info: `${repo.owner}/${repo.name}`,
+        icon: "link",
+        choose: () => go({ page: "pr", repo, number: Number(query), taskId }),
+      });
+    }
+  }
   if (symbol === "@") {
     for (const project of projects?.values() ?? []) {
       const path = project.projectDir;
@@ -182,6 +214,8 @@ export function useSuggestions({
         if (extra.length === taskLimit) break;
       }
   } else if (symbol === "/") {
+    if ((task?.secret || query) && match("私密填写 密钥 secret"))
+      extra.push({ id: "secret", name: "私密填写", icon: "lock", info: "/secret", choose: secret });
     if (goal && match(`${words.goal} goal`))
       extra.push({
         id: "goal",
@@ -227,7 +261,8 @@ export function useSuggestions({
     for (const c of task?.commands ?? []) {
       if (/^(?:\$|\/?skill:)/i.test(c.name)) continue;
       const name = `/${c.name.replace(/^\//, "")}`;
-      if (/^\/(?:goal|目标|clear|context|side|btw|plan|fork|logout|restart)$/i.test(name)) continue;
+      if (/^\/(?:secret|goal|目标|clear|context|side|btw|plan|fork|logout|restart)$/i.test(name))
+        continue;
       if (match(name + c.description))
         extra.push({
           id: `command-${name}`,
@@ -280,6 +315,7 @@ export function useSuggestions({
     if (exact) items.splice(0, items.length, { ...exact, choose: command });
     else items.length = 0;
   }
+  const loadingPulls = symbol === "#" && pulls.data === undefined && !pulls.error;
   const index = Math.min(active, items.length - 1);
   const open = !!trigger;
   useLayoutEffect(() => {
@@ -345,7 +381,7 @@ export function useSuggestions({
       createPortal(
         <div className="ly">
           <div className="pop oc-suggestions oc-tools" style={position}>
-            {(!response || (skills.loading && !items.length)) && (
+            {(!response || loadingPulls || (skills.loading && !items.length)) && (
               <div className="lab">{words.loading}</div>
             )}
             {items.map((item, i) => (
@@ -369,9 +405,17 @@ export function useSuggestions({
                 <span className="k3 t12 el">{item.info}</span>
               </button>
             ))}
-            {response && !skills.loading && !items.length && !response.retry && (
-              <div className="lab">{words.noMatch}</div>
+            {symbol === "#" && !!pulls.error && (
+              <button type="button" className="mi" onClick={pulls.retry}>
+                无法读取合并请求，请核对仓库和账号后重试
+              </button>
             )}
+            {response &&
+              !loadingPulls &&
+              !pulls.error &&
+              !skills.loading &&
+              !items.length &&
+              !response.retry && <div className="lab">{words.noMatch}</div>}
             {response?.retry && (
               <button
                 type="button"

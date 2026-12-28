@@ -5,8 +5,11 @@ import type { Route } from "../../app/route.ts";
 import { useApp } from "../../app/store.ts";
 import { useResource } from "../../diff/queries.ts";
 import { Button, Empty, Icon, IconButton, Segmented } from "../../kit/basic.tsx";
+import { openRepository, projectLink } from "../git/links.ts";
+import { useCloseRange } from "./BatchClose.tsx";
 import { Details } from "./Details.tsx";
 import { parseAddress, Settings } from "./Settings.tsx";
+import { matchesPull } from "./selection.ts";
 import {
   Badge,
   Check,
@@ -86,6 +89,18 @@ function Filters({
           onChange={(e) => update({ ...v, [k]: e.target.value })}
         />
       ))}
+      <label className="pr-row">
+        <span className="sp">合并进度</span>
+        <select
+          className="fld"
+          value={v.readiness ?? "all"}
+          onChange={(e) => update({ ...v, readiness: e.target.value as ForgeFilter["readiness"] })}
+        >
+          <option value="all">全部</option>
+          <option value="review">还需要别人看</option>
+          <option value="ready">可以合并了</option>
+        </select>
+      </label>
       {(["state", "check", "who", "sort"] as const).map((k) => (
         <label key={k} className="pr-row">
           <span className="sp">
@@ -169,7 +184,12 @@ function Page({
   const [pages, append] = useState<ForgePull[][]>([]),
     [last, end] = useState(false);
   const { busy, run, error } = useAction();
-  const q = useResource(useCallback(() => forge.list({ ...scope, page: 1 }), [scope, forge]));
+  const q = useResource(
+    useCallback(
+      () => forge.list({ ...scope, page: 1, taskId: location.taskId }),
+      [scope, forge, location.taskId],
+    ),
+  );
   const all = [...(q.data?.pulls ?? []), ...pages.flat()];
   const list = all.filter(
     (p, i) =>
@@ -184,25 +204,25 @@ function Page({
       (filter.check === "all" || p.checks === filter.check) &&
       (!filter.author || p.author === filter.author) &&
       (!filter.label || p.labels.includes(filter.label)) &&
-      [p.title, `#${p.number}`, p.headBranch]
-        .join(" ")
-        .toLowerCase()
-        .includes(filter.query.trim().toLowerCase()),
+      matchesPull(p, filter.query, filter.readiness),
   );
   if (filter.sort === "number") list.sort((a, b) => b.number - a.number);
   const number = selected ?? list[0]?.number;
   const load = useCallback(
-    () => forge.detail({ ...scope, number: number ?? 0 }),
-    [scope, forge, number],
+    () => forge.detail({ ...scope, number: number ?? 0, taskId: location.taskId }),
+    [scope, forge, number, location.taskId],
   );
   const detail = useResource(number ? load : null);
+  const batch = useCloseRange(list, scope, refresh);
   function refresh() {
+    batch.clear();
     append([]);
     end(false);
     q.retry();
     detail.retry();
   }
   function apply(v: ForgeFilter) {
+    batch.clear();
     set(v);
     select(undefined);
   }
@@ -232,6 +252,14 @@ function Page({
             </button>
             <IconButton size="sm" icon="gear" label={t.accounts} onClick={settings} />
           </div>
+          <input
+            className="fld sm"
+            aria-label="查找合并请求"
+            placeholder="编号、标题或分支"
+            value={filter.query}
+            onChange={(e) => apply({ ...filter, query: e.target.value })}
+          />
+          {batch.controls}
           <Segmented
             size="sm"
             wide
@@ -259,8 +287,21 @@ function Page({
                 key={p.number}
                 type="button"
                 className={`row li2${p.number === number ? " on" : ""}`}
-                aria-pressed={p.number === number}
-                onClick={() => select(p.number)}
+                aria-pressed={p.number === number || batch.selected(p)}
+                title="按住 Shift 拖动可选择多项，按 Esc 取消"
+                data-selected={batch.selected(p) || undefined}
+                onPointerDown={(e) => {
+                  if (e.button === 0 && e.shiftKey) {
+                    e.preventDefault();
+                    batch.start(p);
+                  }
+                }}
+                onPointerEnter={(e) => {
+                  if (e.buttons === 1) batch.extend(p);
+                }}
+                onClick={(e) => {
+                  if (!e.shiftKey) select(p.number);
+                }}
               >
                 <span className={p.state === "merged" ? "pu" : p.state === "closed" ? "k2" : "gr"}>
                   <Icon name="merge" />
@@ -283,7 +324,11 @@ function Page({
               disabled={busy}
               onClick={() =>
                 run(async () => {
-                  const r = await forge.list({ ...scope, page: pages.length + 2 });
+                  const r = await forge.list({
+                    ...scope,
+                    page: pages.length + 2,
+                    taskId: location.taskId,
+                  });
                   append([...pages, r.pulls]);
                   end(!r.more);
                 })
@@ -353,7 +398,7 @@ export default function PrPage({ route }: { route: Location }) {
     () => (repo && active ? { repo, account: active } : undefined),
     [repo, active],
   );
-  const parsed = parseAddress(address, repo);
+  const parsed = projectLink(address.trim()) ?? parseAddress(address, repo);
   const choose = () => {
     const destination = address.trim()
       ? parsed
@@ -361,7 +406,7 @@ export default function PrPage({ route }: { route: Location }) {
         ? { repo: q.data.repo, number: undefined }
         : undefined;
     if (!destination) return;
-    set({ page: "pr", taskId, ...destination });
+    if (!openRepository(address.trim(), taskId)) set({ page: "pr", taskId, ...destination });
     setShow(undefined);
     edit("");
   };
@@ -396,7 +441,14 @@ export default function PrPage({ route }: { route: Location }) {
       {scope && connection.data?.api === "ok" ? (
         <Page
           key={repository(scope.repo) + scope.account + current.number + current.taskId}
-          location={current}
+          location={{
+            ...current,
+            taskId:
+              current.taskId ??
+              (q.data?.repo && repository(q.data.repo) === repository(scope.repo)
+                ? taskId
+                : undefined),
+          }}
           scope={scope}
           create={() => setShow(chosen ? "create" : "choose")}
           change={() => setShow("choose")}

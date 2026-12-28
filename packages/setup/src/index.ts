@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { realpath, unlink } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
@@ -85,6 +86,7 @@ export interface SetupOptions extends Probe {
   latest?: VersionReader;
   importConversation?: ImportConversation;
   installTimeoutMs?: number;
+  loggingIn?: () => boolean;
   loginEnv?: Record<string, string>;
   vault?: Vault;
   tasks?: () => Promise<Pick<Task, "agentId" | "taskId" | "title" | "state">[]>;
@@ -261,11 +263,14 @@ export function createSetup(options: SetupOptions) {
       old.path !== next.path ||
       !isDeepStrictEqual(old.args, next.args) ||
       Object.keys(patch).length > 0;
-    if (old && runtimeChanged) {
+    const vendorChanged = !isDeepStrictEqual(old?.vendor, next.vendor);
+    if (old && (runtimeChanged || vendorChanged)) {
       if ((await impact(list, old.agentId)).tasks.some((t) => t.busy))
         throw new ServiceError("tasks_busy");
       next.revision = randomUUID();
-      next.boundary = randomUUID();
+      if (runtimeChanged || old.vendor?.agent !== next.vendor?.agent) next.boundary = randomUUID();
+    }
+    if (old && runtimeChanged) {
       next.lastModels = undefined;
       next.defaultModelId = undefined;
       next.fallbackModelId = undefined;
@@ -324,6 +329,7 @@ export function createSetup(options: SetupOptions) {
             models: models(next),
             defaultModelId: next.defaultModelId,
             fallbackModelId: next.fallbackModelId,
+            vendor: next.vendor,
             color: next.color,
             loginMethod: next.loginMethod,
             timeoutSeconds: next.timeoutSeconds,
@@ -341,12 +347,52 @@ export function createSetup(options: SetupOptions) {
         if (!next.models?.some((m) => m.id === key)) trials.delete(key);
     return publish(info);
   }
+  const attemptedVersions = new Map<string, string>();
+  async function scheduledUpdates() {
+    const result = await checkUpdates();
+    for (const agent of result.agents) {
+      if (!updates.automatic || stop.signal.aborted || options.loggingIn?.() || (await busy()))
+        return;
+      const { agentId, latestVersion } = agent;
+      // Only the original owner can update an installation shared across accounts.
+      if (
+        !agent.update?.canUpdate ||
+        agent.update.owner !== "vendor" ||
+        agent.pathChosen ||
+        agent.agentId !== (agent.driverId ?? agent.agentId) ||
+        !latestVersion ||
+        attemptedVersions.get(agentId) === latestVersion
+      )
+        continue;
+      const plan = await preview(agentId);
+      if (
+        !updates.automatic ||
+        !plan.planId ||
+        plan.version !== latestVersion ||
+        options.loggingIn?.()
+      )
+        return;
+      attemptedVersions.set(agentId, latestVersion);
+      try {
+        await install(agentId, randomUUID(), plan.planId, true);
+      } catch (e) {
+        if (e instanceof ServiceError && ["tasks_busy", "install_busy"].includes(e.code))
+          attemptedVersions.delete(agentId);
+        return;
+      }
+    }
+  }
   function schedule() {
     clearTimeout(timer);
-    if (options.managed && options.latest && updates.notify && !stop.signal.aborted)
+    if (
+      options.managed &&
+      options.latest &&
+      (updates.notify || updates.automatic) &&
+      !stop.signal.aborted
+    )
       timer = setTimeout(
         () =>
-          void checkUpdates()
+          void track(scheduledUpdates())
             .catch(() => {})
             .finally(schedule),
         updates.minutes * 60000,
@@ -390,11 +436,26 @@ export function createSetup(options: SetupOptions) {
   function findOwner(list: Program[], p: Program) {
     return list.find((other) => other.agentId === driverOf(p)) ?? p;
   }
-  async function planFor(list: Program[], id: string) {
+  async function planFor(list: Program[], id: string, version?: string) {
     if (id.startsWith(prefix)) {
-      const { pin: _, ...plan } = registryPlan(system, id);
-      if (list.some((p) => p.agentId === id)) throw new ServiceError("already_installed");
-      return { plan, basis: JSON.stringify(plan) };
+      const {
+        pin: _,
+        registryVersions: _versions,
+        ...plan
+      } = registryPlan(system, id, { version });
+      const installed = list.find((p) => p.agentId === id);
+      if (installed) {
+        if (!installed.registryId || !installed.path || !installed.enabled)
+          throw new ServiceError("disabled");
+        const active = registryPlan(system, id, { path: installed.path });
+        if (
+          active.pin.id !== installed.registryId ||
+          installed.path !== (await registryPath(dataDir, active))
+        )
+          throw new ServiceError("verify_failed");
+        if (active.version === plan.version) throw new ServiceError("already_installed");
+      }
+      return { plan, basis: JSON.stringify([plan, installed?.revision, installed?.path]) };
     }
     const driver = list.find((p) => p.agentId === id)?.driverId ?? id;
     const plan = installPlan(driver, system);
@@ -413,11 +474,13 @@ export function createSetup(options: SetupOptions) {
       basis: JSON.stringify([driver, info?.path, current, info?.latestVersion, p.revision]),
     };
   }
-  async function preview(id: string, planId?: string) {
+  async function preview(id: string, planId?: string, version?: string): Promise<Plan> {
     return serial(async (list) => {
-      const { plan, basis } = await planFor(list, id);
+      const prior = planId ? plans.get(planId) : undefined;
+      if (planId && (!prior || prior.id !== id || (version && version !== prior.plan.version)))
+        throw new ServiceError("plan_expired");
+      const { plan, basis } = await planFor(list, id, prior?.plan.version ?? version);
       if (planId) {
-        const prior = plans.get(planId);
         if (!prior || prior.id !== id || prior.basis !== basis || prior.expires < Date.now())
           throw new ServiceError("plan_expired");
         return prior.plan;
@@ -429,7 +492,7 @@ export function createSetup(options: SetupOptions) {
       return result;
     });
   }
-  async function install(agentId: string, runId: string, planId?: string) {
+  async function install(agentId: string, runId: string, planId?: string, automatic = false) {
     if (stop.signal.aborted) throw new ServiceError("closed");
     checkBusy();
     const binary = agentId.startsWith(prefix);
@@ -456,7 +519,8 @@ export function createSetup(options: SetupOptions) {
       await idle();
       signal.throwIfAborted();
       if (binary) {
-        const spec = registryPlan(system, agentId);
+        const spec = registryPlan(system, agentId, { version: plan.version });
+        if (spec.integrity !== plan.integrity) throw new ServiceError("plan_expired");
         if (!options.binary) throw new ServiceError("no_installer");
         progress("downloading", 0);
         const path = await installBinary(dataDir, spec, options.binary, signal, (n) =>
@@ -465,19 +529,19 @@ export function createSetup(options: SetupOptions) {
         progress("installing");
         await serial(async (list) => {
           signal.throwIfAborted();
+          await idle();
+          const old = list.find((p) => p.agentId === agentId);
           const p: Program = {
-            agentId,
-            name: spec.name,
-            enabled: true,
+            ...(old ?? { agentId, name: spec.name, enabled: true, env: {} }),
             path,
             args: spec.pin.args,
             registryId: spec.pin.id,
-            env: {},
             revision: randomUUID(),
+            boundary: randomUUID(),
           };
           const info = await check(p, signal);
           if (info.state !== "ready") throw new ServiceError("verify_failed");
-          await save([...list, p]);
+          await save(old ? list.with(list.indexOf(old), p) : [...list, p]);
           publish(info);
         });
       } else {
@@ -485,6 +549,11 @@ export function createSetup(options: SetupOptions) {
         const driver = driverOf(p);
         const before = agents.get(agentId);
         const checkTarget = async () => {
+          if (
+            automatic &&
+            (!updates.automatic || options.loggingIn?.() || !before?.path || !plan.version)
+          )
+            throw new ServiceError("plan_expired");
           await safeRoot(system, dataDir);
           await idle();
           const file = await findProgram(
@@ -571,11 +640,12 @@ export function createSetup(options: SetupOptions) {
           const first = list[0];
           if (!first) throw new ServiceError("load_failed");
           await save(list.with(0, { ...first, updates: { ...input } }));
+          if (!input.automatic) attemptedVersions.clear();
           updates = { ...input };
           schedule();
           return updates;
         }),
-      installPlan: ({ agentId, planId }) => preview(agentId, planId),
+      installPlan: ({ agentId, planId, version }) => preview(agentId, planId, version),
       install: ({ agentId, runId, planId }) => track(install(agentId, runId, planId)),
       cancelInstall: async ({ runId }) => {
         active.get(runId)?.controller.abort();
@@ -624,6 +694,7 @@ export function createSetup(options: SetupOptions) {
                 defaultModelId: undefined,
                 fallbackModelId: undefined,
                 loginMethod: undefined,
+                vendor: undefined,
                 timeoutSeconds: undefined,
                 color: undefined,
                 receipt: p.path ? undefined : p.receipt,
@@ -631,6 +702,8 @@ export function createSetup(options: SetupOptions) {
               remove,
             );
           }
+          if (patch.vendor !== undefined)
+            p.vendor = Object.keys(patch.vendor).length ? patch.vendor : undefined;
           if (patch.color !== undefined) p.color = patch.color;
           if (patch.timeoutSeconds !== undefined) p.timeoutSeconds = patch.timeoutSeconds;
           if (patch.loginMethod !== undefined) p.loginMethod = patch.loginMethod;
@@ -694,14 +767,37 @@ export function createSetup(options: SetupOptions) {
             options.confirmedArguments?.delete(input),
           ),
         ),
-      removeCustom: ({ agentId }) =>
+      removeCustom: ({ agentId, removeVersion }) =>
         serial(async (list) => {
           checkBusy();
           const p = find(list, agentId);
           if (builtin(agentId) && !p.driverId) throw new ServiceError("builtin");
           if ((await impact(list, agentId)).tasks.some((t) => t.busy))
             throw new ServiceError("tasks_busy");
-          await save(list.filter((p) => p.agentId !== agentId));
+          const next = list.filter((item) => item.agentId !== agentId);
+          if (removeVersion) {
+            // Only the selected, pinned copy inside our private registry can
+            // be removed. Never infer ownership from a PATH or script install.
+            if (!p.registryId || !p.path || agentId !== prefix + p.registryId)
+              throw new ServiceError("not_managed");
+            const spec = registryPlan(system, agentId, { version: removeVersion, path: p.path });
+            const path = await registryPath(dataDir, spec);
+            if (path !== p.path) throw new ServiceError("not_managed");
+            for (const other of next) {
+              const file = other.path ?? agents.get(other.agentId)?.path;
+              if (file && (file === path || (await realpath(file).catch(() => undefined)) === path))
+                throw new ServiceError("program_shared");
+            }
+            await idle();
+            await save(next);
+            try {
+              await verifyFile(path, spec);
+              await unlink(path);
+            } catch {
+              await save(list);
+              throw new ServiceError("program_remove_failed");
+            }
+          } else await save(next);
           await forget(vault, p);
           agents.delete(agentId);
           reports.delete(agentId);
@@ -828,7 +924,7 @@ export function createSetup(options: SetupOptions) {
           const info = agentOf(p);
           if (!info.path || info.state !== "ready" || !info.enabled) continue;
           if (p.registryId) {
-            const plan = registryPlan(system, p.agentId);
+            const plan = registryPlan(system, p.agentId, { path: info.path });
             if (
               info.path !== (await registryPath(dataDir, plan)) ||
               !(await verifyFile(info.path, plan).then(
@@ -847,7 +943,9 @@ export function createSetup(options: SetupOptions) {
               driverId: driverOf(p),
               piRoot: driverOf(p) === "pi" ? dataDir : undefined,
               searchPath: search.path,
-              integrity: p.registryId ? registryPlan(system, p.agentId).integrity : undefined,
+              integrity: p.registryId
+                ? registryPlan(system, p.agentId, { path: info.path }).integrity
+                : undefined,
               revision: p.revision,
               boundary: p.boundary,
               preferences: p.models ?? [],

@@ -81,6 +81,7 @@ export function Secret({ task, request }: { task: Task; request: SecretRequest }
         <label className="note">
           <bdi className="k2 t12 el">{visible(field)}</bdi>
           <input
+            id={`secret-${taskId}`}
             type="password"
             autoComplete="off"
             spellCheck={false}

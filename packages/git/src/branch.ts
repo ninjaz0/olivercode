@@ -9,7 +9,7 @@ function within(parent: string, path: string) {
   return !isAbsolute(diff) && diff !== ".." && !diff.startsWith(`..${sep}`);
 }
 export function moving(move: GitMove) {
-  return move.kind !== "create" || move.switchTo;
+  return move.kind !== "delete" && (move.kind !== "create" || move.switchTo);
 }
 export async function branchPlan(host: Host, r: Repo, move: GitMove): Promise<GitBranchPlan> {
   await writable(r, "refs");
@@ -18,7 +18,8 @@ export async function branchPlan(host: Host, r: Repo, move: GitMove): Promise<Gi
   if (!head) fail("no_commits");
   if (branch) await checkRef(r, `refs/heads/${branch}`);
   if (move.kind !== "forward") await checkRef(r, `refs/heads/${branchName(move.name)}`);
-  let target = head;
+  let target = head,
+    unmerged: number | undefined;
   if (move.kind === "create") {
     const name = branchName(move.name);
     if (
@@ -31,12 +32,16 @@ export async function branchPlan(host: Host, r: Repo, move: GitMove): Promise<Gi
       fail("branch_exists");
     if (move.from)
       target = list.branches.find((b) => b.ref === move.from)?.oid ?? fail("invalid_branch");
-  } else if (move.kind === "switch") {
+  } else if (move.kind === "switch" || move.kind === "delete") {
     const name = branchName(move.name);
     const next = list.branches.find((b) => !b.remote && b.name === name);
     if (!next || next.current) fail("invalid_branch");
     if (next.occupied) fail("branch_occupied");
     target = next.oid;
+    if (move.kind === "delete") {
+      unmerged = Number(await r.git.text(r.root, ["rev-list", "--count", `${head}..${target}`]));
+      if (!Number.isSafeInteger(unmerged) || unmerged < 0) fail("missing_history");
+    }
   } else {
     if (!branch || !now.upstream) fail("no_upstream");
     const upstream = list.branches.find((b) => b.remote && b.name === now.upstream);
@@ -60,7 +65,7 @@ export async function branchPlan(host: Host, r: Repo, move: GitMove): Promise<Gi
         .sort((a, b) => a.taskId.localeCompare(b.taskId))
     : [];
   const index = fingerprint(await stat(join(r.meta, "index")));
-  const version = digest([r.stamp, move, branch, head, target, dirty, affected, index]);
+  const version = digest([r.stamp, move, branch, head, target, dirty, affected, index, unmerged]);
   return {
     planId: randomUUID(),
     version,
@@ -71,6 +76,7 @@ export async function branchPlan(host: Host, r: Repo, move: GitMove): Promise<Gi
     target,
     dirty,
     affected,
+    unmerged,
   };
 }
 export async function applyBranch(
@@ -78,8 +84,10 @@ export async function applyBranch(
   r: Repo,
   plan: GitBranchPlan,
   verify: () => Promise<void>,
+  confirmUnmerged = false,
 ) {
   const { move, target } = plan;
+  if (move.kind === "delete" && plan.unmerged && !confirmUnmerged) fail("unmerged");
   if (moving(move)) {
     if (plan.dirty) fail("dirty");
     if (plan.affected.some((t) => t.busy)) fail("project_busy");
@@ -96,7 +104,15 @@ export async function applyBranch(
   const check = await branchPlan(host, r, move);
   if (check.version !== plan.version || !same(check.root, plan.root)) fail("stale_plan");
   try {
-    if (move.kind === "forward") {
+    if (move.kind === "delete") {
+      await r.git.run(r.root, [
+        "update-ref",
+        "--no-deref",
+        "-d",
+        `refs/heads/${move.name}`,
+        target,
+      ]);
+    } else if (move.kind === "forward") {
       await r.git.run(r.root, [
         "merge",
         "--ff-only",

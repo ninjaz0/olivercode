@@ -27,7 +27,7 @@ export type Route =
       citation?: import("@olivercode/contracts").Citation;
       find?: boolean;
       search?: string;
-      open?: "context" | "swap" | "rewind" | "undo" | "putBack";
+      open?: "context" | "swap" | "rewind" | "undo" | "putBack" | "taskTools";
     }
   | { page: "batch"; batchId: string; view?: "web" | "diff" | "say" }
   | { page: "board"; notice?: string }

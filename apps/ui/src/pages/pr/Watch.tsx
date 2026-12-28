@@ -116,10 +116,12 @@ export function Connections({
   const { d, scope } = ctx;
   const links = useLinks().filter((x) => same(x, scope) && x.number === d.number);
   const [id, setId] = useState(ctx.taskId);
+  const [review, setReview] = useState<boolean>();
+  const marked = review ?? !!links.find((x) => x.taskId === id)?.reviewTask;
   const { run, busy, error } = useAction();
   const save = (taskId: string, remove: boolean) =>
     run(async () => {
-      await forge.link({ ...scope, taskId, number: d.number, remove });
+      await forge.link({ ...scope, taskId, number: d.number, remove, reviewTask: marked });
       if (!remove) close();
     });
   return (
@@ -133,7 +135,19 @@ export function Connections({
             </Button>
           </div>
         ))}
-      <TaskPicker taskId={id} choose={setId} />
+      <TaskPicker
+        taskId={id}
+        choose={(id) => {
+          setId(id);
+          setReview(undefined);
+        }}
+      />
+      {!copy && (
+        <label>
+          <input type="checkbox" checked={marked} onChange={(e) => setReview(e.target.checked)} />{" "}
+          标为专门审查代码的任务
+        </label>
+      )}
       <Button
         kind="primary"
         disabled={!id || busy}
@@ -215,7 +229,9 @@ function Linked({ link }: { link: ForgeLink }) {
         )}
       </div>
       {watch && <Watch link={link} close={() => setWatch(false)} />}
-      {!action && merge && <Merge d={d} plan={setAction} close={() => setMerge(false)} />}
+      {!action && merge && (
+        <Merge d={d} taskId={link.taskId} plan={setAction} close={() => setMerge(false)} />
+      )}
       {action && (
         <Confirm
           action={action}

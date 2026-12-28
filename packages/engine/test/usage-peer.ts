@@ -66,7 +66,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       break;
     case "session/prompt": {
       const text = params.prompt[0].text;
-      if (text === "fail") {
+      if (text === "cold" || text === "unknown") {
+        update({
+          ...call,
+          model,
+          usage: {
+            ...call.usage,
+            cachedReadTokens: text === "cold" ? 0 : undefined,
+            cachedWriteTokens: 0,
+          },
+        });
+        reply({ stopReason: "end_turn" });
+      } else if (text === "fail") {
         update({ ...call, model });
         send({ id, error: { code: -32603, message: "failed" } });
       } else if (text === "stop") {

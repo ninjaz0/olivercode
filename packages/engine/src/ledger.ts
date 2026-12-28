@@ -403,7 +403,7 @@ export class Ledger {
       this.saveEntry({ ...entryBase(task), kind: "divider", divider: "context_compacted" });
     this.db.usage.finish(task, row, to);
     this.move(task, row, to);
-    if (task.delegate) this.notifyParent?.(task);
+    this.notifyParent?.(task);
     const intent = requireValue(this.db.get("commands", requireValue(row.plan.commandId)));
     this.receipt(
       intent.command,
@@ -549,13 +549,20 @@ export class Ledger {
               (e) => e.turnId === turnId && e.kind === "tool" && e.toolCallId === event.toolCallId,
             );
           const tool = previous?.kind === "tool" ? previous : undefined;
-          if (tool?.endedAt) break;
-          const status = event.status ?? tool?.status ?? "pending";
+          // The launcher may finish before the async shell is announced.
+          if (tool?.endedAt && !event.backgroundCommand) break;
+          const status =
+            event.backgroundCommand?.state === "stopped"
+              ? "cancelled"
+              : (event.status ?? tool?.status ?? "pending");
           this.saveEntry({
             ...(tool ?? base),
             ...event,
             startedAt: tool?.startedAt ?? base.at,
-            endedAt: status === "completed" || status === "failed" ? base.at : undefined,
+            endedAt:
+              status === "completed" || status === "failed" || status === "cancelled"
+                ? base.at
+                : undefined,
             kind: "tool",
             title: event.title ?? tool?.title ?? "",
             toolCallId: event.toolCallId,

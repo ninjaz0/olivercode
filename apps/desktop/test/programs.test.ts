@@ -62,7 +62,21 @@ test("only the native picker grants a program path, not arguments or environment
     check("install", { agentId, runId: "one" }, false),
     (err) => err instanceof ServiceError && err.code === "cancelled",
   );
+  await check("updatePreferences", { notify: true, minutes: 30, automatic: false });
   assert.equal(dialogs.length, 6);
+  await assert.rejects(
+    check("updatePreferences", { notify: false, minutes: 30, automatic: true }, false),
+    { code: "cancelled" },
+  );
+  assert.match(dialogs[6] ?? "", /自动更新.*助手/);
+  await assert.rejects(check("configure", { agentId, vendor: { chrome: true } }, false), {
+    code: "cancelled",
+  });
+  assert.match(dialogs[7] ?? "", /Chrome/);
+  await assert.rejects(check("configure", { agentId, vendor: { agent: "reviewer" } }, false), {
+    code: "cancelled",
+  });
+  assert.match(dialogs[8] ?? "", /reviewer/);
   assert.match(dialogs[0] ?? "", /测试工具[\s\S]*"typed" "acp"/);
   assert.match(dialogs[1] ?? "", /"selected" "--test" "two words"/);
   assert.match(dialogs[2] ?? "", /EXAMPLE/);
@@ -349,4 +363,37 @@ test("重置内置 AI 先列出变量名和受影响任务，取消后不允许�
   assert.match(shown, /恢复/);
   assert.match(shown, /EXAMPLE_KEY/);
   assert.match(shown, /原任务/);
+});
+
+test("目录程序仅在可核实的当前版本上询问系统确认，取消则保留", async () => {
+  const agentId = "custom-registry-antigravity-acp";
+  const agent = SetupAgent.parse({
+    agentId,
+    enabled: true,
+    name: "Google Antigravity",
+    source: "custom",
+    state: "ready",
+    path: "/private/registered/agy",
+    version: "1.6.2",
+    registryVersions: ["1.6.2", "1.5.32"],
+  });
+  const asked: string[] = [];
+  const check = (removeVersion?: string) =>
+    authorizeProgram(
+      { service: "setup", method: "removeCustom", input: { agentId, removeVersion } },
+      {
+        status: async () => [agent],
+        plan: async () => ({ command: "", source: "" }),
+        picked: async () => false,
+        confirm: async (_, detail) => {
+          asked.push(detail);
+          return false;
+        },
+      },
+    );
+  await check();
+  await assert.rejects(check("1.5.32"), { code: "plan_expired" });
+  assert.equal(asked.length, 0);
+  await assert.rejects(check("1.6.2"), { code: "cancelled" });
+  assert.match(asked[0] ?? "", /1\.6\.2[\s\S]*registered\/agy/);
 });

@@ -13,6 +13,7 @@ export interface TestedCommand {
 interface Context {
   tested?: TestedCommand;
   approvedArguments?(): void;
+  automaticUpdates?(): Promise<boolean>;
   status(): Promise<SetupAgent[]>;
   impact?(id: string): Promise<string[]>;
   plan(
@@ -43,11 +44,51 @@ const quote = (s: string) =>
 export async function authorizeProgram(call: Call, context: Context) {
   const { method, input } = call;
   const api = SetupApi.methods;
-  if (!["configure", "install", "test", "testModel", "addAccount", "addCustom"].includes(method))
+  if (
+    ![
+      "configure",
+      "install",
+      "test",
+      "testModel",
+      "addAccount",
+      "addCustom",
+      "removeCustom",
+      "updatePreferences",
+    ].includes(method)
+  )
     return;
   const ask = async (message: string, detail: string) => {
     if (!(await context.confirm(message, detail))) throw new ServiceError("cancelled");
   };
+  if (method === "removeCustom") {
+    const { agentId, removeVersion } = api.removeCustom.input.parse(input);
+    if (!removeVersion) return;
+    const current = (await context.status()).find((a) => a.agentId === agentId);
+    if (
+      !current?.registryVersions?.includes(removeVersion) ||
+      current.version !== removeVersion ||
+      !current.path
+    )
+      throw new ServiceError("plan_expired");
+    await ask(
+      "同时删除这个版本的程序？",
+      [
+        visible(current.name),
+        visible(removeVersion),
+        visible(current.path),
+        "只删除 OliverCode 目录里的这份程序，保留其他版本、登录目录和对话。",
+      ].join("\n"),
+    );
+    return;
+  }
+  if (method === "updatePreferences") {
+    if (api.updatePreferences.input.parse(input).automatic && !(await context.automaticUpdates?.()))
+      await ask(
+        "空闲时自动更新助手程序？",
+        "允许 OliverCode 从厂商官网下载并运行安装脚本，更新由它安装且未被替换的助手。共用这个程序的账号也会更新。可以随时在 AI 设置里关闭。",
+      );
+    return;
+  }
   if (method === "install") {
     const { agentId, planId } = api.install.input.parse(input);
     const plan = await context.plan(agentId, planId);
@@ -133,6 +174,19 @@ export async function authorizeProgram(call: Call, context: Context) {
         ].join("\n"),
       );
       return;
+    }
+    const vendor = patch.vendor;
+    if (vendor) {
+      const changes = [];
+      if (vendor.chrome && !agent.vendor?.chrome)
+        changes.push(
+          "允许 Claude 在执行任务时连接 Chrome 扩展，可能读取网页和操作已登录的站点。网页权限由扩展单独管理。",
+        );
+      if (vendor.agent && vendor.agent !== agent.vendor?.agent)
+        changes.push(
+          `使用助手「${visible(vendor.agent)}」。它可以加载项目里的指令和工具，请只在信任的项目中使用这个账号。`,
+        );
+      if (changes.length) await ask("启用这个 AI 的专用选项？", [name, ...changes].join("\n"));
     }
     args = patch.args ?? agent.args;
     changed = !isDeepStrictEqual(args, agent.args);

@@ -1,9 +1,13 @@
 import type { GitBranch, GitMove, GitStatus, Task } from "@olivercode/contracts";
 import { type ReactNode, useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
+import { go } from "../../app/route.ts";
+import { draftFor } from "../../composer/draft.ts";
 import { Button, Icon, Toggle } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
+import { pathKey } from "../settings/operations.ts";
 import { Commit, Transfer } from "./Commit.tsx";
+import { Modules } from "./Modules.tsx";
 import { Permissions } from "./Permissions.tsx";
 import { clean, Pending, short, useAction, useRead, useRepo, version, Window } from "./shared.tsx";
 import { problem, gitText as t } from "./text.ts";
@@ -15,7 +19,15 @@ export function Branches({
   choose,
   close,
   localOnly = false,
-}: { workDir: string; choose: (b: GitBranch) => void; localOnly?: boolean } & Close) {
+  remoteOnly = false,
+  byName,
+}: {
+  workDir: string;
+  choose: (b: GitBranch) => void;
+  localOnly?: boolean;
+  remoteOnly?: boolean;
+  byName?: (name: string) => void;
+} & Close) {
   const { git } = useClient();
   const [page, setPage] = useState(0);
   const [query, setQuery] = useState("");
@@ -26,7 +38,11 @@ export function Branches({
     ),
   );
   return (
-    <Window title={localOnly ? t.switch : t.selectBase} close={close} width={440}>
+    <Window
+      title={remoteOnly ? t.online : localOnly ? t.branches : t.selectBase}
+      close={close}
+      width={440}
+    >
       <input
         className="fld"
         aria-label={t.search}
@@ -37,30 +53,43 @@ export function Branches({
           setPage(0);
         }}
       />
+      {byName && query.trim() && (
+        <Button size="sm" onClick={() => byName(query.trim())}>
+          直接从网上取「{clean(query.trim())}」
+        </Button>
+      )}
       {!data ? (
         <Pending {...read} />
       ) : (
         <>
           <div className="gp oc-git-files">
             {!data.branches.length && <p className="sr">{t.noHistory}</p>}
-            {data.branches.map((b) => (
-              <button
-                type="button"
-                className="sr"
-                key={b.ref}
-                disabled={localOnly && (b.remote || b.current || b.occupied)}
-                onClick={() => choose(b)}
-              >
-                <Icon name="branch" size="s" />
-                <span className="sp m el" title={clean(b.name)}>
-                  {clean(b.name)}
-                </span>
-                <span className="k3 t12">
-                  {b.occupied ? t.occupied : b.current ? t.current : b.remote ? t.remote : t.local}
-                </span>
-                <span className="n k3 t12">{short(b.oid)}</span>
-              </button>
-            ))}
+            {data.branches
+              .filter((b) => !remoteOnly || b.remote)
+              .map((b) => (
+                <button
+                  type="button"
+                  className="sr"
+                  key={b.ref}
+                  disabled={localOnly && (b.remote || b.current || b.occupied)}
+                  onClick={() => choose(b)}
+                >
+                  <Icon name="branch" size="s" />
+                  <span className="sp m el" title={clean(b.name)}>
+                    {clean(b.name)}
+                  </span>
+                  <span className="k3 t12">
+                    {b.occupied
+                      ? t.occupied
+                      : b.current
+                        ? t.current
+                        : b.remote
+                          ? t.remote
+                          : t.local}
+                  </span>
+                  <span className="n k3 t12">{short(b.oid)}</span>
+                </button>
+              ))}
           </div>
           <Pages page={page} setPage={setPage} more={data.more} />
         </>
@@ -150,15 +179,16 @@ function Move({ workDir, move, close }: Close & { workDir: string; move: GitMove
   const { data: plan } = target;
   const action = useAction(),
     toast = useToast();
-  const moves = move.kind !== "create" || move.switchTo;
+  const [remove, setRemove] = useState(false);
+  const moves = move.kind !== "delete" && (move.kind !== "create" || move.switchTo);
   const busy = plan?.affected.some((t) => t.busy);
-  const blocked = moves && (plan?.dirty || busy);
+  const blocked = (moves && (plan?.dirty || busy)) || (!!plan?.unmerged && !remove);
   const apply = () =>
     void action.run(async () => {
       if (!plan) return;
-      await git.applyBranch({ workDir, ...version(plan) });
+      await git.applyBranch({ workDir, ...version(plan), confirmUnmerged: remove });
       close();
-      toast(t.switched);
+      toast(move.kind === "delete" ? t.deleted : t.switched);
     });
   return (
     <Window
@@ -172,6 +202,7 @@ function Move({ workDir, move, close }: Close & { workDir: string; move: GitMove
         action.error
           ? () => {
               action.setError(undefined);
+              setRemove(false);
               target.retry();
             }
           : apply
@@ -189,7 +220,20 @@ function Move({ workDir, move, close }: Close & { workDir: string; move: GitMove
             </div>
           </div>
           {move.kind === "forward" && <p>{t.forwardHint}</p>}
-          {moves ? (
+          {move.kind === "delete" ? (
+            plan.unmerged ? (
+              <label className="f rd">
+                <input
+                  type="checkbox"
+                  checked={remove}
+                  onChange={(e) => setRemove(e.target.checked)}
+                />
+                {t.unmerged(plan.unmerged)}
+              </label>
+            ) : (
+              <p>{t.merged}</p>
+            )
+          ) : moves ? (
             <>
               <p>{plan.affected.length ? t.affected : t.none}</p>
               <div className="gp oc-git-files">
@@ -210,7 +254,17 @@ function Move({ workDir, move, close }: Close & { workDir: string; move: GitMove
     </Window>
   );
 }
-type View = "permissions" | "commit" | "both" | "push" | "refresh" | "switch" | "create" | GitMove;
+type View =
+  | "modules"
+  | "permissions"
+  | "commit"
+  | "both"
+  | "push"
+  | "refresh"
+  | "switch"
+  | "delete"
+  | "create"
+  | GitMove;
 function label(state: Git) {
   return clean(state.branch ?? t.detached) + (state.dirty ? " *" : "");
 }
@@ -228,6 +282,7 @@ export function GitFooter({
 }) {
   const { workDir } = task;
   const repo = useRepo(workDir, task.state);
+  const client = useClient();
   const [anchor, setAnchor] = useState<Anchor>();
   const [view, setView] = useState<View | undefined>(() =>
     !bar && new URLSearchParams(location.search).get("scene") === "commit" ? "commit" : undefined,
@@ -244,6 +299,36 @@ export function GitFooter({
     setAnchor(undefined);
     setView(v);
   };
+  async function another(branch?: string) {
+    setAnchor(undefined);
+    const draft = draftFor(client);
+    await draft.ready;
+    const dir = task.projectDir;
+    draft.patch({
+      place: branch ? "copy" : "folder",
+      placeDir: dir,
+      existingCopy: undefined,
+      multi: undefined,
+      localStart: dir,
+      base: branch ? { dir, branch } : undefined,
+    });
+    draft.requestFocus(true);
+    go({ page: "new", projectDir: dir });
+  }
+  const parent = repo.data?.kind === "needs_root" ? repo.data.root : undefined;
+  async function selectRoot() {
+    try {
+      const { path } = await client.shell.pickFolder({});
+      if (!path) return;
+      if (!parent || pathKey(path) !== pathKey(parent)) {
+        toast(`请选择上层仓库 ${clean(parent ?? "")}`);
+        return;
+      }
+      go({ page: "new", projectDir: path });
+    } catch {
+      toast(t.chooseFolder);
+    }
+  }
   if (!view && !state) {
     if (bar || task.folderMissing || task.state === "queued") return null;
     const reason =
@@ -253,6 +338,11 @@ export function GitFooter({
         <span className="t12 k2" title={reason}>
           {reason}
         </span>
+        {parent && (
+          <Button size="sm" onClick={() => void selectRoot()}>
+            选择上层仓库
+          </Button>
+        )}
         <Button size="sm" onClick={repo.retry}>
           {t.retry}
         </Button>
@@ -313,6 +403,11 @@ export function GitFooter({
                 : t.cached}
             </div>
           </div>
+          {state.autoSkipped && (
+            <div className="oc-git-summary t12 am">
+              {t.autoSkip} · {problem({ code: state.autoSkipped })}
+            </div>
+          )}
           {state.lastCommit && (
             <div className="oc-git-summary t12">
               {state.lastCommit.outcome === "saved" ? t.lastSaved : t.lastCheck} ·{" "}
@@ -335,30 +430,67 @@ export function GitFooter({
           {state.readOnly ? (
             <p className="oc-git-summary am">{problem({ code: state.readOnly })}</p>
           ) : (
-            (["commit", "both", "push", "refresh", "forward", "switch", "create"] as const).map(
-              (key, i) => (
-                <div key={key}>
-                  {(i === 3 || i === 5) && <div className="sep" />}
-                  <button
-                    type="button"
-                    className="mi"
-                    onClick={() => choose(key === "forward" ? { kind: "forward" } : key)}
-                  >
-                    <Icon name={i === 0 ? "check" : i <= 2 ? "up" : i <= 4 ? "reload" : "branch"} />
-                    {key === "push" && state.lastUpload?.outcome === "unknown"
-                      ? t.verifyUpload
-                      : t[key]}
-                  </button>
-                </div>
-              ),
-            )
+            (
+              [
+                "commit",
+                "both",
+                "push",
+                "refresh",
+                "forward",
+                "switch",
+                "create",
+                "delete",
+              ] as const
+            ).map((key, i) => (
+              <div key={key}>
+                {(i === 3 || i === 5) && <div className="sep" />}
+                <button
+                  type="button"
+                  className="mi"
+                  onClick={() => choose(key === "forward" ? { kind: "forward" } : key)}
+                >
+                  <Icon name={i === 0 ? "check" : i <= 2 ? "up" : i <= 4 ? "reload" : "branch"} />
+                  {key === "push" && state.lastUpload?.outcome === "unknown"
+                    ? t.verifyUpload
+                    : t[key]}
+                </button>
+              </div>
+            ))
           )}
+          {state.readOnly === "submodules" && (
+            <button type="button" className="mi" onClick={() => choose("modules")}>
+              下载附属仓库
+            </button>
+          )}
+          <div className="sep" />
+          {state.branch && !state.readOnly && (
+            <button type="button" className="mi" onClick={() => void another(state.branch)}>
+              从这个分支再开任务
+            </button>
+          )}
+          <button type="button" className="mi" onClick={() => void another()}>
+            在本机原文件夹新建任务
+          </button>
+          <button
+            type="button"
+            className="mi"
+            onClick={() => {
+              setAnchor(undefined);
+              navigator.clipboard.writeText(task.projectDir).then(
+                () => toast("已复制项目路径"),
+                () => toast(clean(task.projectDir)),
+              );
+            }}
+          >
+            复制项目文件夹位置
+          </button>
           <button type="button" className="mi" onClick={() => choose("permissions")}>
             {t.permissions}
           </button>
           {extra?.(state, () => setAnchor(undefined))}
         </Popover>
       )}
+      {view === "modules" && <Modules workDir={workDir} close={close} />}
       {view === "permissions" && <Permissions close={close} />}
       {(view === "commit" || view === "both") && (
         <Commit
@@ -385,12 +517,12 @@ export function GitFooter({
         />
       )}
       {view === "create" && <Create workDir={workDir} close={close} choose={choose} />}
-      {view === "switch" && (
+      {(view === "switch" || view === "delete") && (
         <Branches
           workDir={workDir}
           localOnly
           close={close}
-          choose={(b) => choose({ kind: "switch", name: b.name })}
+          choose={(b) => choose({ kind: view, name: b.name })}
         />
       )}
       {typeof view === "object" && <Move workDir={workDir} move={view} close={close} />}

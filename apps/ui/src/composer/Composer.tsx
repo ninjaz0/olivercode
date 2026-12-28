@@ -1,5 +1,11 @@
 import type { AppClient, ConfigOption, PermissionMode, Settings } from "@olivercode/contracts";
-import { cleanPrompt, effectiveSettings, limitPermission, projectKey } from "@olivercode/contracts";
+import {
+  cleanPrompt,
+  effectiveSettings,
+  gitPreferences,
+  limitPermission,
+  projectKey,
+} from "@olivercode/contracts";
 import {
   type DragEvent,
   type KeyboardEvent,
@@ -25,7 +31,10 @@ import { flow } from "../app/workflows.ts";
 import { Button, Icon, IconButton, Key, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
+import { useCopyStart } from "../pages/git/CopyStart.tsx";
 import { ProjectActions } from "../pages/git/Projects.tsx";
+import { LinkInDraft } from "../pages/git/RepoLinks.tsx";
+import { startOnline } from "../pages/git/start.ts";
 import { loginsFor } from "../pages/settings/ai/login.ts";
 import { direction } from "../pages/task/direction.ts";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
@@ -164,11 +173,13 @@ function TaskComposer({
   });
   const [composing, setComposing] = useState(false);
   const ime = useRef(false);
+  const [privateEntry, setPrivateEntry] = useState(false);
   const [suggest, setSuggest] = useState(false);
   const [reading, setReading] = useState(0);
   const [history, showHistory] = useState(false);
   const [pickStash, setPickStash] = useState(false);
   const [drag, setDrag] = useState(false);
+  const copyStart = useCopyStart();
   const [confirm, setConfirm] = useState<{ dir: string; background: boolean }>();
   const input = useRef<HTMLTextAreaElement>(null);
   const folderButton = useRef<HTMLButtonElement>(null);
@@ -331,7 +342,14 @@ function TaskComposer({
         ),
       );
   }
+  function openPrivateEntry() {
+    setSuggest(false);
+    const field = taskId && document.getElementById(`secret-${taskId}`);
+    if (field) requestAnimationFrame(() => field.focus());
+    else setPrivateEntry(true);
+  }
   const suggestions = useSuggestions({
+    secret: openPrivateEntry,
     input,
     task,
     dir: task?.workDir ?? dir,
@@ -741,10 +759,28 @@ function TaskComposer({
         }
       }
       const { fromTaskId, separate, base } = copyChoice(original, folder, settings.copies);
+      let start: { base?: string; baseCommit?: string; branchStem?: string } = { base };
       if (separate) {
         const supported = await copyOptions(engine, folder);
         if (!supported.available) return toast(copyReason(supported));
-        if (base && !supported.branches.includes(base)) return toast(words.invalidChoice);
+        const prefs = gitPreferences(settings, folder);
+        const online = startOnline(prefs, folder, original);
+        if (base && (!supported.git || (!online && !supported.branches.includes(base))))
+          return toast(words.invalidChoice);
+        if (
+          supported.git &&
+          (online || prefs.prefix || (prefs.naming && prefs.naming !== "random"))
+        ) {
+          const choice = await copyStart.request({
+            workDir: folder,
+            online,
+            base,
+            prefs,
+            text: original.text,
+          });
+          if (!choice || currentRoute() !== source) return;
+          start = choice;
+        }
       }
       const common = {
         groupId,
@@ -758,8 +794,8 @@ function TaskComposer({
           ? { fromTaskId }
           : separate
             ? {
-                base,
-                draftId: !base && dir === folder ? prepared : undefined,
+                ...start,
+                draftId: !start.base && !start.branchStem && dir === folder ? prepared : undefined,
                 setupPlanId:
                   !multi && !planning && original.setup?.dir === folder
                     ? original.setup.planId
@@ -952,6 +988,33 @@ function TaskComposer({
   const showStop = running && !task.recording && !ready;
   return (
     <>
+      {privateEntry && (
+        <Sheet label="私密填写" onClose={() => setPrivateEntry(false)}>
+          <span className="av lg">
+            <Icon name="lock" size="l" />
+          </span>
+          <h3>私密填写</h3>
+          <p>等 AI 说明服务和用途后，在专用卡片中填写。请勿把密钥发进对话。</p>
+          <div className="bs">
+            <Button onClick={() => setPrivateEntry(false)}>{words.cancel}</Button>
+            {!state.editing && (
+              <Button
+                kind="primary"
+                onClick={() => {
+                  setPrivateEntry(false);
+                  if (task?.secret) openPrivateEntry();
+                  else
+                    draft.insert(
+                      "请先说明需要哪项密钥、用于哪个服务和操作，并用 request_secret 打开私密填写卡。",
+                    );
+                }}
+              >
+                {task?.secret ? "去填写" : "写入请求草稿"}
+              </Button>
+            )}
+          </div>
+        </Sheet>
+      )}
       <fieldset
         aria-label={ph}
         className={cx("comp oc-composer", isNew && "big", drag && "oc-drag")}
@@ -967,6 +1030,7 @@ function TaskComposer({
         }}
         onDrop={dropped}
       >
+        <LinkInDraft text={state.text} taskId={taskId} />
         {state.link && (
           <div className="f oc-editing t12" role="status">
             <Icon name="link" size="s" />
@@ -1099,6 +1163,11 @@ function TaskComposer({
           onSelect={(e) => draft.select(e.currentTarget)}
           onScroll={(e) => draft.select(e.currentTarget)}
           onChange={(e) => {
+            if (/^\s*\/secret\s/iu.test(e.currentTarget.value)) {
+              draft.insert("", 0, draft.get().text.length);
+              openPrivateEntry();
+              return;
+            }
             draft.patch({ text: e.currentTarget.value });
             draft.select(e.currentTarget);
             setSuggest(true);
@@ -1106,6 +1175,11 @@ function TaskComposer({
           onPaste={(e) => {
             draft.select(e.currentTarget);
             const plain = e.clipboardData.getData("text/plain");
+            if (/^\s*\/secret(?:\s|$)/iu.test(plain)) {
+              e.preventDefault();
+              openPrivateEntry();
+              return;
+            }
             const force = inlinePaste.current;
             inlinePaste.current = false;
             if (
@@ -1468,6 +1542,7 @@ function TaskComposer({
           }}
         />
       )}
+      {copyStart.dialog}
       {confirm && (
         <TrustFolder
           dir={confirm.dir}

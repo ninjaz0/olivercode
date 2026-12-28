@@ -9,6 +9,7 @@ import {
   AccountButtons,
   Avatar,
   account,
+  canInstall,
   ErrorLine,
   InstallButton,
   iconOf,
@@ -22,6 +23,7 @@ import { NetworkProxy } from "./NetworkProxy.tsx";
 import { ProgramForm } from "./ProgramForm.tsx";
 import { copy, problem } from "./text.ts";
 import { useSetup, type View } from "./useSetup.ts";
+import { VendorOptions } from "./VendorOptions.tsx";
 
 function Row({ label, hint, children }: { label: string; hint?: string; children?: ReactNode }) {
   return (
@@ -161,6 +163,7 @@ function Details({
   const [pending, setPending] = useState("");
   const [edit, setEdit] = useState<boolean | "key">(false);
   const [remove, setRemove] = useState(false);
+  const [removeFile, setRemoveFile] = useState(false);
   const id = agent.agentId;
   const engine = view.engineAgents.get(id);
   const status = engine?.status;
@@ -173,7 +176,10 @@ function Details({
   const chooseProgram = () => void view.act(id, copy.checking, copy.failedPick, choose);
   const confirmRemove = async () => {
     const success = await view.act(id, copy.deleting, copy.failedRemove, async () => {
-      await setup.removeCustom({ agentId: id });
+      await setup.removeCustom({
+        agentId: id,
+        removeVersion: removeFile ? agent.version : undefined,
+      });
       await view.load(false);
     });
     if (success) onBack();
@@ -261,9 +267,9 @@ function Details({
                     ? copy.checkVersions
                     : copy.check}
               </Button>
-              {agent.source === "builtin" && agent.enabled && !agent.pathChosen && (
-                <InstallButton view={view} items={[agent]} />
-              )}
+              {((agent.source === "builtin" && !agent.pathChosen) ||
+                agent.registryVersions?.length) &&
+                agent.enabled && <InstallButton view={view} items={[agent]} />}
             </>
           )}
         </Row>
@@ -309,6 +315,7 @@ function Details({
           </Button>
         </Row>
         <InstancePreferences agent={agent} view={view} />
+        <VendorOptions agent={agent} view={view} />
         <Row label={copy.profile} hint={agent.configDir ?? copy.noProfile} />
         <Row label={copy.args} hint={agent.argumentTarget === "adapter" ? copy.adapter : copy.cli}>
           <span className="k3 m el" title={agent.args.join(" ")}>
@@ -331,7 +338,14 @@ function Details({
         </Row>
         {(agent.removable ?? agent.source === "custom") && (
           <Row label={agent.name}>
-            <Button size="sm" disabled={busy} onClick={() => setRemove(true)}>
+            <Button
+              size="sm"
+              disabled={busy}
+              onClick={() => {
+                setRemoveFile(false);
+                setRemove(true);
+              }}
+            >
               {copy.remove}
             </Button>
           </Row>
@@ -369,6 +383,12 @@ function Details({
       {remove && (
         <Sheet label={copy.remove} className="ai-sheet" onClose={() => setRemove(false)}>
           <h3>{copy.removePrompt(agent.name)}</h3>
+          {agent.registryVersions && agent.version && (
+            <div className="sr">
+              <span>同时删除程序 {agent.version}</span>
+              <Toggle checked={removeFile} onChange={setRemoveFile} label="同时删除程序" />
+            </div>
+          )}
           <ErrorLine message={view.errors.get(id)} />
           <div className="bs">
             <Button size="lg" disabled={busy} onClick={() => setRemove(false)}>
@@ -455,6 +475,18 @@ export function AiSettings({
               {copy.add}
             </Button>
           </div>
+          {!items.some((a) => a.agentId === "test") && (
+            <InstallButton
+              batch
+              view={view}
+              items={items.filter(
+                (a) =>
+                  ["codex", "claude", "anti"].includes(a.agentId) &&
+                  a.state === "missing" &&
+                  canInstall(a),
+              )}
+            />
+          )}
           {!items.length ? (
             <Empty>{copy.empty}</Empty>
           ) : (

@@ -119,6 +119,7 @@ export function Catalog({
                     items={[
                       SetupAgent.parse({
                         agentId: id,
+                        registryVersions: item.registryVersions,
                         state: "missing",
                         name: item.name,
                         source: "custom",

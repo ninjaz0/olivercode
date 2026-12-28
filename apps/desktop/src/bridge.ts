@@ -89,22 +89,19 @@ async function openEditor(path: string) {
 export function attachBridge(options: Options) {
   const { win, host, system, preview, log, dataDir } = options;
   const main = win.webContents;
-  const available = () =>
-    options.accepting() &&
-    !win.isDestroyed() &&
-    win.isVisible() &&
-    !win.isMinimized() &&
-    options.settings().voice.input;
+  const available = (wc?: Electron.WebContents | null) =>
+    options.accepting() && options.windows.visible(wc) && options.settings().voice.input;
   // The preview has a separate, deny-all session. Leave display and device
   // permissions locked on the default session as well.
   main.session.setPermissionCheckHandler(
     (wc, permission, origin, details) =>
-      available() &&
+      !!wc &&
+      available(wc) &&
       allowMicrophone(
-        main,
+        wc,
         wc,
         home,
-        main.getURL(),
+        wc.getURL(),
         permission,
         details,
         details.mediaType ? [details.mediaType] : undefined,
@@ -114,8 +111,8 @@ export function attachBridge(options: Options) {
   main.session.setPermissionRequestHandler((wc, permission, answer, details) => {
     const request = details as Electron.MediaAccessPermissionRequest;
     answer(
-      available() &&
-        allowMicrophone(main, wc, home, main.getURL(), permission, request, request.mediaTypes),
+      available(wc) &&
+        allowMicrophone(wc, wc, home, wc.getURL(), permission, request, request.mediaTypes),
     );
   });
   const audioFiles = new Set<string>();
@@ -124,12 +121,7 @@ export function attachBridge(options: Options) {
     vault: createVault(dataDir, safeStorage),
     preferences: () => options.settings().voice,
     real: () => host.realAI,
-    visible: () =>
-      options.accepting() &&
-      !win.isDestroyed() &&
-      win.isVisible() &&
-      !win.isMinimized() &&
-      main.getURL() === home,
+    visible: () => options.accepting() && options.windows.visible(),
     call: (call, grants) => host.call(call, grants),
     confirm: async (message, detail) =>
       (
@@ -440,6 +432,10 @@ export function attachBridge(options: Options) {
     try {
       const grants: Grants = {};
       const draft = await authorizeProgram(call, {
+        async automaticUpdates() {
+          const result = await host.call({ service: "setup", method: "status", input: {} });
+          return !!SetupApi.methods.status.output.parse(result).updates?.automatic;
+        },
         approvedArguments() {
           grants.argumentsConfirmed = true;
         },
@@ -796,9 +792,11 @@ export function attachBridge(options: Options) {
   });
   // Card answers and tracker credentials are never passed to command logging or replay, even on rejection.
   ipcMain.handle(channel.secret, async (event, raw: unknown) => {
-    if (!ours(event) || !options.accepting()) return { ok: false, code: "access_denied" };
+    if (!options.accepting()) return { ok: false, code: "access_denied" };
     return respond(raw, (call) => {
       if (!secretCall(call)) throw new ServiceError("invalid_service");
+      if (call.service === "secrets") return options.windows.call(event, call, (c) => host.call(c));
+      if (!ours(event)) throw new ServiceError("access_denied");
       if (call.service === "shell") return hold(() => invoke(options.network, call));
       if (call.service === "connect") return hold(() => connect(call));
       return host.call(call);

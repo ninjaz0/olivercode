@@ -1,8 +1,14 @@
-import type { AppClient, NativeEnginePort } from "@olivercode/contracts";
+import {
+  type AppClient,
+  credential,
+  type GitPreferences,
+  type NativeEnginePort,
+} from "@olivercode/contracts";
 import { t } from "./text.ts";
 export type Item = { path: string; kind?: string; additions?: number; deletions?: number };
 export const safe = (s: string) =>
-  !/(?:github_pat_|gh[pousr]_|(?:^|\b)sk-|AKIA|-----BEGIN .*PRIVATE KEY|(?:authorization|bearer|basic|password|secret|token|api[_-]?key|cookie)\s*[:= ]\s*\S|https?:\/\/[^/\s]+@|[\p{Bidi_Control}])/iu.test(
+  !credential.test(s) &&
+  !/(?:\b(?:password|secret|token|api[_-]?key|cookie|authorization)\s*[:=]\s*\S|https?:\/\/[^/\s]+@|[\p{Bidi_Control}])/iu.test(
     s,
   );
 const relative = (s: string) => !!s && !/(?:^[\\/~]|:|\\|(?:^|\/)\.\.?(?:\/|$)|[\p{Cc}])/u.test(s);
@@ -11,19 +17,27 @@ export async function pullFiles(
   workDir: string,
   head: string,
   base: string,
+  prefs: GitPreferences = {},
 ) {
   if (!base) return { items: [], reason: t.noBranch };
   const { branches } = await git.branches({ workDir, query: base, limit: 100 });
   const target =
-    branches.find((x) => !x.remote && x.name === base) ??
-    branches.find((x) => x.remote && x.name === `origin/${base}`);
+    branches.find((x) => x.remote && x.name === `origin/${base}`) ??
+    branches.find((x) => !x.remote && x.name === base);
   if (!target) return { items: [], reason: t.noBranch };
   const view = await git.changes({
     workDir,
     source: { kind: "main", base: target.ref, includeWorking: false },
   });
   if (view.right !== head) return { items: [], reason: t.changed };
+  const context =
+    prefs.useTemplate !== false || prefs.style === "project"
+      ? await git
+          .writingContext({ workDir, base: target.ref, history: prefs.style === "project" })
+          .catch(() => undefined)
+      : undefined;
   return {
+    context,
     items: view.changes,
     reason: view.truncated ? t.partial : view.changes.length ? "" : t.noFiles,
   };
@@ -33,6 +47,8 @@ export async function generate(
   projectDir: string,
   purpose: "commit" | "pull_request",
   items: Item[],
+  prefs: GitPreferences = {},
+  context?: { titles: string[]; template?: string },
 ) {
   const lines = items
     .filter((i) => relative(i.path) && safe(i.path) && safe(i.kind ?? ""))
@@ -52,14 +68,30 @@ export async function generate(
   const paths = lines.map((x) => x.path);
   if (
     paths.some((p) =>
-      /(^|\/)(?:\.env\b|\.ssh\b|\.npmrc|.*(?:credential|secret|token|password|\.pem$|\.key$))/i.test(
-        p,
-      ),
+      /(^|\/)(?:\.env\b|\.ssh\b|\.npmrc|credentials(?:\.json)?$|.*\.(?:pem|key|p12|pfx)$)/i.test(p),
     )
   )
     return fallback;
   const requestId = crypto.randomUUID();
-  const input = Array.from(`${t.external}\n${JSON.stringify(lines)}`)
+  const style =
+    prefs.style === "conventional"
+      ? "采用 Conventional Commits 格式，标题简短"
+      : prefs.style === "project"
+        ? "参考近期提交的文风"
+        : "用简明中文概括改动";
+  const material = {
+    style,
+    requirements: prefs.writing,
+    examples: prefs.style === "project" ? context?.titles.slice(0, 5) : undefined,
+    template:
+      purpose === "pull_request" && prefs.useTemplate !== false
+        ? context?.template?.slice(0, 1800)
+        : undefined,
+  };
+  if (credential.test(JSON.stringify(material))) return fallback;
+  const input = Array.from(
+    `${t.external}\n${JSON.stringify(material).slice(0, purpose === "commit" ? 2400 : 4000)}\n${JSON.stringify(lines)}`,
+  )
     .slice(0, purpose === "commit" ? 4000 : 6000)
     .join("");
   const request = { type: "generate_text", requestId, projectDir, purpose, input, paths } as const;

@@ -14,12 +14,14 @@ import { words } from "./text.ts";
 export function useLocalCommand({
   task,
   draft,
+  secret,
   plan,
   side,
   dismiss,
 }: {
   task?: Task;
   draft: DraftStore;
+  secret: () => void;
   plan?: () => void;
   side?: () => void;
   dismiss: () => void;
@@ -31,9 +33,14 @@ export function useLocalCommand({
   return () => {
     const original = draft.get();
     const cmd = localCommand(original.text);
-    if (!cmd || original.editing) return false;
+    if (!cmd || (original.editing && cmd.action !== "secret")) return false;
     dismiss();
     const { action, rest } = cmd;
+    if (action === "secret") {
+      consume(draft, original);
+      secret();
+      return true;
+    }
     if (action === "plan") {
       if (plan) {
         consume(draft, original, rest);

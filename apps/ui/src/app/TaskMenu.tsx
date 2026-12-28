@@ -436,18 +436,19 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
               {!owner && item("list", text.manage, next("manage"), true)}
               {item("copy", o.copy, next("copy"), true)}
               {!owner && item("ext", text.openFolder, next("open"), true)}
-              {!owner &&
-                workspaceReady(task) &&
+              {workspaceReady(task) &&
                 item("tool", connectWords.taskSettings, () => {
                   close();
-                  taskTools(task);
+                  if (owner && here.page === "task") go({ ...here, open: "taskTools" });
+                  else taskTools(task);
                 })}
               {task.scheduleId &&
                 item("clock", viewSchedule, () => {
                   close();
                   go({ page: "auto", editId: task.scheduleId });
                 })}
-              {onSaveTool &&
+              {!owner &&
+                onSaveTool &&
                 task.state === "completed" &&
                 item(
                   "spark",

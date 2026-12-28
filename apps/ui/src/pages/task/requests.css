@@ -36,6 +36,10 @@
   height: auto;
   padding-block: 5px;
 }
+.oc-app-action {
+  white-space: pre-wrap;
+  unicode-bidi: plaintext;
+}
 .oc-details {
   min-width: 0;
   user-select: text;

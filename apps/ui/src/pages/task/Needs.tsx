@@ -1,4 +1,4 @@
-import type { Entry, QueuedMessage, Task } from "@olivercode/contracts";
+import { cacheWindow, type Entry, type QueuedMessage, type Task } from "@olivercode/contracts";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { agentName } from "../../app/agents.ts";
 import { useClient } from "../../app/client.tsx";
@@ -622,6 +622,58 @@ function GoalBar({ task }: { task: Task }) {
     </div>
   );
 }
+function CacheNotice({ task }: { task: Task }) {
+  const { settings } = useSettings();
+  const caps = useApp((s) => s.agents.get(task.agentId)?.status.capabilities);
+  const turn = useApp((s) =>
+    s.details.get(task.taskId)?.turns.findLast((t) => t.turnId === task.turnId),
+  );
+  const { engine } = useClient();
+  const { pending, run } = useAction();
+  const [hidden, hide] = useState(false);
+  const [now, update] = useState(Date.now);
+  const window = turn && cacheWindow(turn, caps?.claudeCache, settings.cachePolicy);
+  const wake =
+    window &&
+    (now < window.alertAt ? window.alertAt : now < window.expiresAt ? window.expiresAt : undefined);
+  useEffect(() => {
+    if (!wake) return;
+    const timer = setTimeout(() => update(Date.now()), Math.max(0, wake - Date.now()));
+    return () => clearTimeout(timer);
+  }, [wake]);
+  if (
+    hidden ||
+    !turn ||
+    settings.cachePolicy === "off" ||
+    !canCompact(task, caps?.resume) ||
+    turn.undone ||
+    turn.undonePaths.length ||
+    turn.sessionId !== task.sessionId
+  )
+    return null;
+  const title = turn.cache?.missed
+    ? "本轮没有命中上一轮用过的缓存"
+    : window && now >= window.alertAt
+      ? window.uncertain
+        ? "Claude 缓存可能即将或已经过期"
+        : now < window.expiresAt
+          ? "对话缓存可能很快过期"
+          : "对话缓存可能已过期"
+      : undefined;
+  if (!title) return null;
+  return (
+    <Banner icon="clock" title={title} info="精简会用额度" pending={pending}>
+      <Button
+        size="sm"
+        disabled={pending}
+        onClick={() => void run(() => issue(engine, { type: "compact", taskId: task.taskId }))}
+      >
+        {t.compact}
+      </Button>
+      <IconButton size="sm" label={t.close} icon="x" onClick={() => hide(true)} />
+    </Banner>
+  );
+}
 type RequestEntry = Extract<Entry, { kind: "approval" | "question" }>;
 export function Needs({ task }: { task: Task }) {
   const entry = useApp((s) =>
@@ -639,6 +691,12 @@ export function Needs({ task }: { task: Task }) {
   return (
     <div className="oc-needs">
       <Status task={task} />
+      {task.state === "completed" &&
+        !task.planReady &&
+        !task.sideOf &&
+        !task.delegate &&
+        !task.goal &&
+        !queue?.length && <CacheNotice key={task.turnId} task={task} />}
       {task.secret && <Secret key={task.secret.requestId} task={task} request={task.secret} />}
       <HelpersRequests task={task} />
       {task.goal && <GoalBar task={task} />}

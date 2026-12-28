@@ -50,6 +50,32 @@ export interface EntryActions {
   open: (panel: Panel, path: string) => void;
   rewind: (message: Message) => void;
 }
+function Attachments({ entry, actions }: { entry: Message; actions: EntryActions }) {
+  const attachments = entry.attachments?.map((file, i) => ({ file, key: `${entry.entryId}-${i}` }));
+  if (!attachments?.length) return null;
+  return (
+    <span className="oc-attachments">
+      {attachments.map(({ file, key }) =>
+        file.type === "file" ? (
+          <button
+            type="button"
+            className="f"
+            key={key}
+            onClick={() => actions.open("files", file.path)}
+          >
+            <Thumbnail file={file} dir={actions.workDir} />
+            <PathLabel path={file.path} cwd={actions.workDir} />
+          </button>
+        ) : (
+          <span className="f" key={key}>
+            <Thumbnail file={file} />
+            {t.picture}
+          </span>
+        ),
+      )}
+    </span>
+  );
+}
 function Prompt({
   entry,
   actions,
@@ -62,7 +88,6 @@ function Prompt({
   const copy = useCopy();
   const copyLink = useCopyPrompt();
   const model = useApp((s) => s.tasks.get(entry.taskId)?.modelId);
-  const attachments = entry.attachments?.map((file, i) => ({ file, key: `${entry.entryId}-${i}` }));
   return (
     <div
       className="me"
@@ -78,28 +103,7 @@ function Prompt({
             {entry.text}
           </span>
         )}
-        {!!attachments?.length && (
-          <span className="oc-attachments">
-            {attachments.map(({ file, key }) =>
-              file.type === "file" ? (
-                <button
-                  type="button"
-                  className="f"
-                  key={key}
-                  onClick={() => actions.open("files", file.path)}
-                >
-                  <Thumbnail file={file} dir={actions.workDir} />
-                  <PathLabel path={file.path} cwd={actions.workDir} />
-                </button>
-              ) : (
-                <span className="f" key={key}>
-                  <Thumbnail file={file} />
-                  {t.picture}
-                </span>
-              ),
-            )}
-          </span>
-        )}
+        <Attachments entry={entry} actions={actions} />
       </div>
       <span className="hvb">
         <IconButton icon="copy" label={t.copy} size="sm" onClick={() => void copy(entry.text)} />
@@ -161,6 +165,17 @@ function Operation({ entry: e, actions }: { entry: Tool | ResponseEntry; actions
         )}
         <span className="sp" />
         {(tool?.status === "in_progress" || tool?.status === "pending") && <Spinner />}
+        {tool?.backgroundCommand && (
+          <span className="k3 t12">
+            {tool.status === "cancelled"
+              ? "已停止"
+              : tool.status === "in_progress"
+                ? tool.backgroundCommand.state === "paused"
+                  ? "已暂停"
+                  : "后台运行中"
+                : "后台命令"}
+          </span>
+        )}
         {tool?.trimmed && <span className="k3 t12">{t.trimmed}</span>}
         {change && <LineCount {...change} />}
         {tool?.startedAt !== undefined && tool.endedAt !== undefined && (
@@ -400,6 +415,7 @@ export function EntryRow({
           ) : (
             <MarkdownText text={row.text} />
           )}
+          <Attachments entry={row.entry} actions={actions} />
           {showActions && (
             <ReplyActions
               taskId={row.entry.taskId}

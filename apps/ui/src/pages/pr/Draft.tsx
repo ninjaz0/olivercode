@@ -1,6 +1,13 @@
-import { type AppClient, credential, type ForgeDraft, type Task } from "@olivercode/contracts";
+import {
+  type AppClient,
+  credential,
+  type ForgeDraft,
+  gitPreferences,
+  type Task,
+} from "@olivercode/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../../app/client.tsx";
+import { useSettings } from "../../app/settings.tsx";
 import { useResource } from "../../diff/queries.ts";
 import { Button, Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
@@ -55,6 +62,7 @@ export function Write({
   items,
   apply,
   purpose = "commit",
+  context,
   disabled,
 }: {
   task: Task;
@@ -62,21 +70,30 @@ export function Write({
   apply: (s: string) => void;
   purpose?: "commit" | "pull_request";
   disabled?: boolean;
+  context?: { titles: string[]; template?: string; tip?: string };
 }) {
-  const { engine } = useClient();
+  const { engine, git } = useClient();
+  const { settings } = useSettings();
+  const prefs = gitPreferences(settings, task.projectDir);
   const [show, setShow] = useState(false),
     [draft, setDraft] = useState(""),
     [local, setLocal] = useState(false),
     [done, setDone] = useState(false);
   const { busy, run, error } = useAction();
-  const key = JSON.stringify(items);
+  const key = JSON.stringify([items, context?.tip, prefs]);
   useEffect(() => {
     if (key) setShow(false);
   }, [key]);
   function refresh() {
     setShow(true);
     void run(async () => {
-      const result = await generate(engine, task.projectDir, purpose, items);
+      const sample =
+        purpose === "commit" && prefs.style === "project"
+          ? await git
+              .writingContext({ workDir: task.workDir, history: true })
+              .catch(() => undefined)
+          : context;
+      const result = await generate(engine, task.projectDir, purpose, items, prefs, sample);
       setDraft(result.text);
       setLocal(result.local);
       setDone(true);

@@ -1,6 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import type { GitBranch, GitCommit, GitStatus, Task } from "@olivercode/contracts";
+import type { GitBranch, GitCommit, GitPreferences, GitStatus, Task } from "@olivercode/contracts";
 import type { Snapshot } from "@olivercode/snapshots";
 import { hookDirectory } from "./hooks.ts";
 import { type Machine, machineSettings } from "./machine.ts";
@@ -23,6 +23,7 @@ import {
 export interface Host {
   dataDir?: string;
   machine?: Machine;
+  preferences?: (root: string) => GitPreferences;
   author?: () => Repo["author"];
   saveAuthor?: (author: NonNullable<Repo["author"]>) => Promise<void>;
   gitPath: string;

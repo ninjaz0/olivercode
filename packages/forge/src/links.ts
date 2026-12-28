@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as pause } from "node:timers/promises";
-import { type ForgeDetail, ForgeLink, type ForgeScope, type Task } from "@olivercode/contracts";
+import {
+  type ForgeDetail,
+  ForgeLink,
+  type ForgePull,
+  type ForgeScope,
+  type Task,
+} from "@olivercode/contracts";
 import { z } from "zod";
 import type { GitHub } from "./github.ts";
 import { type Host, taskFor } from "./local.ts";
@@ -43,13 +49,32 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
     for (const l of all())
       if (
         key(l, l.number) === key(s, d.number) &&
-        (l.state !== d.state || l.head !== d.head || l.checks !== d.checks)
+        (l.state !== d.state ||
+          l.head !== d.head ||
+          l.checks !== d.checks ||
+          l.title !== d.title ||
+          l.branch !== d.headBranch)
       )
-        save(l, { ...l, state: d.state, head: d.head, checks: d.checks });
+        save(l, {
+          ...l,
+          title: d.title,
+          branch: d.headBranch,
+          state: d.state,
+          head: d.head,
+          checks: d.checks,
+        });
   }
-  async function link(s: Target, remove = false, known?: ForgeDetail) {
+  async function link(
+    s: Target,
+    remove = false,
+    known?: ForgePull,
+    reviewTask?: boolean,
+    automatic = false,
+  ) {
+    if (automatic && (get(s) || store.get("unlinked", linkKey(s), z.boolean()))) return;
     if (remove) {
       stop(s);
+      store.put("unlinked", linkKey(s), true);
       save(s, null);
       store.put("mark", linkKey(s), null);
       return;
@@ -57,8 +82,13 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
     await taskFor(host, s.taskId);
     const d = known ?? (await gh.read(s, s.number)).detail;
     const { repo, account, number, taskId } = s;
+    if (automatic && (get(s) || store.get("unlinked", linkKey(s), z.boolean()))) return;
+    store.put("unlinked", linkKey(s), null);
     save(s, {
       ...get(s),
+      title: d.title,
+      branch: d.headBranch,
+      reviewTask: reviewTask ?? get(s)?.reviewTask,
       repo,
       account,
       number,

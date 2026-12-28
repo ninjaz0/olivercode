@@ -163,7 +163,15 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
             {approval.scope.tool === "delegate" && <div className="k2 t12">{h.grantHint}</div>}
           </div>
         )}
-        <Details info={approval} cwd={task.workDir} warnOutside compact={approval.detailsMissing} />
+        {kind === "olivercode" && approval.command && (
+          <div className="oc-helper-scope oc-app-action">{visible(approval.command)}</div>
+        )}
+        <Details
+          info={kind === "olivercode" ? { ...approval, command: undefined } : approval}
+          cwd={task.workDir}
+          warnOutside
+          compact={approval.detailsMissing}
+        />
       </div>
       <div className="bs">
         {pending && <Spinner />}

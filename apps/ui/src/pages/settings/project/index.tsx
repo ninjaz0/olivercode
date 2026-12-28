@@ -14,6 +14,8 @@ import { useSettings } from "../../../app/settings.tsx";
 import { useApp, useStore } from "../../../app/store.ts";
 import { Button, Icon, IconButton, Segmented } from "../../../kit/basic.tsx";
 import { useToast } from "../../../kit/overlay.tsx";
+import { GitOptions } from "../../git/Preferences.tsx";
+import { gitText } from "../../git/text.ts";
 import { group, item, Select } from "../Controls.tsx";
 import { shorter } from "../catalog.ts";
 import { baseName, issue, pathKey } from "../operations.ts";
@@ -36,6 +38,12 @@ export function projectGroups(prefs: Preferences, ask: Ask) {
         w.defaultAgent,
         w.permission,
         w.copy,
+        gitText.preferences,
+        gitText.naming,
+        gitText.writer,
+        gitText.autoUpdate,
+        gitText.prefix,
+        gitText.mergeMethod,
         w.cleanup,
         w.scratch,
         w.response,
@@ -339,6 +347,14 @@ function ProjectPage({ settings: s, save, ask }: Preferences & { ask: Ask }) {
               ],
               (place) => set({ place }),
             ),
+          )}
+          {layer !== "task" && (
+            <GitOptions
+              key={scope.dir ?? ""}
+              dir={scope.dir}
+              settings={s}
+              save={(git) => set({ git })}
+            />
           )}
           {field(
             "cleanup",

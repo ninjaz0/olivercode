@@ -2,6 +2,7 @@
 // deliberately not a layer, even for a trusted project.
 import { z } from "zod";
 import { BrowserAccess } from "./browser.ts";
+import { credential } from "./forge.ts";
 import { id } from "./service.ts";
 import type { AppSettings } from "./settings.ts";
 
@@ -28,7 +29,38 @@ export const PrepareCommand = z
   .string()
   .max(8192)
   .refine((s) => !s.includes("\0"));
+export const TextModel = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("off") }),
+  z.strictObject({ mode: z.literal("cheap") }),
+  z.strictObject({ mode: z.literal("model"), agentId: id, modelId: id }),
+]);
+export type TextModel = z.infer<typeof TextModel>;
+export const GitPreferences = z.strictObject({
+  mergeMethod: z.enum(["merge", "squash", "rebase"]).optional(),
+  removeCredits: z.boolean().optional(),
+  useTemplate: z.boolean().optional(),
+  style: z.enum(["simple", "conventional", "project"]).optional(),
+  writing: z.string().max(2000).optional(),
+  writer: TextModel.optional(),
+  remoteStart: z.boolean().optional(),
+  naming: z.enum(["random", "task", "model"]).optional(),
+  prefix: z.string().max(64).optional(),
+  branchAdvice: z.string().max(800).optional(),
+  organized: z.boolean().optional(),
+  interval: z.int().min(1).max(1440).optional(),
+  backgroundInterval: z.int().min(1).max(1440).optional(),
+  autoKey: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+});
+export type GitPreferences = z.infer<typeof GitPreferences>;
+export function gitPreferences(s: AppSettings, dir = ""): GitPreferences {
+  const project = lookup(s.projectSettings, dir)?.git;
+  return { ...s.git, ...project, autoKey: project?.autoKey };
+}
 export const ProjectSettings = z.strictObject({
+  git: GitPreferences.optional(),
   browserAccess: BrowserAccess.optional(),
   agentId: id.optional(),
   modelId: id.nullable().optional(),
@@ -40,6 +72,22 @@ export const ProjectSettings = z.strictObject({
 });
 export type ProjectSettings = z.infer<typeof ProjectSettings>;
 export const TaskSettings = ProjectSettings.extend({
+  reviewUrl: z
+    .url({ protocol: /^https$/ })
+    .max(2048)
+    .refine((s) => {
+      const u = URL.parse(s);
+      if (!u || u.username || u.password || credential.test(s)) return false;
+      return ![...u.searchParams].some(
+        ([k, v]) =>
+          v &&
+          (/^(?:access_token|token|auth|password|api[_-]?key|signature|x-amz-signature)$/i.test(
+            k,
+          ) ||
+            credential.test(v)),
+      );
+    })
+    .optional(),
   ...ProjectCopies.shape,
   // Moving a task must not carry a command or permission into the new folder.
   projectDir: id,
@@ -101,6 +149,7 @@ export function effectiveSettings(settings: AppSettings, projectDir = "", taskId
     sources[key] = "global";
     return fallback;
   };
+  choose("git", settings.git);
   const agentId = choose("agentId", settings.newTask.agentId);
   let modelId = choose("modelId", settings.newTask.modelId);
   const owner =

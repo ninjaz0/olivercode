@@ -506,6 +506,18 @@ export function UpdateRows({ view }: { view: View }) {
           </span>
         </div>
         <div className="sr">
+          <span>
+            空闲时自动更新<small>仅更新由 OliverCode 安装、位置和程序都没变的助手。</small>
+          </span>
+          <span className="v">
+            <Toggle
+              label="空闲时自动更新"
+              checked={!!p.automatic}
+              onChange={(automatic) => void view.preferences({ ...p, automatic })}
+            />
+          </span>
+        </div>
+        <div className="sr">
           {copy.interval}
           <span className="v">
             <Segmented

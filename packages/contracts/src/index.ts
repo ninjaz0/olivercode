@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { ContextInfo, ContextQuery } from "./context.ts";
 
+export * from "./cache.ts";
 export * from "./connect.ts";
 export * from "./context.ts";
 
@@ -112,6 +113,7 @@ export const Usage = z.object({
 });
 export type Usage = z.infer<typeof Usage>;
 export const Capabilities = z.object({
+  claudeCache: z.enum(["5m", "1h", "unknown"]).optional(),
   resume: z.boolean(),
   steer: z.boolean(),
   fork: z.boolean(),
@@ -190,6 +192,13 @@ const request = {
 };
 export const RAW_INPUT_LIMIT = 16384;
 export const ToolDetails = z.object({
+  backgroundCommand: z
+    .object({
+      id,
+      state: z.enum(["running", "paused", "completed", "failed", "stopped"]),
+      canStop: z.boolean(),
+    })
+    .optional(),
   toolKind: id.optional(),
   command: z.string().optional(),
   paths: z.array(id).default([]),
@@ -379,6 +388,8 @@ export const Turn = z.object({
   canRedo: z.boolean().default(false),
   mayIncludeUserChanges: z.boolean().default(false),
   usage: Usage.optional(),
+  cache: z.object({ warm: z.boolean(), missed: z.boolean() }).optional(),
+  scheduledContinuation: z.literal(true).optional(),
   steps: z.array(Step).optional(),
   skipped: z.array(Skip),
 });
@@ -622,13 +633,20 @@ export const Command = z.discriminatedUnion("type", [
     copy: z
       .strictObject({
         base: id.optional(),
+        branchStem: id.max(128).optional(),
+        baseCommit: z
+          .string()
+          .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+          .optional(),
         fromTaskId: id.optional(),
         setupPlanId: z.uuid().optional(),
         draftId: z.uuid().optional(),
       })
       .refine(
-        ({ fromTaskId, base, setupPlanId, draftId }) =>
-          fromTaskId ? !base && !setupPlanId && !draftId : !base || !draftId,
+        ({ fromTaskId, base, baseCommit, setupPlanId, draftId, branchStem }) =>
+          (!branchStem || (!fromTaskId && !draftId)) &&
+          (!baseCommit || !!base) &&
+          (fromTaskId ? !base && !setupPlanId && !draftId : !base || !draftId),
         "invalid_copy",
       )
       .optional(),
@@ -657,6 +675,13 @@ export const Command = z.discriminatedUnion("type", [
   }),
   z.strictObject({ ...taskCommand, type: z.literal("steer"), attachments, text }),
   z.strictObject({ ...taskCommand, type: z.literal("stop") }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("stop_command"),
+    turnId: id,
+    toolCallId: id,
+    asyncTaskId: id,
+  }),
   // Only during this task's initial backup. Never skips recording after the agent stops.
   z.strictObject({ ...taskCommand, type: z.literal("skip_backup") }),
   z.strictObject({ ...taskCommand, type: z.literal("approve"), requestId: id, optionId: id }),
@@ -677,7 +702,16 @@ export const Command = z.discriminatedUnion("type", [
     completedOnly: z.boolean().optional(),
     newTaskId: id,
     entryId: id.optional(),
-    copy: z.strictObject({ base: id.optional() }).optional(),
+    copy: z
+      .strictObject({
+        base: id.optional(),
+        baseCommit: z
+          .string()
+          .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+          .optional(),
+      })
+      .refine((v) => !v.baseCommit || !!v.base)
+      .optional(),
   }),
   // The first question about `taskId`. Later ones are plain `send` to `newTaskId`.
   // Runs beside the task, reads only, takes no snapshot and never waits for the folder.

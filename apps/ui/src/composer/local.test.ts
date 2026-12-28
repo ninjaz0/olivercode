@@ -6,6 +6,8 @@ import { DraftStore } from "./draft.ts";
 import { goalAction, localCommand } from "./local.ts";
 
 test("只在开头处理完整的内置命令，目标子命令不当正文", () => {
+  assert.deepEqual(localCommand("/SECRET 不能进入正文"), { action: "secret", rest: "" });
+  assert.equal(localCommand("/secretary"), undefined);
   for (const command of ["/btw", "/side", "/SIDE"]) {
     assert.deepEqual(localCommand(`${command} 为什么`), { action: "side", rest: "为什么" });
   }

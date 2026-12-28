@@ -61,6 +61,7 @@ function samples(): ForgePull[] {
     updatedAt: Date.now() - ([0, 8400000, 86400000, 172800000, 604800000][i] ?? 0),
     source: repo,
     review: number === 41 ? "approved" : "required",
+    ready: number === 41,
     requested: author === "zhou",
     labels: [i === 0 ? "功能" : "改进"],
   }));
@@ -272,11 +273,26 @@ export function forgeMock(
         ...s,
         action: a.kind === "publish" ? { ...a, public: !!a.public } : a,
         private: a.kind !== "publish" || !a.public,
+        copyConnection:
+          a.kind === "copy" && params.has("gitAuth")
+            ? {
+                ...id(),
+                host: repo.host,
+                method: "https",
+                helper: "GitHub CLI",
+                fingerprints: [],
+                approved: false,
+              }
+            : undefined,
         branch: d.headBranch,
         baseBranch: d.baseBranch,
         base: d.base,
         source: repo,
         canPushBack: "allowed",
+        mergeMessage:
+          (a.kind === "merge" || a.kind === "auto") && a.removeCredits ? d.body : undefined,
+        replayBranches:
+          a.kind === "replay" ? ["main", ...d.stack.map((x) => x.headBranch)] : undefined,
         commits: a.kind === "publish" || a.kind === "upload" ? d.commits : [],
         sensitive: [],
       };
@@ -304,6 +320,9 @@ export function forgeMock(
           changed();
           return { outcome: "done", layers };
         }
+        case "maintainers":
+          d.maintainerCanModify = a.allow;
+          break;
         case "edit":
           d.title = a.title;
           d.body = a.body;
@@ -346,6 +365,19 @@ export function forgeMock(
           });
           break;
         case "copy":
+          links.unshift({
+            head: d.head,
+            repo,
+            account,
+            number: d.number,
+            taskId: "done",
+            state: d.state,
+            checks: d.checks,
+            branch: d.headBranch,
+            title: d.title,
+            reviewTask: a.reviewTask,
+          });
+          changed();
           return { outcome: "copied", taskId: "done", linked: true, number: d.number };
         case "deleteBranch":
           d.canPushBack = "deleted";

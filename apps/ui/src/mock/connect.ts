@@ -101,6 +101,7 @@ export function connectMock(): AppClient["connect"] {
           "agents",
           "request_secret",
           "html_render",
+          "app",
         ].map((name) => ({ name, ...setting({ kind: "builtin", name }, ctx) })),
       };
     },

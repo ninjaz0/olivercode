@@ -117,7 +117,7 @@ async function lookup(git: Git, to: Remote, transfer?: Transfer, access = transf
 }
 // Network commands run in a fresh bare repository. The checkout's config,
 // push rules and helpers have no authority in that process.
-async function isolated<T>(r: Repo, work: (dir: string, objects: string) => Promise<T>) {
+export async function isolated<T>(r: Repo, work: (dir: string, objects: string) => Promise<T>) {
   const dir = await mkdtemp(join(dirname(r.git.home), "network-"));
   try {
     await r.git.run(dir, [
@@ -380,27 +380,8 @@ export async function refresh(
   transfer.progress("connecting");
   const tip = await lookup(r.git, to, transfer);
   if (!tip) fail("remote_deleted");
-  if (previous === tip) return;
-  await isolated(r, async (dir, objects) => {
-    const opts = network(to, transfer);
-    await r.git
-      .run(
-        dir,
-        [
-          "fetch",
-          "--no-auto-maintenance",
-          "--no-tags",
-          "--no-recurse-submodules",
-          "--no-write-fetch-head",
-          "--progress",
-          "--",
-          to.url,
-          `refs/heads/${to.branch}`,
-        ],
-        { ...opts, env: { ...opts.env, GIT_OBJECT_DIRECTORY: objects } },
-      )
-      .catch(networkError);
-  });
+  if (previous === tip) return tip;
+  await fetchObjects(r, to, transfer);
   await verify();
   if (
     (await refreshPlan(host, r)).info.version !== version ||
@@ -424,4 +405,86 @@ export async function refresh(
     tip,
     previous || "0".repeat(tip.length),
   ]);
+  return tip;
+}
+
+async function fetchObjects(r: Repo, to: Remote, transfer: Transfer) {
+  await isolated(r, async (dir, objects) => {
+    const opts = network(to, transfer);
+    await r.git
+      .run(
+        dir,
+        [
+          "fetch",
+          "--no-auto-maintenance",
+          "--no-tags",
+          "--no-recurse-submodules",
+          "--no-write-fetch-head",
+          "--progress",
+          "--",
+          to.url,
+          `refs/heads/${to.branch}`,
+        ],
+        { ...opts, env: { ...opts.env, GIT_OBJECT_DIRECTORY: objects } },
+      )
+      .catch(networkError);
+  });
+}
+
+// Fetch the exact online branch, even when the local tracking ref is stale.
+// No local branch or tracking ref needs to move to start an isolated copy.
+export async function startPlan(host: Host, r: Repo, remoteRef?: string) {
+  await writable(r, "refs");
+  const resolve = async (): Promise<Remote> => {
+    if (!remoteRef) return remote(host, r, false);
+    const [, name, branch] = /^refs\/remotes\/([\w][\w.-]*)\/(.+)$/.exec(remoteRef) ?? [];
+    if (!name || !branch || name.includes("..")) fail("invalid_branch");
+    const urls = r.settings.get(`remote.${name}.url`);
+    if (!urls?.length) fail("no_remote");
+    if (urls.length !== 1) fail("ambiguous_remote");
+    const addr = await address(host, urls[0] ?? "");
+    return {
+      ...addr,
+      remote: name,
+      branch: branchName(branch),
+      source: remoteRef,
+      head: undefined,
+    };
+  };
+  const to = await resolve();
+  return {
+    to,
+    remoteRef,
+    info: {
+      planId: randomUUID(),
+      version: digest([r.stamp, to]),
+      url: to.url,
+      remote: to.remote,
+      branch: to.branch,
+    },
+  };
+}
+
+export async function fetchStart(
+  host: Host,
+  r: Repo,
+  plan: Awaited<ReturnType<typeof startPlan>>,
+  transfer: Transfer,
+  verify: () => Promise<void>,
+) {
+  const { to, info } = await startPlan(host, r, plan.remoteRef);
+  if (info.version !== plan.info.version) fail("stale_plan");
+  transfer.progress("connecting");
+  const tip = await lookup(r.git, to, transfer);
+  if (!tip) fail("remote_deleted");
+  await fetchObjects(r, to, transfer);
+  await verify();
+  if (transfer.signal.aborted) fail("cancelled");
+  if (
+    (await lookup(r.git, to, transfer)) !== tip ||
+    (await startPlan(host, r, plan.remoteRef)).info.version !== info.version ||
+    (await r.git.text(r.root, ["rev-parse", "--verify", `${tip}^{commit}`])) !== tip
+  )
+    fail("stale_plan");
+  return { base: `${to.remote}/${to.branch}`, baseCommit: tip };
 }

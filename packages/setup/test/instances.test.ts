@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { SetupApi } from "@olivercode/contracts";
 import { sessionScope } from "../../agents/src/vendors/instance.ts";
 import { displayOptions, downloadBinary, getLaunches } from "../src/index.ts";
-import { pins } from "../src/registry.ts";
+import { pins, previousPins } from "../src/registry.ts";
 import { fixture, put } from "./fixture.ts";
 
 test("旧明文只有在所有值都能从系统读回后才替换，重启后也能用", async (t) => {
@@ -533,4 +533,180 @@ test("Pi 只允许思考等级，拒绝覆盖工具、会话或加载扩展", as
   ]) {
     await assert.rejects(api.configure({ agentId: pi.agentId, args }), { code: "unsafe_argument" });
   }
+});
+
+test("无人操作时仅更新自己安装的程序，忙碌和登录期间跳过，关闭开关后不再下载", async (t) => {
+  const { start, bin, options } = await fixture(t);
+  let version = "1.0.0",
+    latest = "2.0.0",
+    downloads = 0,
+    checking = false,
+    busy = true;
+  const program = join(bin, "codex");
+  options.managed = true;
+  options.latest = async () => latest;
+  options.download = async () => {
+    downloads++;
+    return Buffer.from("# mock");
+  };
+  options.tasks = async () =>
+    busy ? [{ agentId: "test", title: "等一下", state: "awaiting_answer", taskId: "t" }] : [];
+  options.loggingIn = () => checking;
+  options.run = async ({ args }) => {
+    if (args[0] !== "--version") {
+      if (downloads > 1) version = latest;
+      await put(program, version);
+    }
+    return { exitCode: 0, stdout: version };
+  };
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const service = start(),
+    api = service.handlers,
+    agentId = "codex";
+  busy = false;
+  await api.status({});
+  await api.install({ agentId, runId: "i", planId: (await api.installPlan({ agentId })).planId });
+  assert.equal(downloads, 1);
+  const turn = async () => new Promise<void>((resolve) => setImmediate(resolve));
+  const tick = async () => {
+    t.mock.timers.tick(300000);
+    await api.status({});
+    for (let n = 0; n < 12; n++) await turn();
+  };
+  await api.updatePreferences({ automatic: true, notify: false, minutes: 5 });
+  busy = true;
+  await tick();
+  assert.equal(downloads, 1);
+  busy = false;
+  checking = true;
+  await tick();
+  assert.equal(downloads, 1);
+  checking = false;
+  const done = Promise.withResolvers<string>();
+  service.subscribe((e) => {
+    if (e.type === "install" && ["done", "failed"].includes(e.phase)) done.resolve(e.phase);
+  });
+  await tick();
+  assert.equal(await done.promise, "done");
+  assert.equal(downloads, 2);
+  assert.equal((await api.status({})).agents[0]?.version, "2.0.0");
+  latest = "3.0.0";
+  await api.updatePreferences({ automatic: false, notify: false, minutes: 5 });
+  await tick();
+  assert.equal(downloads, 2);
+});
+
+test("助手专用选项保存在实例中，重启生效，重置后不再传给会话", async (t) => {
+  const { start, bin, options, adapters } = await fixture(t);
+  for (const name of ["claude", "copilot", "kiro-cli"]) await put(join(bin, name), "fake");
+  options.run = async () => ({ exitCode: 0, stdout: "3.5.0" });
+  const s = start();
+  const copilot = await s.handlers.addAccount({ driverId: "copilot", name: "Copilot" });
+  const kiro = await s.handlers.addAccount({ driverId: "kiro", name: "Kiro" });
+  const vendor = { chrome: true, disabledSkills: ["alpha"], disabledTools: ["WebFetch"] };
+  await s.handlers.configure({ agentId: "claude", vendor });
+  await s.handlers.configure({
+    agentId: copilot.agentId,
+    vendor: { disabledServers: ["browser-use"], agent: "reviewer" },
+  });
+  await s.handlers.configure({ agentId: kiro.agentId, vendor: { agent: "docs" } });
+  await assert.rejects(s.handlers.configure({ agentId: "anti", vendor }), {
+    code: "invalid_argument",
+  });
+  await s.close();
+  const second = start();
+  const status = await second.handlers.status({});
+  assert.deepEqual(status.agents.find((a) => a.agentId === "claude")?.vendor, vendor);
+  const launches = await getLaunches(second, adapters);
+  assert.deepEqual(launches.find((a) => a.id === "claude")?.vendor, vendor);
+  assert.deepEqual(launches.find((a) => a.id === copilot.agentId)?.args?.slice(-2), [
+    "--disable-mcp-server=browser-use",
+    "--agent=reviewer",
+  ]);
+  assert.equal(launches.find((a) => a.id === kiro.agentId)?.kiroMode, "docs");
+  const reset = await second.handlers.configure({ agentId: "claude", reset: true });
+  assert.equal(reset.vendor, undefined);
+  assert.equal(
+    (await getLaunches(second, adapters)).find((a) => a.id === "claude")?.vendor,
+    undefined,
+  );
+});
+
+test("目录先装指定旧版，重启后保留，更新和回退按原账号与获准版本校验", async (t) => {
+  const { start, adapters, options } = await fixture(t);
+  const oldData = Buffer.from("earlier test release");
+  const newData = Buffer.from("current test release");
+  let corrupt = false;
+  options.binary = async ({ url }) =>
+    corrupt ? Buffer.from("tamper") : url.includes("/10.10.0/") ? oldData : newData;
+  const first = start().handlers;
+  const item = (await first.catalog({ source: "registry", query: "GitLab Duo" })).items[0];
+  assert.ok(item?.integrity);
+  const { sourceId: agentId } = item;
+  assert.deepEqual(item.registryVersions, ["10.11.0", "10.10.0"]);
+  const latest = pins.find((p) => p.sha256 === item.integrity);
+  const earlier = previousPins.find((p) => p.id === latest?.id && p.platform === latest?.platform);
+  assert.ok(latest && earlier);
+  const trial = await downloadBinary(
+    { url: earlier.source, progress: () => {}, signal: new AbortController().signal },
+    async () => new Response("earlier test release"),
+  );
+  assert.deepEqual(Buffer.from(trial), oldData);
+  for (const [pin, data] of [
+    [latest, newData],
+    [earlier, oldData],
+  ] as const) {
+    const sha = pin.sha256;
+    t.after(() => {
+      pin.sha256 = sha;
+    });
+    pin.sha256 = createHash("sha256").update(data).digest("hex");
+  }
+  await assert.rejects(first.installPlan({ agentId, version: "9999.0.0" }), {
+    code: "no_installer",
+  });
+  const { planId } = await first.installPlan({ agentId, version: earlier.version });
+  await assert.rejects(first.installPlan({ agentId, planId, version: "10.11.0" }), {
+    code: "plan_expired",
+  });
+  await first.install({ agentId, runId: "install", planId });
+  await first.configure({ agentId, name: "My Duo" });
+  const second = start();
+  const api = second.handlers;
+  assert.equal((await api.status({})).agents.at(-1)?.version, earlier.version);
+  const before = (await getLaunches(second, adapters))[0];
+  assert.equal(before?.integrity, earlier.sha256);
+  const result = (await api.checkUpdates({ agentId })).agents.at(-1);
+  assert.equal(result?.update?.owner, "registry");
+  assert.equal(result?.update?.canUpdate, true);
+  const update = async () =>
+    api.install({ agentId, runId: "update", planId: (await api.installPlan({ agentId })).planId });
+  corrupt = true;
+  await assert.rejects(update(), { code: "verify_failed" });
+  assert.equal((await getLaunches(second, adapters))[0]?.command, before?.command);
+  corrupt = false;
+  await update();
+  const installed = (await api.status({})).agents.filter((a) => a.agentId === agentId);
+  assert.equal(installed.length, 1);
+  assert.equal(installed[0]?.name, "My Duo");
+  assert.equal(installed[0]?.version, "10.11.0");
+  assert.equal((await getLaunches(second, adapters))[0]?.integrity, latest.sha256);
+  const old = await api.installPlan({ agentId, version: earlier.version });
+  await api.install({ agentId, runId: "restore", planId: old.planId });
+  assert.equal((await getLaunches(second, adapters))[0]?.command, before?.command);
+  assert.ok(before?.command);
+  const remove = { agentId, removeVersion: earlier.version };
+  const alias = await api.addCustom({ command: before.command, name: "共用", args: [], env: {} });
+  await assert.rejects(api.removeCustom(remove), { code: "program_shared" });
+  await assert.rejects(
+    api.removeCustom({ agentId: alias.agentId, removeVersion: earlier.version }),
+    { code: "not_managed" },
+  );
+  await api.removeCustom({ agentId: alias.agentId });
+  await put(before.command, "different file");
+  await assert.rejects(api.removeCustom(remove), { code: "program_remove_failed" });
+  assert.ok((await api.status({})).agents.some((a) => a.agentId === agentId));
+  await put(before.command, oldData);
+  await api.removeCustom(remove);
+  await assert.rejects(readFile(before.command), { code: "ENOENT" });
 });

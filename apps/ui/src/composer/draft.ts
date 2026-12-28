@@ -48,7 +48,8 @@ interface Draft extends Content {
   place?: "folder" | "copy";
   placeDir?: string;
   existingCopy?: { dir: string; taskId: string };
-  base?: { dir: string; branch: string };
+  base?: { dir: string; branch: string; remote?: boolean };
+  localStart?: string;
   setup?: { dir: string; planId: string; command: string };
 }
 export function copyChoice(d: Draft, dir: string, copies: AppSettings["copies"]) {
@@ -475,6 +476,7 @@ export class DraftStore {
         existingCopy: undefined,
         place: undefined,
         placeDir: undefined,
+        localStart: undefined,
         base: undefined,
       });
     void this.flush();

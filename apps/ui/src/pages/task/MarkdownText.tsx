@@ -8,6 +8,7 @@ import { useSettings } from "../../app/settings.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { linkRoute } from "../../panels/WebPanel/address.ts";
 import { useFormatted } from "../../render/Formula.tsx";
+import { openRepository } from "../git/links.ts";
 import { CopyTable } from "./CopyAnswer.tsx";
 import { typography } from "./direction.ts";
 import { LongText } from "./LongText.tsx";
@@ -38,6 +39,7 @@ export const MarkdownText = memo(function MarkdownText({ text }: { text: string 
                 title={url}
                 onClick={() => {
                   const r = currentRoute();
+                  if (openRepository(url, r.page === "task" ? r.taskId : undefined)) return;
                   const target = linkRoute(
                     url,
                     r.page === "task" ? r.taskId : undefined,

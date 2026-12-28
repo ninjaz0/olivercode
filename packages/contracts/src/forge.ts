@@ -1,7 +1,7 @@
 // The desktop retains the full plan. No URL, command, credential or replacement body
 // can be supplied to execute. Times are Unix milliseconds.
 import { z } from "zod";
-import { GitApi, GitPushPlan } from "./git.ts";
+import { GitApi, GitConnection, GitPushPlan } from "./git.ts";
 import { done, id, none, type ServiceDef, time } from "./service.ts";
 
 export const ForgeHost = z
@@ -83,9 +83,16 @@ export const ForgeAction = z.discriminatedUnion("kind", [
     title,
     body,
     draft: z.boolean(),
+    maintainers: z.boolean().optional(),
   }),
-  z.strictObject({ kind: z.literal("copy"), ...revision, taskId: id }),
+  z.strictObject({
+    kind: z.literal("copy"),
+    ...revision,
+    taskId: id,
+    reviewTask: z.boolean().optional(),
+  }),
   z.strictObject({ kind: z.literal("edit"), ...revision, title, body }),
+  z.strictObject({ kind: z.literal("maintainers"), ...revision, allow: z.boolean() }),
   z.strictObject({ kind: z.literal("comment"), ...revision, body: body.min(1) }),
   z.strictObject(signature),
   z.strictObject({
@@ -106,7 +113,18 @@ export const ForgeAction = z.discriminatedUnion("kind", [
     runId: number,
     attempt: number,
   }),
-  z.strictObject({ kind: z.enum(["merge", "auto"]), ...revision, method }),
+  z.strictObject({
+    kind: z.enum(["merge", "auto"]),
+    ...revision,
+    method,
+    removeCredits: z.boolean().optional(),
+  }),
+  z.strictObject({
+    kind: z.literal("replay"),
+    ...revision,
+    taskId: id,
+    layers: z.array(z.strictObject(revision)).min(2).max(20),
+  }),
   z.strictObject({
     kind: z.literal("stack"),
     ...revision,
@@ -169,6 +187,8 @@ export const ForgePull = z.object({
   checks,
   review,
   requested: z.boolean(),
+  ready: z.boolean().optional(),
+  awaitingReview: z.boolean().optional(),
   labels: z.array(z.string()),
 });
 export type ForgePull = z.infer<typeof ForgePull>;
@@ -201,6 +221,7 @@ export const ForgeDetail = ForgePull.extend({
     z.enum(["timeline", "files", "commits", "runs", "artifacts", "viewed", "stack"]),
   ),
   stack: z.array(ForgePull),
+  maintainerCanModify: z.boolean().optional(),
   canPushBack: z.enum(["allowed", "fork", "denied", "deleted", "unknown"]),
   checkedAt: time,
 });
@@ -223,6 +244,9 @@ export const ForgePlan = z.object({
   canPushBack: ForgeDetail.shape.canPushBack.optional(),
   source: ForgeRepo.nullable().optional(),
   previous: oid.optional(),
+  mergeMessage: z.string().optional(),
+  replayBranches: z.array(branch).optional(),
+  copyConnection: GitConnection.optional(),
 });
 export type ForgePlan = z.infer<typeof ForgePlan>;
 const outcome = z.enum([
@@ -271,6 +295,7 @@ export const ForgeFilter = z.strictObject({
   who: z.enum(["all", "requested", "mine", "linked"]),
   state: z.union([state, z.literal("all"), z.literal("draft")]),
   check: z.union([checks, z.literal("all")]),
+  readiness: z.enum(["all", "review", "ready"]).optional(),
   author: z.string().max(100),
   label: z.string().max(100),
   sort: z.enum(["updated", "number"]),
@@ -302,6 +327,9 @@ export const ForgeLink = z.object({
   state,
   checks,
   head: oid,
+  reviewTask: z.boolean().optional(),
+  branch: branch.optional(),
+  title: z.string().optional(),
   watch: watch.extend({ budget: time }).optional(),
   reason: id.optional(),
 });
@@ -348,10 +376,10 @@ export const ForgeApi = {
     },
     cancel: { input: z.strictObject(action), output: done },
     list: {
-      input: z.strictObject({ ...scope, page: number }),
+      input: z.strictObject({ ...scope, page: number, taskId: id.optional() }),
       output: z.object({ pulls: z.array(ForgePull), more: z.boolean(), checkedAt: time }),
     },
-    detail: { input: z.strictObject(pull), output: ForgeDetail },
+    detail: { input: z.strictObject({ ...pull, taskId: id.optional() }), output: ForgeDetail },
     commit: {
       input: z.strictObject({ ...selected, oid }),
       output: z.object({ files: z.array(file), incomplete: z.boolean() }),
@@ -373,7 +401,9 @@ export const ForgeApi = {
       input: z.strictObject({
         ...plan,
         ...action,
+        copyAccess: GitApi.methods.clone.input.shape.access,
         confirmPublic: z.boolean().optional(),
+        confirmRewrite: z.boolean().optional(),
         hookChoice: GitApi.methods.push.input.shape.hookChoice,
         checkedSensitive: z.boolean().optional(),
       }),
@@ -390,7 +420,15 @@ export const ForgeApi = {
       output: done,
     },
     links: { input: none, output: z.object({ links: z.array(ForgeLink) }) },
-    link: { input: z.strictObject({ ...pull, taskId: id, remove: z.boolean() }), output: done },
+    link: {
+      input: z.strictObject({
+        ...pull,
+        taskId: id,
+        remove: z.boolean(),
+        reviewTask: z.boolean().optional(),
+      }),
+      output: done,
+    },
     watch: {
       input: z.strictObject({ ...pull, taskId: id, watch: watch.nullable() }),
       output: done,

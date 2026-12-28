@@ -96,6 +96,7 @@ export function taskWindows(opts: Options) {
       promise,
       done(ok) {
         clearTimeout(timer);
+        o.scope.voice.close();
         o.saving = undefined;
         resolve(ok);
         if (ok && !o.win.isDestroyed()) o.win.destroy();
@@ -189,6 +190,7 @@ export function taskWindows(opts: Options) {
       });
       win.on("closed", () => {
         clearTimeout(timer);
+        o.scope.voice.close();
         o.saving?.done(false);
         if (owners.get(taskId) !== o) return;
         owners.delete(taskId);
@@ -250,6 +252,16 @@ export function taskWindows(opts: Options) {
   });
   return {
     size: () => owners.size + opening.size,
+    visible(wc?: WebContents | null) {
+      return [opts.win, ...Array.from(owners.values(), (o) => o.win)].some(
+        (win) =>
+          !win.isDestroyed() &&
+          win.isVisible() &&
+          !win.isMinimized() &&
+          (wc === undefined || win.webContents === wc) &&
+          win.webContents.getURL() === home,
+      );
+    },
     watching(taskId: string) {
       return watching(owners.get(taskId)?.win);
     },
@@ -284,8 +296,15 @@ export function taskWindows(opts: Options) {
       }
       const update = push.service === "terminal" ? TerminalApi.events.parse(push.event) : undefined;
       if (update?.type === "terminal") sessions.set(update.terminal.terminalId, update.terminal);
+      let privateVoice = false;
       for (const { win, scope } of owners.values()) {
         const value = scope.push(push);
+        if (
+          value &&
+          push.service === "speech" &&
+          (push.event as { type: string }).type === "partial"
+        )
+          privateVoice = true;
         if (value && !win.isDestroyed() && win.webContents.getURL() === home)
           win.webContents.send(channel.event, value);
       }
@@ -295,8 +314,15 @@ export function taskWindows(opts: Options) {
         (!update.instance || sessions.get(update.terminalId)?.instance === update.instance)
       )
         sessions.delete(update.terminalId);
+      return privateVoice;
     },
     call(event: IpcMainInvokeEvent, call: Call, route: (c: Call) => Promise<unknown>) {
+      if (
+        call.service === "speech" &&
+        ["start", "prepareOnline"].includes(call.method) &&
+        !this.visible(event.sender)
+      )
+        throw new ServiceError("access_denied");
       if (!trusted(opts.win, event)) {
         const o = ownerFor(event);
         if (!o) throw new ServiceError("access_denied");

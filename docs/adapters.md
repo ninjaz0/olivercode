@@ -223,3 +223,17 @@ Claude 的 `auth/status` 在已知身份时可以先返回缓存，再后台探�
 ### 原生下一句
 
 Claude 锁定发布包 `dist/prompt-suggestions.js` 1–22、45–54 和 V 4391、5632–5641、8419、8435–8444 显示，客户端声明 `session.promptSuggestions` 会让 CLI 为本轮另作预测，回复可能晚于原轮结果。仅为明确开启的普通轮次声明，接收 `prompt_suggestions_update` 的第一条纯文字，忽略链接和混合内容。留两秒接收晚到的原生建议，期间不会把该连接交给另一轮。C 53302–53357、59539–59545 的预测用 thread/sample，当前只给 AIR 客户端发专用元数据。OliverCode 不冒充 AIR 客户端，Codex 使用用户选定的小活后备路径。
+
+## 后台命令（线 23）
+
+- 依照 [Claude ACP 的 asyncTasks 扩展](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md#async-tasks)，随包版本 0.120.1 用自己的客户端名称协商版本 1。只认本会话结构化上报的 shell 任务。仅在 canStop 为真时向该会话发送 `_session/async_task/stop`，失败不会改成停掉整轮。不会把一行终端文字当成任务编号。普通插话仍走 `_session/steering`。这个入口按工具边界送达，转接器的立即打断参数属于目标控制，不提供普通插话强转后台的按钮。
+- 按转接器的 terminal_output 和 terminal_output_delta 读取覆盖或追加的输出。展开命令时也可读取 Claude 所报的当前会话输出尾部，限定在[厂商临时目录](https://code.claude.com/docs/en/env-vars)内本会话 tasks 子目录下同编号的普通文件。无法核对目录、链接或文件身份时只用协议回传。输出走现有脱敏和内存尾部，不持久化。厂商只发结果时，需要等到命令结束。正在运行的后台命令不会套用普通转接器回复的超时。
+- [Copilot 的 ACP 说明](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)未提供可按编号停止其内部后台命令的接口。可以看实际回传的执行结果。[ACP 的 terminal/kill](https://agentclientprotocol.com/protocol/v1/terminals)只管理客户端创建的终端。没有为此向助手授予任意启动本机终端的能力。
+
+## 缓存与定时续聊
+
+[Claude Code 缓存说明](https://code.claude.com/docs/en/prompt-caching#cache-lifetime)区分 5 分钟与 1 小时。订阅额度内和按量计费可能不同，同一账号也可能变化。[计时从请求开始](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)，每次命中可续期。ACP v1 当前汇总读写量，没有逐请求到期时间。软件仅取本轮开始或备份完成时间估算，不宣称知道账号的实际收费。若启动环境给出有效的 CLAUDE_CODE_PROMPT_CACHE_TTL，优先采用该值。其它情况在选择自动精简时由用户按自己的缓存时长选择，软件不改计费设置。
+
+聊天设置默认只提醒。已上报缓存读写时，按 5 分钟提前到第 4 分钟，按 1 小时提前到第 54 分钟。未知时长默认从第 4 分钟提示可能过期。所选自动策略和已知时长不符时只提醒。自动精简要有同一会话、助手支持恢复和精简、任务空闲且无待处理操作。睡眠错过时限、重开软件、上轮已经精简，都不会追补。定时续聊后自动精简单独开关，只处理续用旧会话的投递。后台精简可能消耗额度。应用向 Claude 会话传 idleCompaction=false 避免转接器重复计时，组织强制的设置仍有优先权。
+
+[OpenAI 的保留策略](https://developers.openai.com/api/docs/guides/prompt-caching/)随模型和缓存方式变化。Codex 和其它助手不套用 Claude 的时钟。所有厂商都只在同一会话同一模型上轮明确有读取、本轮明确零读取并且可精简时提示未命中。未上报金额或计数不等于零。未命中可能来自前缀变化，不能证明已经过期。

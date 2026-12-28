@@ -128,6 +128,7 @@ export const builtinNames: Record<string, string> = {
   request_secret: "请求密钥",
   html_render: "展示图表",
   browser: "操作网页",
+  app: "操作软件",
 };
 export const errors: Record<string, string> = {
   connect_failed: w.failed,

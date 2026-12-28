@@ -3,6 +3,7 @@ import { useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { useResource } from "../../diff/queries.ts";
 import { Button } from "../../kit/basic.tsx";
+import { useConnection } from "../git/Connection.tsx";
 import { type Choice, required, Scripts } from "../git/Permissions.tsx";
 import { Dialog, Pending, repository, short, useAction } from "./shared.tsx";
 import { actions, methods, outcomes, pushBack, t } from "./text.ts";
@@ -47,6 +48,21 @@ function Summary({ p }: { p: ForgePlan }) {
           ))}
         </>
       )}
+      {a.kind === "open" && a.maintainers && <p>允许项目维护者修改我的分支</p>}
+      {a.kind === "maintainers" && (
+        <p>
+          {a.allow
+            ? "允许目标项目的维护者向上面的来源分支提交改动。"
+            : "收回这个合并请求授予维护者的分支修改权限。"}
+        </p>
+      )}
+      {a.kind === "copy" && a.reviewTask && <p>新建审查任务并填入待确认的修改要求</p>}
+      {p.mergeMessage !== undefined && (
+        <>
+          <b>合并说明</b>
+          <div className="pr-prose">{p.mergeMessage || "（空）"}</div>
+        </>
+      )}
       {a.kind === "open" && a.draft && <p>{t.openDraft}</p>}
       {a.kind === "view" && <p>{a.path}</p>}
       {a.kind === "request" && <p>{a.reviewers.join("、")}</p>}
@@ -56,6 +72,19 @@ function Summary({ p }: { p: ForgePlan }) {
           {a.attempt}
           {t.attempt}
         </p>
+      )}
+      {a.kind === "replay" && (
+        <>
+          <p className="am">
+            将从底层开始变基并改写这些网上分支的历史，可能重新触发检查。任一分支有冲突就全部停止。
+          </p>
+          <div className="m">{p.replayBranches?.join(" → ")}</div>
+          {a.layers.map((l, i) => (
+            <p key={l.number}>
+              #{l.number} · {p.replayBranches?.[i + 1]} · {short(l.head)}
+            </p>
+          ))}
+        </>
       )}
       {a.kind === "stack" && (
         <>
@@ -125,22 +154,28 @@ export function Confirm({
   const plan = useCallback(() => forge.plan({ ...scope, action }), [forge, scope, action]);
   const q = useResource(prepared ? null : plan);
   const p = prepared ?? q.data;
-  const [pub, setPub] = useState(false),
+  const [rewrite, setRewrite] = useState(false),
+    [pub, setPub] = useState(false),
     [checked, setChecked] = useState(false),
     [choice, setChoice] = useState<Choice>(),
     [id, setId] = useState(""),
     [receipt, setReceipt] = useState<ForgeReceipt>();
   const { run, error, busy } = useAction();
+  const connection = useConnection(p?.planId ?? "", busy, p?.copyConnection);
   const submit = () =>
     run(async () => {
       if (!p) return;
       const actionId = crypto.randomUUID();
       setId(actionId);
+      const copyAccess = p.copyConnection ? await connection.ask(actionId) : undefined;
+      if (copyAccess === null) return;
       const r = await forge.execute({
+        copyAccess,
         actionId,
         planId: p.planId,
         version: p.version,
         confirmPublic: pub,
+        confirmRewrite: rewrite,
         checkedSensitive: checked,
         hookChoice: choice,
       });
@@ -149,7 +184,10 @@ export function Confirm({
       else done(r);
     });
   const label = action.kind === "view" && !action.viewed ? t.unmark : actions[action.kind];
-  const danger = action.kind === "deleteBranch" || (action.kind === "publish" && action.public);
+  const danger =
+    action.kind === "replay" ||
+    action.kind === "deleteBranch" ||
+    (action.kind === "publish" && action.public);
   return (
     <Dialog label={receipt ? t.result : label} close={close} busy={busy} error={error}>
       {receipt ? (
@@ -170,6 +208,7 @@ export function Confirm({
           ) : (
             <>
               <Summary p={p} />
+              {connection.prompt}
               <Scripts hooks={p.hooks} choice={choice} setChoice={setChoice} busy={busy} />
               {!!p.sensitive.length && (
                 <>
@@ -184,6 +223,16 @@ export function Confirm({
                     {t.checked}
                   </label>
                 </>
+              )}
+              {action.kind === "replay" && (
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={rewrite}
+                    onChange={(e) => setRewrite(e.target.checked)}
+                  />{" "}
+                  我确认改写以上分支的历史
+                </label>
               )}
               {action.kind === "publish" && action.public && (
                 <label>
@@ -211,6 +260,8 @@ export function Confirm({
               <Button
                 kind={danger ? "danger" : "primary"}
                 disabled={
+                  (action.kind === "replay" && !rewrite) ||
+                  connection.blocked ||
                   !p ||
                   busy ||
                   (!!p.sensitive.length && !checked) ||

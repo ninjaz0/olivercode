@@ -25,6 +25,10 @@
   width: 100%;
   grid-template-columns: 18px minmax(0, 1fr) auto;
 }
+.pr-page .pl2 .li2[data-selected] {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}
 .pr-controls {
   padding: 6px 10px 9px;
   display: grid;
@@ -286,4 +290,9 @@
   background: transparent;
   color: var(--ink);
   border: 0;
+}
+.pr-menu-note {
+  display: block;
+  padding: 6px 10px 4px;
+  font-size: calc(12px * var(--scale));
 }

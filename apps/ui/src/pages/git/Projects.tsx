@@ -1,4 +1,4 @@
-import { effectiveSettings } from "@olivercode/contracts";
+import { downloadFolders, effectiveSettings } from "@olivercode/contracts";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go, useRoute } from "../../app/route.ts";
@@ -8,13 +8,23 @@ import { copyChoice, draftFor } from "../../composer/draft.ts";
 import { Button, Icon, Toggle } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { useConnection } from "./Connection.tsx";
+import { useAutoUpdates } from "./Preferences.tsx";
+import { LinkDialog } from "./RepoLinks.tsx";
 import { clean, Pending, useAction, useRead, version, Window } from "./shared.tsx";
 import { gitText as t } from "./text.ts";
 
 type Mode = "newproj" | "clone";
 const listeners = new Set<() => void>();
 let active: Mode | undefined;
+let prefill: { url: string; branch?: string } | undefined;
+export function openDownload(url: string, branch?: string) {
+  if (active) return false;
+  prefill = { url, branch };
+  display("clone");
+  return true;
+}
 function display(next?: Mode) {
+  if (!next) prefill = undefined;
   active = next;
   for (const f of listeners) f();
 }
@@ -48,28 +58,37 @@ export function ProjectActions({ close }: { close?: () => void }) {
   );
 }
 export function ProjectDialogs() {
+  useAutoUpdates();
   const mode = useSyncExternalStore(subscribe, current);
   const [scene, setScene] = useState(() => {
     const value = new URLSearchParams(location.search).get("scene");
     return value === "clone" || value === "newproj" ? (value as Mode) : undefined;
   });
   const show = mode ?? scene;
-  return show ? (
-    <ProjectForm
-      mode={show}
-      close={() => {
-        setScene(undefined);
-        display();
-      }}
-    />
-  ) : null;
+  return (
+    <>
+      <LinkDialog download={openDownload} />
+      {show ? (
+        <ProjectForm
+          mode={show}
+          close={() => {
+            setScene(undefined);
+            display();
+          }}
+        />
+      ) : null}
+    </>
+  );
 }
 function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
   const { git, shell } = useClient();
   const action = useAction();
   const clone = mode === "clone";
   const [parent, setParent] = useState("");
-  const [url, setUrl] = useState("");
+  const { settings } = useSettings();
+  const [url, setUrl] = useState(prefill?.url ?? "");
+  const [organized, setOrganized] = useState(settings.git?.organized ?? false);
+  const branch = url === prefill?.url ? prefill.branch : undefined;
   const connection = useConnection(url, action.busy);
   const [name, setName] = useState<string>();
   const [track, setTrack] = useState(false);
@@ -113,7 +132,7 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
       }
       const input = { parent, name: folder, actionId };
       const result = clone
-        ? await git.clone({ ...input, url, access })
+        ? await git.clone({ ...input, url, access, organized, branch })
         : await git.create({ ...input, git: track });
       setDone(result.projectDir);
       if (!clone) open(result.projectDir);
@@ -179,6 +198,24 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
                 {t.chooseFolder}
               </Button>
             </div>
+            {clone && (
+              <div className="sr">
+                <span className="sp">
+                  按网站和所有者整理
+                  <small className="m">
+                    {clean([...(organized ? downloadFolders(url) : []), folder].join("/"))}
+                    {branch && ` · ${clean(branch)}`}
+                  </small>
+                </span>
+                <Toggle
+                  label="按网站和所有者整理"
+                  checked={organized}
+                  onChange={(v) => {
+                    if (!action.busy) setOrganized(v);
+                  }}
+                />
+              </div>
+            )}
             {!clone && (
               <div className="sr">
                 {t.track}

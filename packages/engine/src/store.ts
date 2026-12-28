@@ -58,8 +58,11 @@ export interface Plan {
   quotaCancelled?: boolean;
   readNotice?: boolean;
   notices?: Notice[];
+  noticeOrigin?: string;
   awaitingPrompt?: boolean;
   assignment?: boolean;
+  appSource?: string;
+  appOutput?: import("@olivercode/mcp").OutputFields;
 }
 export interface TurnRecord {
   turn: Turn;
@@ -70,6 +73,14 @@ export interface TurnRecord {
   summary?: Task["summary"];
   undoStack?: Journal[];
   lastApplied?: { id: string; previous?: Journal };
+}
+// A question or approval keeps the whole batch restricted. A batch containing
+// only results continues the original work, but still counts as an automatic wake.
+export function limitedNotice({ turn, plan }: TurnRecord) {
+  return (
+    !!turn.helperNotice &&
+    (!!plan.readNotice || !plan.notices?.length || plan.notices.some((n) => !!n.entryId))
+  );
 }
 interface Records {
   smallJobs: import("./text-jobs.ts").JobMeter;
@@ -122,10 +133,10 @@ export interface Store {
   replay(after: number, limit: number): EngineEvent[];
   eventRange(): { firstSeq: number; latestSeq: number };
   remove(bucket: keyof Records, id: string): void;
-  search(text: string, limit: number): SearchHit[];
+  search(text: string, limit: number, offset?: number, projectDir?: string): SearchHit[];
   find(taskId: string, text: string): { entryId: string; count: number }[];
   prompts(owner: string | undefined, before: string | undefined, limit: number): string[];
-  history(taskId: string, offset: number): { role: string; text: string }[];
+  history(taskId: string, offset: number, full?: boolean): { role: string; text: string }[];
   deleteTask(id: string): void;
   releaseMemory(): void;
   close(): void;
@@ -301,6 +312,20 @@ export function sqlite(
       (SELECT content FROM search_text WHERE bucket='tasks' AND id=s.task) AS title
       FROM search_text AS s WHERE instr(lower(content),lower(?))>0
       ORDER BY stamp DESC,rowid DESC LIMIT ?`);
+  // App search deliberately excludes thoughts, approvals and reset or undone history.
+  const appLookup = db.prepare(`SELECT s.task, CASE WHEN s.bucket='entries' THEN s.id END AS entry,
+      s.stamp, substr(s.content,max(1,instr(lower(s.content),lower(?))-32),112) AS snippet,
+      substr(json_extract(task.body,'$.title'),1,240) AS title
+      FROM search_text s JOIN records task ON task.bucket='tasks' AND task.id=s.task
+      LEFT JOIN records e ON e.bucket='entries' AND s.bucket='entries' AND s.id=e.id
+      LEFT JOIN records t ON t.bucket='turns' AND t.id=json_extract(e.body,'$.turnId')
+      WHERE json_extract(task.body,'$.projectDir')=? AND json_extract(task.body,'$.sideOf') IS NULL
+        AND json_extract(task.body,'$.delegate') IS NULL AND instr(lower(s.content),lower(?))>0
+        AND (s.bucket='tasks' OR (json_extract(e.body,'$.role') IN ('user','assistant','steering')
+          AND json_extract(t.body,'$.turn.undone')=0 AND coalesce(json_array_length(t.body,'$.turn.undonePaths'),0)=0
+          AND e.rowid>coalesce((SELECT max(rowid) FROM records WHERE owner=s.task AND bucket='entries'
+            AND json_extract(body,'$.divider')='context_cleared'),0)))
+      ORDER BY s.stamp DESC,s.rowid DESC LIMIT ? OFFSET ?`);
   // Match the original user input, never the handoff/prompt stored in plan.text.
   // Cloned and imported turns have no executable command. Keyset paging also
   // avoids collecting all the older images into memory.
@@ -425,23 +450,26 @@ export function sqlite(
         .all(task, task, before ?? null, before ?? null, task, task, limit)
         .map((row) => String(row.id));
     },
-    history(id, offset) {
+    history(id, offset, full = false) {
       // Limit and slice before decoding. Do not read tools, thoughts, attachments or
       // cleared/undone content into an MCP response, even after switching agents.
       return db
-        .prepare(`SELECT json_extract(e.body,'$.role') role, substr(json_extract(e.body,'$.text'),1,600) text
+        .prepare(`SELECT json_extract(e.body,'$.role') role, substr(json_extract(e.body,'$.text'),1,?) text
         FROM records e JOIN records t ON t.bucket='turns' AND t.id=json_extract(e.body,'$.turnId') AND t.owner=e.owner
         WHERE e.bucket='entries' AND e.owner=? AND json_extract(e.body,'$.kind')='message'
           AND json_extract(e.body,'$.role') IN ('assistant','user','steering')
           AND json_extract(t.body,'$.turn.undone')=0 AND coalesce(json_array_length(t.body,'$.turn.undonePaths'),0)=0
           AND e.rowid>coalesce((SELECT max(rowid) FROM records WHERE owner=? AND bucket='entries'
             AND json_extract(body,'$.divider')='context_cleared'),0)
-        ORDER BY e.rowid DESC LIMIT 8 OFFSET ?`)
-        .all(id, id, offset)
+        ORDER BY e.rowid DESC LIMIT ? OFFSET ?`)
+        .all(full ? 2147483647 : 600, id, id, full ? 5 : 8, offset)
         .map((row) => ({ role: String(row.role), text: String(row.text) }));
     },
-    search(text, limit) {
-      return lookup.all(text, text, limit).map((row) => ({
+    search(text, limit, offset = 0, projectDir) {
+      const rows = projectDir
+        ? appLookup.all(text, projectDir, text, limit, offset)
+        : lookup.all(text, text, limit);
+      return rows.map((row) => ({
         taskId: String(row.task),
         entryId: row.entry ? String(row.entry) : undefined,
         title: String(row.title ?? ""),

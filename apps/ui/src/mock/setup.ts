@@ -7,9 +7,9 @@ import {
   type SetupModel,
   type UpdatePreferences,
 } from "@olivercode/contracts";
-
-import { directory } from "../../../../packages/setup/src/directory.ts";
+import { directory, prefix } from "../../../../packages/setup/src/directory.ts";
 import { validateArgs, validateVariables } from "../../../../packages/setup/src/policy.ts";
+import { distributions } from "../../../../packages/setup/src/registry.ts";
 import type { MockEngine } from "./engine.ts";
 
 const presets = [
@@ -37,9 +37,22 @@ export function setupMock(engine?: MockEngine): SetupClient {
   const file = (id: string) =>
     mac ? `/usr/local/bin/${id}` : `C:\\Users\\你\\AppData\\Local\\OliverCode\\ai\\${id}.exe`;
   const platform = mac ? "darwin-aarch64" : "windows-x86_64";
-  const fromRegistry = (id: string) =>
-    directory(platform, "registry").items.find((i) => i.sourceId === id && i.action === "install");
-  const plans = new Map<string, string>();
+  const fromRegistry = (id: string, version?: string) => {
+    const item = directory(platform, "registry").items.find(
+      (i) => i.sourceId === id && i.action === "install",
+    );
+    if (!version || !item) return item;
+    const pin = distributions(id.slice(prefix.length), platform).find((p) => p.version === version);
+    if (!pin) throw new ServiceError("no_installer");
+    return {
+      ...item,
+      version,
+      integrity: pin.sha256,
+      source: pin.source,
+      command: [pin.file, ...pin.args].join(" "),
+    };
+  };
+  const plans = new Map<string, { agentId: string; version?: string }>();
   let updates: UpdatePreferences = { notify: false, minutes: 30 };
   const models = (names: readonly string[]): SetupModel[] =>
     names.map((name) => ({
@@ -201,16 +214,16 @@ export function setupMock(engine?: MockEngine): SetupClient {
       for (const a of agents.values()) {
         if ((agentId && a.agentId !== agentId) || !a.enabled || !a.version) continue;
         const own = a.driverId === "codex" && !a.pathChosen;
-        const latestVersion = own ? "0.181.0" : a.version;
+        const latestVersion = own ? "0.181.0" : (a.registryVersions?.[0] ?? a.version);
         const available = latestVersion !== a.version;
         save({
           ...a,
           latestVersion,
           update: {
             checkedAt: Date.now(),
-            owner: own ? "vendor" : "unknown",
+            owner: own ? "vendor" : a.registryVersions ? "registry" : "unknown",
             state: available ? "available" : "current",
-            canUpdate: own && available,
+            canUpdate: (own || !!a.registryVersions) && available,
             command: own
               ? mac
                 ? "/bin/sh ./install.sh"
@@ -225,10 +238,10 @@ export function setupMock(engine?: MockEngine): SetupClient {
       updates = { ...input };
       return { ...updates };
     },
-    async installPlan({ agentId }) {
+    async installPlan({ agentId, version }) {
       const planId = crypto.randomUUID();
-      plans.set(planId, agentId);
-      const pin = fromRegistry(agentId);
+      plans.set(planId, { agentId, version });
+      const pin = fromRegistry(agentId, version);
       if (pin?.source)
         return {
           planId,
@@ -254,15 +267,16 @@ export function setupMock(engine?: MockEngine): SetupClient {
       };
     },
     async install({ agentId, runId, planId }) {
-      if (!planId || plans.get(planId) !== agentId) throw new ServiceError("plan_expired");
+      if (!planId || plans.get(planId)?.agentId !== agentId) throw new ServiceError("plan_expired");
+      const pin = fromRegistry(agentId, plans.get(planId)?.version);
       plans.delete(planId);
-      const pin = fromRegistry(agentId);
       const agent = pin
         ? SetupAgent.parse({
             agentId,
             name: pin.name,
             source: "custom",
             loginScope: "unknown",
+            registryVersions: pin.registryVersions,
             version: pin.version,
             args: pin.command?.split(" ").slice(1),
             state: "missing",
@@ -319,6 +333,7 @@ export function setupMock(engine?: MockEngine): SetupClient {
       color,
       loginMethod,
       timeoutSeconds,
+      vendor,
       reset,
     }) {
       const agent = get(agentId);
@@ -345,6 +360,7 @@ export function setupMock(engine?: MockEngine): SetupClient {
           fallbackModelId: undefined,
           color: undefined,
           loginMethod: undefined,
+          vendor: undefined,
           timeoutSeconds: undefined,
           storage: undefined,
           envNames: [],
@@ -397,6 +413,7 @@ export function setupMock(engine?: MockEngine): SetupClient {
         fallbackModelId:
           fallbackModelId === null ? undefined : (fallbackModelId ?? agent.fallbackModelId),
         color: color ?? agent.color,
+        vendor: vendor ?? agent.vendor,
         loginMethod: loginMethod ?? agent.loginMethod,
         timeoutSeconds: timeoutSeconds ?? agent.timeoutSeconds,
         storage: names.size ? "memory" : undefined,

@@ -101,6 +101,7 @@ async function fixture(t: TestContext) {
   const control = {
     login: "cat",
     created: false,
+    maintainers: false,
     lost: false,
     dropped: false,
     patch: "@@ -0,0 +1 @@\n+hello",
@@ -120,7 +121,14 @@ async function fixture(t: TestContext) {
       control.reads++;
       return reply({ data: { viewer: { login: control.login }, repository: r, nodes: [p] } });
     }
+    const rights = () => ({
+      node_id: p.id,
+      head: { sha: p.headRefOid },
+      base: { sha: p.baseRefOid },
+      maintainer_can_modify: control.maintainers,
+    });
     if (method === "GET") {
+      if (path === "repos/cat/demo/pulls/7") return reply(rights());
       if (path === "repos/cat/demo")
         return control.created
           ? reply({ node_id: r.id, private: true, full_name: r.nameWithOwner })
@@ -147,6 +155,15 @@ async function fixture(t: TestContext) {
     }
     control.writes.push(opt.input);
     if (control.dropped) return { out: "", error: "timeout", code: 1 };
+    if (
+      method === "PATCH" &&
+      path === "repos/cat/demo/pulls/7" &&
+      typeof obj(opt.input).maintainer_can_modify === "boolean"
+    ) {
+      control.maintainers = !!obj(opt.input).maintainer_can_modify;
+      if (control.lost) return { out: "", error: "timeout", code: 1 };
+      return reply(rights());
+    }
     if (path === "user/repos") {
       control.created = true;
       if (control.lost) return { out: "", error: "timeout", code: 1 };
@@ -180,6 +197,8 @@ async function fixture(t: TestContext) {
     env: {},
     projects: [workDir],
     git: git.handlers,
+    preparePull: git.preparePull,
+    prepareReplay: git.prepareReplay,
     exclusive: async (_root, fn) => fn(),
     isTrusted: async (x) => x === workDir,
     fake,
@@ -193,7 +212,8 @@ async function fixture(t: TestContext) {
           return { type: "receipt", commandId: q.commandId, status: "done" };
         if (q.type === "ask_side") control.side++;
         if (q.type === "branch" && q.copy?.base) {
-          assert.equal(run("rev-parse", q.copy.base), p.headRefOid);
+          assert.equal(q.copy.baseCommit, p.headRefOid);
+          assert.equal(run("cat-file", "-t", p.headRefOid), "commit");
           return { type: "receipt", commandId: q.commandId, status: "done" };
         }
         throw new Error("unexpected request");
@@ -395,6 +415,7 @@ test("从任务开合并请求，未上传或目标改变时停下，丢失回�
     head,
     baseBranch: "main",
     title: "--title 预约",
+    maintainers: true,
     body: "<text>",
     draft: true,
   } as const;
@@ -414,6 +435,7 @@ test("从任务开合并请求，未上传或目标改变时停下，丢失回�
   assert.equal((await f.links({})).links[0]?.taskId, "t");
   assert.equal(control.calls.flat().includes(action.title), false);
   assert.equal(obj(control.writes[0]).draft, true);
+  assert.equal(obj(control.writes[0]).maintainer_can_modify, true);
   const again = await f.plan({ ...scope, action });
   assert.equal(again.existing, 7);
   assert.equal((await f.execute(version(again))).outcome, "existing");
@@ -507,4 +529,86 @@ test("监听记录按账号分开，重启只提醒，无只读能力退回文�
   assert.equal(change(mark, { ...mark, conflict: true }), "conflict");
   assert.equal(change(mark, { ...mark, feedback: "b" }), "feedback");
   assert.equal(change(mark, { ...mark, checks: "failed" }), "failed");
+});
+
+test("接着做会取未在本机的私有请求提交，拒绝错版，不改原分支", async (t) => {
+  const { f, run, remote, p } = await fixture(t);
+  run("commit", "--allow-empty", "-qm", "local");
+  run("remote", "add", "origin", remote);
+  const before = run("rev-parse", "HEAD");
+  const tree = run(`--git-dir=${remote}`, "mktree");
+  const head = run(`--git-dir=${remote}`, "commit-tree", tree, "-m", "remote");
+  run(`--git-dir=${remote}`, "update-ref", "refs/pull/7/head", head);
+  const plan = () =>
+    f.plan({
+      ...scope,
+      action: { kind: "copy", taskId: "t", number: 7, head: p.headRefOid, base },
+    });
+  await assert.rejects(f.execute(version(await plan())), { code: "stale_plan" });
+  p.headRefOid = run(`--git-dir=${remote}`, "commit-tree", tree, "-m", "new");
+  run(`--git-dir=${remote}`, "update-ref", "refs/pull/7/head", p.headRefOid);
+  assert.equal((await f.execute(version(await plan()))).outcome, "copied");
+  assert.equal(run("rev-parse", "HEAD"), before);
+  assert.equal(run("branch", "--list"), "* topic");
+});
+
+test("只去掉合并说明尾部明确的助手署名，保留真人，预览等于执行", async (t) => {
+  const { f, p, control } = await fixture(t);
+  const bot = "Co-authored-by: Claude <noreply@anthropic.com>";
+  const human = "Co-authored-by: 人 <123+name@users.noreply.github.com>";
+  const kept = [bot, "正文别改", "", human].join("\n");
+  p.body = `${kept}\n${bot}`;
+  const plan = await f.plan({
+    ...scope,
+    action: { kind: "merge", method: "squash", removeCredits: true, ...revision },
+  });
+  assert.equal(plan.mergeMessage, kept);
+  await f.execute(version(plan));
+  assert.equal(obj(control.writes[0]).commit_message, kept);
+});
+test("同仓库同分支自动关联，跨来源不同步，手工解除后不再关联", async (t) => {
+  const { f, p, run, remote } = await fixture(t);
+  run("commit", "--allow-empty", "-qm", "local");
+  run("remote", "add", "origin", remote);
+  const list = () => f.list({ ...scope, taskId: "t", page: 1 });
+  p.headRepository.nameWithOwner = "fork/demo";
+  assert.equal((await list()).pulls[0]?.ready, true);
+  assert.deepEqual((await f.links({})).links, []);
+  p.headRepository.nameWithOwner = "cat/demo";
+  await list();
+  assert.equal((await f.links({})).links[0]?.branch, "topic");
+  await f.link({ ...pull, taskId: "t", remove: false, reviewTask: true });
+  await list();
+  assert.equal((await f.links({})).links[0]?.reviewTask, true);
+  await f.link({ ...pull, taskId: "t", remove: true });
+  p.mergeStateStatus = "BLOCKED";
+  assert.equal((await list()).pulls[0]?.ready, false);
+  assert.deepEqual((await f.links({})).links, []);
+});
+
+test("仅作者可单独授权或收回来源分支修改权，权限变化后重看，掉线回查不重发", async (t) => {
+  const { f, p, control } = await fixture(t);
+  const plan = (allow: boolean) =>
+    f.plan({ ...scope, action: { kind: "maintainers", ...revision, allow } });
+  p.headRepository.nameWithOwner = "fork/demo";
+  await assert.rejects(plan(true), { code: "forbidden" });
+  p.author.login = "cat";
+  const stale = await plan(true);
+  control.maintainers = true;
+  await assert.rejects(f.execute(version(stale)));
+  assert.deepEqual(control.writes, []);
+  control.maintainers = false;
+  const grant = await plan(true);
+  assert.equal((await f.execute(version(grant))).outcome, "done");
+  assert.equal((await f.detail(pull)).maintainerCanModify, true);
+  const revoke = await plan(false);
+  control.lost = true;
+  assert.equal((await f.execute(version(revoke))).outcome, "done");
+  assert.equal((await f.detail(pull)).maintainerCanModify, false);
+  assert.deepEqual(control.writes, [
+    { maintainer_can_modify: true },
+    { maintainer_can_modify: false },
+  ]);
+  p.headRepository.nameWithOwner = "cat/demo";
+  await assert.rejects(plan(true), { code: "forbidden" });
 });

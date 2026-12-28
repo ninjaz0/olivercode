@@ -124,3 +124,26 @@
   user-select: text;
   font-family: var(--mono);
 }
+.oc-git .oc-git-options {
+  margin: 0;
+  border: 0;
+  min-width: 0;
+  padding: 0;
+}
+.oc-git .oc-git-options .sr {
+  gap: 8px;
+}
+.oc-git-options .fld {
+  max-width: 56%;
+  min-width: 0;
+}
+.oc-git-options textarea.fld {
+  height: auto;
+}
+.oc-git .oc-git-tabs {
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.oc-git .oc-git-tabs .seg {
+  flex: none;
+}

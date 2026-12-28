@@ -29,6 +29,7 @@ import {
   retry,
   stat,
   syncDir,
+  validPath,
 } from "./platform.ts";
 import { fingerprint, type Snapshot, same, scan } from "./scan.ts";
 import { identity, Repository, type Worktree } from "./worktree.ts";
@@ -37,6 +38,8 @@ export interface CopyLocation {
   projectDir: string;
   workDir: string;
   token: string;
+  baseCommit?: string;
+  branchStem?: string;
   storageId?: string;
   containerId?: string;
   directoryId?: string;
@@ -82,10 +85,11 @@ async function inventory(
   max: number,
   base?: string,
   signal?: AbortSignal,
+  baseCommit?: string,
 ) {
   const { ancestor } = copyDirectory(dir, project);
   const repo = new Repository(git, project);
-  const source = await repo.describe(base);
+  const source = await repo.describe(base, baseCommit);
   const include = base ? new Set(source?.files.map((f) => f.path)) : source?.paths;
   const dirs: string[] = [];
   const files: { path: string; info: BigIntStats }[] = [];
@@ -243,7 +247,7 @@ export async function materialize(
   const { projectDir, workDir } = location;
   const container = dirname(workDir);
   const dir = dirname(container);
-  const plan = await inventory(projectDir, dir, git, max, base, signal);
+  const plan = await inventory(projectDir, dir, git, max, base, signal, location.baseCommit);
   signal.throwIfAborted();
   if (keyForRoot(await prepareDataDir(dir, projectDir)) !== keyForRoot(dir))
     throw new Error("invalid_copy_dir");
@@ -255,8 +259,20 @@ export async function materialize(
   await mkdir(native(workDir), { mode: 0o700 });
   location.directoryId = await identity(workDir);
   const { source, repo } = plan;
-  if (source?.commit)
-    location.tree = { branch: `olivercode/${location.token}`, commit: source.commit };
+  if (source?.commit) {
+    const stem = location.branchStem;
+    if (
+      stem &&
+      (!validPath(stem, "win32") ||
+        !/^[\p{L}\p{N}_-][\p{L}\p{N}._/-]*$/u.test(stem) ||
+        stem.startsWith("-") ||
+        stem.includes("..") ||
+        stem.split("/").some((p) => p.startsWith(".") || p.endsWith(".lock")))
+    )
+      throw new Error("invalid_base");
+    const branch = stem ? `${stem}-${location.token.slice(0, 8)}` : `olivercode/${location.token}`;
+    location.tree = { branch, commit: source.commit };
+  }
   checkpoint();
   if (location.tree) {
     await repo.add(location.tree, workDir);

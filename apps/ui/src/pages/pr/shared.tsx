@@ -137,11 +137,13 @@ export function Badge({ p }: { p: ForgePull }) {
       ? states[p.state]
       : p.draft
         ? t.draft
-        : p.review === "approved"
-          ? t.approved
-          : p.requested
-            ? t.requested
-            : undefined;
+        : p.ready
+          ? "可以合并了"
+          : p.awaitingReview || p.review === "required" || p.requested
+            ? "还需要别人看"
+            : p.review === "approved"
+              ? t.approved
+              : undefined;
   return label ? (
     <span className={p.state === "merged" ? "tag P" : p.review === "approved" ? "tag A" : "tag"}>
       {label}
@@ -211,7 +213,8 @@ export function TaskLink({ id, small }: { id: string; small?: boolean }) {
       className={`pr-tag f ${l.state === "merged" ? "pu" : l.checks === "failed" ? "rd" : "k2"}`}
       title={title}
     >
-      <Icon name="merge" size="s" />#{l.number}
+      <Icon name="merge" size="s" />
+      {l.reviewTask && "审查 "}#{l.number}
       {!small && <Check state={l.checks} compact />}
       {small && l.checks === "failed" && "!"}
     </span>

@@ -59,6 +59,12 @@ test("目录按平台提供确定的预览，不接受别的程序的确认编�
     assert.equal(plan.version, i.version);
     assert.equal(plan.source, i.source);
     assert.equal(plan.launch, i.command);
+    const version = i.registryVersions?.[1];
+    assert.ok(version);
+    const previous = await api.installPlan({ agentId: i.sourceId, version });
+    assert.equal(previous.version, version);
+    assert.notEqual(previous.integrity, plan.integrity);
+    assert.notEqual(previous.source, plan.source);
     await assert.rejects(api.install({ agentId: "buddy", runId: "wrong", planId: plan.planId }), {
       code: "plan_expired",
     });

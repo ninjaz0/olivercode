@@ -611,3 +611,133 @@ export const pins = [
     file: "sigit-win-amd64.exe",
   },
 ];
+
+// Reviewed earlier single-file releases from the ACP registry. See docs/vendors.md
+// for the exact revisions. A retained version keeps its own path and checksum.
+export const previousPins = [
+  {
+    id: "gitlab-duo",
+    platform: "darwin-aarch64",
+    version: "10.10.0",
+    source:
+      "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.10.0/duo-darwin-arm64",
+    sha256: "6769abed1d35c3e466e4da92ed5ae88128ab95b4f7c75d05ca0651b85bc46d17",
+    args: ["acp"],
+    file: "duo-darwin-arm64",
+  },
+  {
+    id: "gitlab-duo",
+    platform: "darwin-x86_64",
+    version: "10.10.0",
+    source:
+      "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.10.0/duo-darwin-x64-baseline",
+    sha256: "8dee0c6ee0cd819e84cd3990c5848734aabb6369294238c0ea392693a0e1786b",
+    args: ["acp"],
+    file: "duo-darwin-x64-baseline",
+  },
+  {
+    id: "gitlab-duo",
+    platform: "linux-aarch64",
+    version: "10.10.0",
+    source:
+      "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.10.0/duo-linux-arm64",
+    sha256: "b5ef9947f2baf7df80f41048629149b04c729e511178203b0b9c0282b030d34e",
+    args: ["acp"],
+    file: "duo-linux-arm64",
+  },
+  {
+    id: "gitlab-duo",
+    platform: "linux-x86_64",
+    version: "10.10.0",
+    source:
+      "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.10.0/duo-linux-x64",
+    sha256: "9c4d580756bf57bf3415960d0e0b1cfb888efc353b4d2c1de8d2b61697e31904",
+    args: ["acp"],
+    file: "duo-linux-x64",
+  },
+  {
+    id: "gitlab-duo",
+    platform: "windows-aarch64",
+    version: "10.10.0",
+    source:
+      "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.10.0/duo-windows-arm64.exe",
+    sha256: "54907e0676ae40681ae4dc368086e4c6e666b201bf44f9761f89bebf52fd47c3",
+    args: ["acp"],
+    file: "duo-windows-arm64.exe",
+  },
+  {
+    id: "gitlab-duo",
+    platform: "windows-x86_64",
+    version: "10.10.0",
+    source:
+      "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.10.0/duo-windows-x64-baseline.exe",
+    sha256: "ca0d6265bd0aa32c28385e02ffe898c3a7cd8b33126a566f97aba14e05c4127e",
+    args: ["acp"],
+    file: "duo-windows-x64-baseline.exe",
+  },
+  {
+    id: "sigit",
+    platform: "linux-aarch64",
+    version: "1.7.12",
+    source: "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-linux-arm64",
+    sha256: "9e213063353ec9d5f28a53c6cd9ce05e1713d5bab6515addfe5632fc51d94c09",
+    args: [],
+    file: "sigit-linux-arm64",
+  },
+  {
+    id: "sigit",
+    platform: "linux-x86_64",
+    version: "1.7.12",
+    source: "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-linux-amd64",
+    sha256: "193a67aea7b32ba641c865a180ad49ed30d407d7ce05af25ea6aba8b785d1e58",
+    args: [],
+    file: "sigit-linux-amd64",
+  },
+  {
+    id: "sigit",
+    platform: "windows-aarch64",
+    version: "1.7.12",
+    source: "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-win-arm64.exe",
+    sha256: "206cb3b2656e68205f02796df5ed0524c90c8e3f030a4d02b4677297ed563bc4",
+    args: [],
+    file: "sigit-win-arm64.exe",
+  },
+  {
+    id: "sigit",
+    platform: "windows-x86_64",
+    version: "1.7.12",
+    source: "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-win-amd64.exe",
+    sha256: "e870e45c3b921ed0c70700e7dfadc4ecfb12456f623dc63732291f6c1aaf2762",
+    args: [],
+    file: "sigit-win-amd64.exe",
+  },
+  {
+    id: "antigravity-acp",
+    platform: "windows-x86_64",
+    version: "1.5.32",
+    source:
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/windows-x64/cli_windows_x64.exe",
+    sha256: "bf14c83056131bbb96e0c33ce2596483664cfe94cd3702744f1644f41280902a",
+    args: ["acp", "--process-per-session"],
+    file: "cli_windows_x64.exe",
+  },
+  {
+    id: "antigravity-acp",
+    platform: "windows-aarch64",
+    version: "1.5.32",
+    source:
+      "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/windows-arm/cli_windows_arm64.exe",
+    sha256: "04dcd41f2356e2ce9f63b1735ea1f2c325dace717b5c1bbaa5666030db88baa0",
+    args: ["acp", "--process-per-session"],
+    file: "cli_windows_arm64.exe",
+  },
+];
+export function distributions(id: string, platform: string) {
+  const current = pins.find((p) => p.id === id && p.platform === platform);
+  const item = registry.find((i) => i.id === id);
+  if (!current || !item) return [];
+  return [
+    { ...current, version: item.version },
+    ...previousPins.filter((p) => p.id === id && p.platform === platform),
+  ];
+}

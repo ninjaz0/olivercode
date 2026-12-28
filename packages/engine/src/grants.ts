@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import type { DelegatesApi, Service, Task, ToolScope } from "@olivercode/contracts";
 import { Approval, ServiceError, ToolGrant } from "@olivercode/contracts";
+import { taskOptions } from "@olivercode/mcp";
 import type { Ledger } from "./ledger.ts";
 import { pathKey } from "./paths.ts";
 import { active } from "./state.ts";
@@ -202,22 +203,15 @@ export class Grants implements Service<typeof DelegatesApi> {
           : "叫帮手，会使用你的额度",
       rawInput: text,
       detailsMissing: false,
-      options: [
-        { optionId: "once", name: "这次允许", kind: "allow_once" },
-        ...(scope.tool === "external" && !task.delegate
-          ? [{ optionId: "task", name: "这个任务里都允许这个工具", kind: "allow_once" }]
-          : []),
-        ...(this.identity(scope) && !(scope.tool === "external" && task.delegate)
-          ? [
-              {
-                optionId: "always",
-                name: scope.tool === "external" ? "这个项目记住相同参数" : "这个项目一直允许",
-                kind: "allow_always",
-              },
-            ]
-          : []),
-        { optionId: "deny", name: "不允许", kind: "reject_once" },
-      ],
+      options: taskOptions({
+        task: scope.tool === "external" && !task.delegate ? "这个任务里都允许这个工具" : undefined,
+        project:
+          this.identity(scope) && !(scope.tool === "external" && task.delegate)
+            ? scope.tool === "external"
+              ? "这个项目记住相同参数"
+              : "这个项目一直允许"
+            : undefined,
+      }),
     });
     return new Promise<string>((resolve, reject) => {
       const cancel = () => finish();

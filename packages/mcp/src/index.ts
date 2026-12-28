@@ -5,10 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type BrowserReply, type BrowserRequest, ServiceError } from "@olivercode/contracts";
 import { z } from "zod";
+import { AppProblem, appDefinition, appInputError } from "./app.ts";
 import { browserContent } from "./browser.ts";
 import { type Access, type Call, declarations, parseCall, type ToolMenu } from "./tools.ts";
 
 export { createRenderTool } from "@olivercode/render";
+export * from "./app.ts";
 export type { Access, Call, ToolMenu } from "./tools.ts";
 export { acceptsAnswer } from "./tools.ts";
 
@@ -120,6 +122,24 @@ function rpc(socket: Socket, access: Access, handle: Handler, menu?: ToolMenu) {
           content: [{ type: "text", text: toolFailure(new ServiceError("connect_input")) }],
         },
       });
+    if (!call && z.object({ name: z.literal("app") }).safeParse(params).success) {
+      const input = z.object({ arguments: appDefinition.schema }).safeParse(params);
+      return send({
+        result: {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text: menu?.hidden?.includes("app")
+                ? "操作软件已关闭，请用户在内置工具中查看。"
+                : input.error
+                  ? appInputError(input.error, "app")
+                  : "请用空对象查目录，只传 name 查格式，用 name 和 args 对象执行。",
+            },
+          ],
+        },
+      });
+    }
     if (!call || pending.size >= 8) return fail();
     const control = new AbortController();
     pending.set(key, control);
@@ -134,13 +154,15 @@ function rpc(socket: Socket, access: Access, handle: Handler, menu?: ToolMenu) {
       else fail();
     } catch (error) {
       const text =
-        error instanceof HelperLimit
-          ? error.reason === "busy"
-            ? "已有 4 个帮手在忙，结束本轮等帮手做完再派。"
-            : "主任务本轮已派 6 个帮手，本轮不能再派。"
-          : call.name === "tool_call" || call.name === "tool_search"
-            ? toolFailure(error)
-            : "操作未获允许或已失效。不要重试。";
+        call.name === "app" && error instanceof AppProblem
+          ? error.message
+          : error instanceof HelperLimit
+            ? error.reason === "busy"
+              ? "已有 4 个帮手在忙，结束本轮等帮手做完再派。"
+              : "主任务本轮已派 6 个帮手，本轮不能再派。"
+            : call.name === "tool_call" || call.name === "tool_search"
+              ? toolFailure(error)
+              : "操作未获允许或已失效。不要重试。";
       send({
         result: {
           isError: true,
@@ -243,3 +265,6 @@ export async function openBridge(
     return undefined;
   }
 }
+export * from "./app-policy.ts";
+export * from "./app-remote.ts";
+export * from "./app-services.ts";

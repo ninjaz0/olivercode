@@ -316,13 +316,15 @@ export class Copies {
       throw new Error("overlapping_data");
     return join(parent, "w");
   }
-  assign(task: Task, copy?: { base?: string }) {
+  assign(task: Task, copy?: { base?: string; baseCommit?: string; branchStem?: string }) {
     if (this.db.all("copies", task.taskId).length) throw new Error("duplicate_task");
     this.protectProject(task.projectDir);
     task.workDir = task.projectDir;
     task.workspace = { kind: "folder" };
     if (!copy) return;
     const row = this.newCopy(task.taskId, task.projectDir, copy.base);
+    row.baseCommit = copy.baseCommit;
+    row.branchStem = copy.branchStem;
     task.workDir = row.workDir;
     task.workspace = row.workspace;
     this.write(row);
@@ -414,6 +416,7 @@ export class Copies {
     if (requested?.fromTaskId) {
       const task = this.ledger.task(requested.fromTaskId);
       if (
+        requested.branchStem ||
         requested.base ||
         requested.setupPlanId ||
         requested.draftId ||
@@ -427,7 +430,12 @@ export class Copies {
       await this.ready(this.owned(task.taskId));
       return enqueue(root);
     }
-    if (!requested || requested.base || !this.settings.copies.prepareWhileTyping)
+    if (
+      !requested ||
+      requested.branchStem ||
+      requested.base ||
+      !this.settings.copies.prepareWhileTyping
+    )
       return enqueue(root);
     // If Send races the first snapshot, let the same build finish first.
     // Wait outside serialized() so the builder can still acquire the project lock.

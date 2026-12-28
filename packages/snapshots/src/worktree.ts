@@ -173,7 +173,7 @@ export class Repository {
     }
     return { paths, digest: createHash("sha256").update(rows).digest("hex") };
   }
-  async describe(base?: string) {
+  async describe(base?: string, baseCommit?: string) {
     const meta = join(this.root, ".git");
     const info = await stat(meta);
     if (!info) {
@@ -203,7 +203,8 @@ export class Repository {
     const refs = (await this.text(["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]))
       .split(/\r?\n/)
       .filter(Boolean);
-    if (base && !refs.includes(base)) throw new Error("invalid_base");
+    if (baseCommit && (!base || !oid.test(baseCommit))) throw new Error("invalid_base");
+    if (base && !baseCommit && !refs.includes(base)) throw new Error("invalid_base");
     const head = await control(join(meta, "HEAD"));
     const current = head.startsWith("ref: refs/heads/") ? head.slice(16) : undefined;
     const { paths } = await this.staged();
@@ -213,8 +214,13 @@ export class Repository {
         : await this.text([
             "rev-parse",
             "--verify",
-            base ? `refs/heads/${base}^{commit}` : "HEAD^{commit}",
+            baseCommit
+              ? `${baseCommit}^{commit}`
+              : base
+                ? `refs/heads/${base}^{commit}`
+                : "HEAD^{commit}",
           ]);
+    if (baseCommit && commit !== baseCommit) throw new Error("invalid_base");
     if (commit && !oid.test(commit)) throw new Error("unsupported");
     const files: GitFile[] = [];
     if (commit) {
@@ -242,6 +248,14 @@ export class Repository {
     return { current, branches: refs, commit, paths, files, exclude };
   }
   async add(tree: Worktree, workDir: string) {
+    for (const folder of ["refs/heads", "logs/refs/heads"]) {
+      let path = join(this.root, ".git");
+      for (const part of [...folder.split("/"), ...tree.branch.split("/").slice(0, -1)]) {
+        path = join(path, part);
+        if (!(await stat(path))) break;
+        await identity(path);
+      }
+    }
     await this.run([
       "worktree",
       "add",
@@ -331,7 +345,7 @@ export class Repository {
       (await stat(join(old, ".git")))
     )
       throw new Error("invalid_worktree");
-    const temp = join(workDir, `.git-${tree.branch.slice(11)}`);
+    const temp = join(workDir, `.git-${basename(tree.branch)}`);
     const handle = await open(native(temp), "wx", 0o600);
     try {
       try {

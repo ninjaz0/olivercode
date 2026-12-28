@@ -82,22 +82,26 @@ export function account(status?: AgentStatus) {
 
 type Plan = Awaited<ReturnType<AppClient["setup"]["installPlan"]>>;
 function PlanDialog({
+  label,
   items,
   onClose,
   onConfirm,
 }: {
+  label: string;
   items: SetupAgent[];
   onClose: () => void;
   onConfirm: (plans: Plan[]) => void;
 }) {
   const { setup } = useClient();
+  const options = items.length === 1 ? items[0]?.registryVersions : undefined;
+  const [version, choose] = useState(options?.find((v) => v !== items[0]?.version));
   const [plans, setPlans] = useState<Plan[]>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
     if (attempt > 0) setFailed(false);
-    void Promise.all(items.map(({ agentId }) => setup.installPlan({ agentId }))).then(
+    void Promise.all(items.map(({ agentId }) => setup.installPlan({ agentId, version }))).then(
       (data) => {
         if (alive) setPlans(data);
       },
@@ -108,10 +112,31 @@ function PlanDialog({
     return () => {
       alive = false;
     };
-  }, [items, setup, attempt]);
+  }, [items, setup, attempt, version]);
   return (
     <Sheet label={copy.plan} width={480} onClose={onClose} className="ai-sheet">
       <h3>{copy.plan}</h3>
+      {options && options.length > 1 && (
+        <label className="fg">
+          <span>安装版本</span>
+          <select
+            className="fld"
+            value={version}
+            onChange={(e) => {
+              setPlans(undefined);
+              setFailed(false);
+              choose(e.target.value);
+            }}
+          >
+            {options.map((v) => (
+              <option key={v} value={v} disabled={v === items[0]?.version}>
+                {v}
+                {v === items[0]?.version ? "（已安装）" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       {failed ? (
         <ErrorLine message={copy.failedPlan} retry={() => setAttempt((n) => n + 1)} />
       ) : !plans ? (
@@ -162,11 +187,7 @@ function PlanDialog({
           kind="primary"
           onClick={() => plans && onConfirm(plans)}
         >
-          {items.length > 1
-            ? copy.updateAll
-            : items[0]?.state === "missing"
-              ? copy.install
-              : copy.update}
+          {label}
         </Button>
       </div>
     </Sheet>
@@ -175,6 +196,7 @@ function PlanDialog({
 export const canInstall = (a: SetupAgent) =>
   a.enabled &&
   (a.update?.canUpdate ||
+    (a.state === "ready" && (a.registryVersions?.length ?? 0) > 1) ||
     (a.state === "missing" &&
       !a.pathChosen &&
       (a.agentId.startsWith("custom-registry-") ||
@@ -183,31 +205,52 @@ export function InstallButton({
   view,
   items,
   all,
+  batch,
 }: {
   view: View;
   items: SetupAgent[];
   all?: boolean;
+  batch?: boolean;
 }) {
   const [selection, setSelection] = useState<SetupAgent[]>();
   const first = items[0];
-  if (!first || !items.every(canInstall)) return null;
-  const label = all ? copy.updateAll : first.state === "missing" ? copy.install : copy.update;
+  if (batch && view.batchActive)
+    return (
+      <Button size="sm" onClick={view.endBatch}>
+        停止后续设置
+      </Button>
+    );
+  if (!first || !items.every(canInstall) || (batch && items.length < 2)) return null;
+  const label = batch
+    ? "安装并依次登录"
+    : all
+      ? copy.updateAll
+      : first.state === "missing"
+        ? copy.install
+        : first.registryVersions?.length
+          ? "切换版本"
+          : copy.update;
   return (
     <>
       <Button
         size="sm"
-        disabled={items.some((a) => view.busy.has(a.agentId) || view.installs.has(a.agentId))}
+        disabled={
+          view.batchActive ||
+          items.some((a) => view.busy.has(a.agentId) || view.installs.has(a.agentId))
+        }
         onClick={() => setSelection(items)}
       >
         {label}
       </Button>
       {selection && (
         <PlanDialog
+          label={label}
           items={selection}
           onClose={() => setSelection(undefined)}
           onConfirm={(plans) => {
             setSelection(undefined);
-            void view.install(selection, plans);
+            if (batch) void view.setupBatch(selection, plans);
+            else void view.install(selection, plans);
           }}
         />
       )}

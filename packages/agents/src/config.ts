@@ -1,3 +1,5 @@
+import type { VendorPreferences } from "@olivercode/contracts";
+
 // Translate only structured, known errors. Raw diagnostics may contain
 // request contents, local paths or account details and never enter the ledger.
 export type FailureReason =
@@ -24,6 +26,8 @@ export interface SessionModes {
 
 export interface Launch {
   driverId?: string;
+  vendor?: VendorPreferences;
+  kiroMode?: string;
   piRoot?: string;
   id: string;
   mcp?: boolean;

@@ -3,13 +3,16 @@ import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type AgentFactory, acpFactory } from "@olivercode/agents";
+import { presets } from "@olivercode/appearance";
 import { createAppearance } from "@olivercode/appearance/storage";
 import { createConnect } from "@olivercode/connect";
 import {
   type AgentStatus,
   AppSettings,
+  downloadFolders,
   type EngineRequest,
   effectiveSettings,
+  gitPreferences,
   type Project,
   type Response,
   SchedulesApi,
@@ -17,12 +20,12 @@ import {
   SpeechApi,
   type Task,
 } from "@olivercode/contracts";
-import { type Engine, openEngine, rebuildSearch } from "@olivercode/engine";
+import { type Engine, type EngineOptions, openEngine, rebuildSearch } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
 import { createForge } from "@olivercode/forge";
 import { createGit, desktopMachine } from "@olivercode/git";
 import { capacity, createHealth } from "@olivercode/health";
-import { createIssues, emptyData, IssueData } from "@olivercode/issues";
+import { createIssues, emptyData, IssueData, issueTools } from "@olivercode/issues";
 import {
   conditions,
   createSchedules,
@@ -195,7 +198,9 @@ export async function assemble(
   // Startup recovery owns the toolbox until openEngine resolves. No page can
   // enqueue a new prepare operation during the orphan scan.
   const settlementPolicy = linkPolicy(() => current.organizer);
+  let appTools: NonNullable<EngineOptions["appTools"]> = () => ({});
   engine = await openEngine({
+    appTools: () => appTools(),
     gateway: demo ? undefined : connect.gateway,
     settlementPolicy,
     dataDir: paths.engine,
@@ -287,6 +292,7 @@ export async function assemble(
 
   const confirmedArguments = new WeakSet<object>();
   const setup = createSetup({
+    loggingIn: () => loginLocks.size > 0,
     confirmedArguments,
     permissionCeiling: config.permissionCeiling,
     ...baseSetup,
@@ -401,6 +407,7 @@ export async function assemble(
   git = await createGit({
     dataDir: paths.engine,
     author: () => current.gitAuthor,
+    preferences: (root) => gitPreferences(current, root),
     async saveAuthor(gitAuthor) {
       await settings.handlers.set({ gitAuthor });
     },
@@ -427,6 +434,8 @@ export async function assemble(
     isTrusted,
     engine,
     git: git.handlers,
+    preparePull: git.preparePull,
+    prepareReplay: git.prepareReplay,
     gitPath: config.gitPath,
     exclusive: engine.git.exclusive,
   });
@@ -473,6 +482,47 @@ export async function assemble(
     files: createFiles({ scratchDir, isTrusted }),
     terminal,
   };
+  async function checkDestination(parent: string, name: string, folders: string[] = []) {
+    if (!parent || (await selectedFolder(parent, root)) !== parent)
+      throw new ServiceError("folder_not_selected");
+    if (![...folders, name].every(safePart)) throw new ServiceError("invalid_name");
+    // A previously trusted but missing folder must never confer trust on a new download.
+    const dest = join(parent, ...folders, name)
+      .normalize("NFC")
+      .toLowerCase();
+    if ([...projects, ...known].some((dir) => inside(dest, dir.normalize("NFC").toLowerCase())))
+      throw new ServiceError("folder_exists");
+  }
+  const issues = issueTools(services.issues.handlers, engine);
+  appTools = () => ({
+    schedules: schedules.handlers,
+    terminal,
+    forge: forge.handlers,
+    issues: issues.invoke,
+    settings: {
+      current: () => current,
+      presets: presets.map((p) => p.id),
+      save: (patch) =>
+        settings.handlers.set(
+          z.record(z.string(), z.json()).parse(JSON.parse(JSON.stringify(patch))),
+        ),
+    },
+    async project({ parent, name, git: useGit, url }, signal) {
+      if (demo && url) throw new ServiceError("simulation_only");
+      await checkDestination(parent, name);
+      signal.throwIfAborted();
+      const actionId = randomUUID();
+      const cancel = () => void git.handlers.cancel({ actionId }).catch(() => {});
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        return await (url
+          ? git.handlers.clone({ actionId, parent, name, url })
+          : git.handlers.create({ actionId, parent, name, git: useGit }));
+      } finally {
+        signal.removeEventListener("abort", cancel);
+      }
+    },
+  });
   const readLinks = () => settlementPolicy.refresh(async () => forge.handlers.links({}));
   const unsubscribe = [
     forge.subscribe((e) => {
@@ -683,14 +733,14 @@ export async function assemble(
       }
       if (call.service === "engine") return request(call.input as EngineRequest, grants);
       if (call.service === "git" && (call.method === "clone" || call.method === "create")) {
-        const { parent, name } = call.input as { parent: string; name: string };
-        if (!parent || grants.folder !== parent || (await selectedFolder(parent, root)) !== parent)
-          throw new ServiceError("folder_not_selected");
-        if (!safePart(name)) throw new ServiceError("invalid_name");
-        // A previously trusted but missing folder must never confer trust on a new download.
-        const dest = join(parent, name).normalize("NFC").toLowerCase();
-        if ([...projects, ...known].some((dir) => inside(dest, dir.normalize("NFC").toLowerCase())))
-          throw new ServiceError("folder_exists");
+        const { parent, name, organized, url } = call.input as {
+          parent: string;
+          name: string;
+          organized?: boolean;
+          url?: string;
+        };
+        if (grants.folder !== parent) throw new ServiceError("folder_not_selected");
+        await checkDestination(parent, name, organized && url ? downloadFolders(url) : []);
         return invoke(git.handlers, call);
       }
       if (call.service === "terminal" && call.method === "login" && demo)

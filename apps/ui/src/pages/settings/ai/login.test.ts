@@ -171,3 +171,28 @@ test("找不到程序时直达对应 AI 的设置", () => {
   openAgent("anti");
   assert.deepEqual(currentRoute(), { page: "settings", section: "ai/agent/anti" });
 });
+
+test("依次登录，只在前一个完成后继续，取消和离开页面停止后续登录", async () => {
+  const { logins, requests, finish } = delayedEngine();
+  const controller = new AbortController();
+  async function run() {
+    for (const id of ["claude", "codex", "anti"]) {
+      void logins.start(id, "browser");
+      if (!(await logins.wait(id, controller.signal))) return;
+    }
+  }
+  const sequence = run();
+  assert.equal(requests.length, 1);
+  finish[0]?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 2);
+  finish[1]?.("cancelled");
+  await sequence;
+  assert.equal(requests.length, 2);
+  const another = run();
+  controller.abort();
+  await another;
+  finish[2]?.();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(requests.length, 3);
+});
