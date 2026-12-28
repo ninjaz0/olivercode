@@ -1,0 +1,137 @@
+import type { Cadence, Schedule, ScheduleRun } from "@olivercode/contracts";
+
+export const weekdays = ["一", "二", "三", "四", "五", "六", "日"];
+export const kindNames = {
+  daily: "每天",
+  weekly: "每周",
+  monthly: "每月",
+  every: "每隔",
+  once: "一次",
+} satisfies Record<Cadence["kind"], string>;
+export const modes = { new: "每次新开一个", same: "接着同一个任务" };
+export const problems = {
+  untrusted: "文件夹不再受信任，请重新选择并确认",
+  folder_missing: "找不到文件夹，请检查位置或重新选择",
+  agent_missing: "AI 不可用，请在设置里启用或换一个 AI",
+  tool_missing: "找不到工具，请在工具箱里恢复它",
+} satisfies Record<NonNullable<Schedule["problem"]>, string>;
+export const states = {
+  running: "在做",
+  waiting: "等你",
+  done: "做完了",
+  failed: "没做成",
+  skipped: "已跳过",
+  missed: "错过了",
+} satisfies Record<ScheduleRun["state"], string>;
+const reasons: Record<string, string> = {
+  ...problems,
+  task_busy: "上一次还没做完，这次跳过了",
+  login_required: "请先在设置里登录这个 AI",
+  quota_exhausted: "额度用完了，恢复后可以再试",
+  recovery_pending: "文件夹正在恢复，完成后再试",
+  missing_values: "工具的填空变了，请重新填好再试",
+  tool_unavailable: "没能准备好工具，请先检查工具和自带的文件",
+  interrupted: "上一次停在一半，请打开任务查看",
+  stopped: "任务已停止",
+  confirming: "正在确认任务有没有开始",
+  awaiting_approval: "等你同意",
+  awaiting_answer: "等你回答",
+  task_deleted: "任务已删除，下次会新开一个",
+  task_changed: "任务已更改，请检查文件夹和 AI 后再试",
+  turn_changed: "任务已开始下一轮，请打开任务核对结果",
+  restore_failed: "没能取回任务，请先打开任务查看",
+  permission_changed: "权限变了，请检查任务权限后再试",
+  unavailable: "暂时联系不上引擎，请稍后再试",
+  rejected: "没能开始，请检查任务设置后再试",
+  failed: "这次没做成，请打开任务查看",
+};
+export const text = {
+  title: "定时任务",
+  add: "加一个",
+  create: "加一个定时任务",
+  edit: "改定时任务",
+  what: "做什么",
+  when: "什么时候",
+  next: "下一次",
+  last: "上一次",
+  never: "还没做过",
+  off: "停着",
+  finished: "已结束",
+  now: "现在做一次",
+  change: "改",
+  enable: "开关",
+  start: "开始做了",
+  view: "去看看",
+  schedule: "定时",
+  action: "操作",
+  name: "任务名字",
+  prompt: "到时间要做什么",
+  time: "时间",
+  where: "在哪做",
+  mode: "做的时候",
+  quiet: "没什么事就不提醒",
+  catchUp: "错过了就补做最近一次",
+  soon: "接下来",
+  days: "星期几",
+  monthDay: "每月几号",
+  minutes: "间隔分钟数",
+  minute: "分钟",
+  day: "日",
+  date: "日期",
+  folder: "选择文件夹",
+  other: "选其他文件夹",
+  agent: "选择 AI",
+  permission: "权限",
+  save: "存好",
+  saved: "存好了",
+  cancel: "取消",
+  remove: "删除",
+  removed: "删掉了",
+  undo: "撤销",
+  restored: "已恢复",
+  discard: "放弃修改",
+  stay: "继续改",
+  leave: "定时任务还没存好，确定离开吗？",
+  loading: "正在读",
+  empty: "还没有定时任务",
+  retry: "重试",
+  loadFailure: "没能读出定时任务，请检查磁盘空间和文件权限后重试。",
+  damaged: (n: number) =>
+    `有 ${n} 个定时任务的文件损坏，已备份原文件。请检查列表，重新添加缺少的任务。`,
+  blocked: (n: number) => `有 ${n} 个定时任务没能开始，请查看定时任务列表`,
+  saveFailure: "没能保存，请检查文件夹和磁盘空间后重试。",
+  toolFailure: "没能读出工具，请检查工具箱后重试。",
+  failed: "没能开始，请检查文件夹和 AI 设置后重试。",
+  noJob: "找不到这个定时任务，请重新选择。",
+  noAgent: "没有可用的 AI，请先在设置里安装或登录。",
+  pending: "上一次还在确认中，请稍后再试。",
+  future: "请选择以后的时间",
+  chooseDay: "请至少选一天",
+  chooseTime: "请选择时间",
+  range: "请输入 5 到 10080 之间的整数",
+  monthRange: "请输入 1 到 31 之间的整数",
+  week: (day: number) => `周${weekdays[day - 1]}`,
+  today: "今天",
+  tomorrow: "明天",
+  yesterday: "昨天",
+  monthDate: (month: number, day: number) => `${month} 月 ${day} 日`,
+  shortDate: (month: number, day: number) => `${month}/${day}`,
+  every: (n: number) => (n % 60 === 0 ? `每隔 ${n / 60} 小时` : `每隔 ${n} 分钟`),
+  monthly: (n: number) => `每月 ${n} 日`,
+  tool: (name: string) => `工具 · ${name}`,
+  sample: [
+    { title: "每天早上汇总昨天的订单", folder: "发票" },
+    { title: "每周一检查网站有没有坏链接", folder: "咖啡店网站" },
+    { title: "月底整理发票", folder: "发票" },
+  ] as const,
+};
+export function reasonLabel(run: ScheduleRun) {
+  return run.reason && Object.hasOwn(reasons, run.reason) ? reasons[run.reason] : undefined;
+}
+export function errorLabel(error: unknown, fallback: string) {
+  const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+  if (code === "past_time") return text.future;
+  if (code === "schedule_pending") return text.pending;
+  if (code === "not_found") return text.noJob;
+  return fallback;
+}

@@ -28,6 +28,8 @@ export interface AppState {
   missingLists?: boolean;
   detailErrors?: ReadonlyMap<string, true>;
   tasks: ReadonlyMap<string, Task>;
+  // Side questions, by their own task ID. Never part of `tasks`, so no list or count sees them.
+  sides: ReadonlyMap<string, Task>;
   // Only tasks some page has asked for with `open`.
   details: ReadonlyMap<string, TaskDetail>;
   projects: ReadonlyMap<string, Project>;
@@ -50,12 +52,17 @@ export function reduce(state: AppState, event: EngineEvent): AppState {
     return old ? { ...state, details: put(state.details, taskId, change(old)) } : state;
   };
   switch (event.type) {
-    case "task":
-      return { ...state, tasks: put(state.tasks, event.task.taskId, event.task) };
+    case "task": {
+      const { task } = event;
+      return task.sideOf
+        ? { ...state, sides: put(state.sides, task.taskId, task) }
+        : { ...state, tasks: put(state.tasks, task.taskId, task) };
+    }
     case "task_deleted":
       return {
         ...state,
         tasks: drop(state.tasks, event.taskId),
+        sides: drop(state.sides, event.taskId),
         details: drop(state.details, event.taskId),
         detailErrors: state.detailErrors && drop(state.detailErrors, event.taskId),
       };
@@ -108,6 +115,7 @@ export function reduce(state: AppState, event: EngineEvent): AppState {
 const empty: AppState = {
   ready: false,
   tasks: new Map(),
+  sides: new Map(),
   details: new Map(),
   projects: new Map(),
   groups: new Map(),
@@ -233,7 +241,7 @@ export class AppStore {
     // A task may have been created or removed after the tasks query.
     if (lastReset !== undefined) {
       for (const id of this.requested) {
-        if (this.state.tasks.has(id)) void this.open(id);
+        if (this.state.tasks.has(id) || this.state.sides.has(id)) void this.open(id);
         else this.requested.delete(id);
       }
     }
@@ -264,7 +272,14 @@ export class AppStore {
       ready: true,
       missingLists: !projects || !groups,
       details: new Map(),
-      tasks: byId(tasks.tasks, (t) => t.taskId),
+      tasks: byId(
+        tasks.tasks.filter((t) => !t.sideOf),
+        (t) => t.taskId,
+      ),
+      sides: byId(
+        tasks.tasks.filter((t) => t.sideOf),
+        (t) => t.taskId,
+      ),
       projects: byId(projects?.type === "projects" ? projects.projects : [], (p) => p.projectDir),
       groups: byId(groups?.type === "groups" ? groups.groups : [], (g) => g.groupId),
       agents: byId(agents.agents, (a) => a.status.agentId),

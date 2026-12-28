@@ -65,7 +65,11 @@ export class Outbox {
       messages.find((m) => !m.paused && m.when === "now") ?? messages.find((m) => !m.paused);
     if (!next) return;
     const task = ledger.task(taskId);
-    if (task.box === "archived" || task.state === "queued") return;
+    if (
+      task.box === "archived" ||
+      (task.state === "queued" && !ledger.turn(task.taskId, task.turnId).plan.goalId)
+    )
+      return;
     if (!active(task.state)) {
       try {
         this.launch(next);

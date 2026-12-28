@@ -6,6 +6,7 @@ import { go, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { canCompact, taskFailure } from "../../app/status.ts";
 import { useApp, useStore } from "../../app/store.ts";
+import { branch } from "../../app/taskActions.ts";
 import { useAction } from "../../composer/actions.ts";
 import { AgentMenu, usable } from "../../composer/Choices.tsx";
 import { TrustFolder, trust } from "../../composer/Composer.tsx";
@@ -20,8 +21,10 @@ import { LoginDialog } from "../settings/ai/LoginDialog.tsx";
 import { loginMethod, openAgent, useLogins } from "../settings/ai/login.ts";
 import { copy as aiText } from "../settings/ai/text.ts";
 import { Recovery } from "./integrations.tsx";
+import { PlanActions } from "./PlanActions.tsx";
 import { ApprovalCard, QuestionCard } from "./Requests.tsx";
 import { t } from "./text.ts";
+import { proposal } from "./timeline.ts";
 
 function Banner({
   title,
@@ -203,6 +206,8 @@ function Status({ task }: { task: Task }) {
   const route = useRoute();
   const store = useStore();
   const project = useApp((s) => s.projects.get(projectDir));
+  const ready = useApp((s) => proposal(task, s.details.get(taskId)?.entries));
+  const planning = useApp((s) => s.agents.get(task.agentId)?.status.capabilities.plan);
   const canResume = useApp((s) => s.agents.get(task.agentId)?.status.capabilities.resume);
   const other = useApp((s) =>
     Array.from(s.agents.values()).some(
@@ -365,6 +370,30 @@ function Status({ task }: { task: Task }) {
       </>
     );
   }
+  if (task.workspace.kind === "copy") {
+    if (task.workspace.state === "preparing")
+      return (
+        <Banner icon="fork" title={t.copying} info={baseName(projectDir)} pending>
+          <Button disabled={pending} onClick={() => send({ type: "stop", taskId })}>
+            {t.cancel}
+          </Button>
+        </Banner>
+      );
+    if (task.workspace.state !== "ready")
+      return (
+        <Banner icon="fork" tone="w" title={t.copyGone} pending={pending}>
+          <Button disabled={pending} onClick={() => void run(() => branch(engine, task))}>
+            {t.copyAnother}
+          </Button>
+        </Banner>
+      );
+  }
+  if (ready && planning)
+    return (
+      <Banner icon="list" title={t.planReady} tone="w" pending={false}>
+        <PlanActions task={task} where="task" />
+      </Banner>
+    );
   switch (task.state) {
     case "queued":
       return (
@@ -486,6 +515,64 @@ function Status({ task }: { task: Task }) {
       return null;
   }
 }
+function GoalBar({ task }: { task: Task }) {
+  const client = useClient();
+  const { run, pending } = useAction();
+  const { taskId, goal } = task;
+  const round = useApp((s) => s.details.get(taskId)?.turns.at(-1)?.goalRound);
+  if (!goal) return null;
+  const active = goal.state === "active";
+  const status =
+    goal.state === "limit"
+      ? t.goalLimit(goal.maxRounds)
+      : goal.state === "stuck"
+        ? t.goalStuck
+        : goal.state === "met"
+          ? t.goalMet
+          : goal.state === "paused"
+            ? t.goalPaused
+            : "";
+  const count = task.state === "running" && round ? round : Math.max(1, goal.round);
+  return (
+    <div className="ln oc-banner oc-goal" aria-busy={pending}>
+      {pending ? (
+        <Spinner />
+      ) : (
+        <span className="bl">
+          <Icon name="goal" />
+        </span>
+      )}
+      <span className="sp">
+        <b>{t.goal}</b> <bdi className="k2">{goal.text}</bdi>
+        {"　"}
+        <span className="n k3">{t.round(count)}</span>{" "}
+        {status && <b className={goal.state === "met" ? "gr" : "am"}>{status}</b>}
+      </span>
+      <div className="oc-banner-actions">
+        {goal.state !== "met" && !task.planReady && (
+          <Button
+            size="sm"
+            disabled={pending}
+            onClick={() =>
+              void run(() => issue(client.engine, { type: "pause_goal", taskId, paused: active }))
+            }
+          >
+            {active ? t.goalPause : t.goalResume}
+          </Button>
+        )}
+        <IconButton
+          icon="x"
+          size="sm"
+          label={t.goalRemove}
+          disabled={pending}
+          onClick={() =>
+            void run(() => issue(client.engine, { type: "set_goal", taskId, goal: null }))
+          }
+        />
+      </div>
+    </div>
+  );
+}
 type RequestEntry = Extract<Entry, { kind: "approval" | "question" }>;
 export function Needs({ task }: { task: Task }) {
   const entry = useApp((s) =>
@@ -503,6 +590,7 @@ export function Needs({ task }: { task: Task }) {
   return (
     <div className="oc-needs">
       <Status task={task} />
+      {task.goal && <GoalBar task={task} />}
       {entry?.kind === "approval" && (
         <ApprovalCard key={entry.entryId} task={task} approval={entry.approval} />
       )}

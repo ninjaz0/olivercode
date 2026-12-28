@@ -1,0 +1,34 @@
+.oc-voice {
+  min-width: 0;
+  flex: 1;
+}
+.oc-listen {
+  gap: 12px;
+  padding: 10px 8px;
+  flex-wrap: wrap;
+}
+.oc-listen .live {
+  background: var(--red);
+}
+.oc-listen .wave {
+  justify-content: flex-end;
+  min-width: 0;
+}
+.oc-listen .wave i {
+  height: 24px;
+  animation: none;
+  flex-shrink: 0;
+}
+.oc-partial {
+  padding: 4px 8px 0;
+  max-height: 4.5em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+@container composer (max-width: 420px) {
+  .oc-listen {
+    gap: 6px;
+    padding-inline: 0;
+  }
+}

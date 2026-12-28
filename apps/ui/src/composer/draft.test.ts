@@ -124,3 +124,15 @@ test("浏览器拖入的非图片和文件夹无路径时不把文件名当路�
     undefined,
   );
 });
+test("从指挥台改方案时，等对话输入框挂载后只聚焦一次", () => {
+  const draft = new DraftStore();
+  let focused = 0;
+  const focus = () => {
+    focused++;
+  };
+  draft.requestFocus(true);
+  draft.connect(focus)();
+  assert.equal(focused, 1);
+  draft.connect(focus)();
+  assert.equal(focused, 1);
+});

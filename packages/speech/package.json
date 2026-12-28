@@ -1,0 +1,14 @@
+{
+  "name": "@olivercode/speech",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./permission": "./src/permission.ts"
+  },
+  "dependencies": {
+    "@olivercode/contracts": "workspace:*",
+    "pinyin-pro": "3.29.5",
+    "sherpa-onnx-node": "2.0.4"
+  }
+}

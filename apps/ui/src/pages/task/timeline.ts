@@ -1,4 +1,4 @@
-import type { AppSettings, Change, Entry, Step, Turn } from "@olivercode/contracts";
+import type { AppSettings, Change, Entry, Step, Task, Turn } from "@olivercode/contracts";
 import { diffLines } from "diff";
 import { responseLabel, stepLabel } from "./label.ts";
 import { displayPath, pathKey } from "./path.ts";
@@ -12,7 +12,7 @@ export type Message = Extract<Entry, { kind: "message" }>;
 type Base = { key: string; turnId: string; text: string };
 export type Row = Base &
   (
-    | { kind: "message"; entry: Message; lastId: string }
+    | { kind: "message"; entry: Message; lastId: string; canRewind: boolean }
     | { kind: "tools"; tools: Tool[]; folded: boolean }
     | { kind: "writing"; entry: Tool }
     | { kind: "plan"; steps: Step[]; markdown?: string }
@@ -135,6 +135,14 @@ export function counts(tool: Tool) {
   if (added || removed) return { added, removed };
 }
 
+export function proposal(task: Task, entries?: Entry[]) {
+  if (task.state !== "completed" || !task.planReady) return;
+  const entry = entries?.findLast(
+    (e) => e.taskId === task.taskId && e.entryId === task.planReady && e.turnId === task.turnId,
+  );
+  return entry?.kind === "plan" && !entry.removed && entry.markdown?.trim() ? entry : undefined;
+}
+
 const roles = new Set(["thought", "assistant"]);
 export function timeline(
   entries: Entry[],
@@ -172,7 +180,15 @@ export function timeline(
         ) {
           prev.text += e.text;
           prev.lastId = e.entryId;
-        } else rows.push({ ...base, kind: "message", entry: e, text: e.text, lastId: e.entryId });
+        } else
+          rows.push({
+            ...base,
+            kind: "message",
+            entry: e,
+            text: e.text,
+            lastId: e.entryId,
+            canRewind: e.role === "user" && byId.has(e.turnId),
+          });
         break;
       }
       case "tool": {
@@ -202,8 +218,10 @@ export function timeline(
       case "plan":
         if (
           !e.removed &&
-          mode !== "result" &&
-          (e.markdown || inlinePlans || turnId !== turns.at(-1)?.turnId)
+          (e.markdown?.trim() ||
+            (e.steps.length &&
+              mode !== "result" &&
+              (inlinePlans || turnId !== turns.at(-1)?.turnId)))
         )
           rows.push({
             ...base,

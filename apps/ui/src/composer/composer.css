@@ -135,3 +135,25 @@
     display: none;
   }
 }
+.oc-copy-base {
+  max-width: 42%;
+}
+.oc-multi-info {
+  padding: 0 9px 8px;
+  line-height: 1.6;
+  color: var(--ink2);
+}
+.oc-plan-mode {
+  color: var(--blueink);
+  background: var(--bluebg);
+  border-radius: 12px;
+  padding: 6px 10px;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.oc-toolbar .oc-plan-choice {
+  color: var(--blueink);
+}
+.oc-toolbar .oc-multi {
+  max-width: 42%;
+}

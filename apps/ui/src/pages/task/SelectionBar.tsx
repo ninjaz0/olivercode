@@ -1,0 +1,130 @@
+import type { Task } from "@olivercode/contracts";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useClient } from "../../app/client.tsx";
+import { useApp, useStore } from "../../app/store.ts";
+import { Button, Icon } from "../../kit/basic.tsx";
+import { hasLayer } from "../../kit/overlay.tsx";
+import { askAbout, quote, workspaceReady } from "./side.ts";
+import { t } from "./text.ts";
+
+function selected(view: HTMLElement) {
+  const selection = window.getSelection();
+  if (!selection?.rangeCount || selection.isCollapsed) return;
+  const range = selection.getRangeAt(0);
+  const first = range.startContainer;
+  const body = (first instanceof Element ? first : first.parentElement)?.closest(
+    ".oc-answer .oc-say",
+  );
+  if (!body?.contains(range.endContainer) || !view.contains(body)) return;
+  const text = selection.toString().trim();
+  if (!text) return;
+  const rect = range.getBoundingClientRect();
+  const history = view.getBoundingClientRect();
+  const answer = body.getBoundingClientRect();
+  if (!rect.height || rect.bottom < history.top || rect.top > history.bottom) return;
+  // Leave every line of the answer readable, including when the selection spans the viewport.
+  const top =
+    answer.top - history.top >= 46
+      ? answer.top - 46
+      : history.bottom - answer.bottom >= 46
+        ? answer.bottom + 5
+        : Math.max(4, history.top - 43);
+  return {
+    text,
+    top,
+    left: Math.max(6, Math.min(rect.left, history.right - 196, innerWidth - 196)),
+  };
+}
+
+export function SelectionBar({ task, view }: { task: Task; view: RefObject<HTMLElement | null> }) {
+  const client = useClient();
+  const store = useStore();
+  const side = useApp((s) => s.agents.get(task.agentId)?.status.capabilities.readOnly);
+  const enabled = workspaceReady(task) && task.box !== "archived";
+  const box = useRef<HTMLFieldSetElement>(null);
+  const [value, setValue] = useState<ReturnType<typeof selected>>();
+  useEffect(() => {
+    const el = view.current;
+    if (!enabled || !el) return;
+    let frame = 0;
+    const close = () => setValue(undefined);
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!box.current?.contains(document.activeElement))
+          setValue(hasLayer() ? undefined : selected(el));
+      });
+    };
+    function down(event: PointerEvent) {
+      if (event.target instanceof Node && !box.current?.contains(event.target)) close();
+    }
+    function key(e: KeyboardEvent) {
+      const bar = box.current;
+      if (!bar || e.isComposing || hasLayer()) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        if (bar.contains(document.activeElement)) view.current?.focus({ preventScroll: true });
+        close();
+      } else if (e.key === "Tab" && !bar.contains(document.activeElement)) {
+        e.preventDefault();
+        bar.querySelector("button")?.focus({ preventScroll: true });
+      }
+    }
+    document.addEventListener("selectionchange", update);
+    document.addEventListener("pointerdown", down, true);
+    window.addEventListener("keydown", key, true);
+    window.addEventListener("resize", close);
+    el.addEventListener("scroll", close);
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("selectionchange", update);
+      document.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("resize", close);
+      el.removeEventListener("scroll", close);
+    };
+  }, [enabled, view]);
+  if (!value || !enabled) return null;
+  function applySelection(toSide: boolean) {
+    if (!value) return;
+    setValue(undefined);
+    window.getSelection()?.removeAllRanges();
+    if (toSide) askAbout(client, task, store.get().sides, value.text);
+    else quote(client, task.taskId, value.text);
+  }
+  return createPortal(
+    <div className="ly">
+      <fieldset
+        className="pop f oc-quote"
+        ref={box}
+        aria-label={t.quoteActions}
+        style={{ left: value.left, top: value.top }}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) setValue(undefined);
+        }}
+      >
+        <Button
+          size="sm"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => applySelection(false)}
+        >
+          <Icon name="quote" size="s" />
+          {t.quote}
+        </Button>
+        {side && (
+          <Button
+            size="sm"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => applySelection(true)}
+          >
+            <Icon name="msg" size="s" />
+            {t.side}
+          </Button>
+        )}
+      </fieldset>
+    </div>,
+    document.querySelector(".win") ?? document.body,
+  );
+}

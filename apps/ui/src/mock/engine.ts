@@ -8,6 +8,7 @@ import {
   type EnginePort,
   Entry,
   type FileDiff,
+  type Goal,
   type Group,
   Project,
   type Query,
@@ -22,6 +23,7 @@ import {
   Turn,
 } from "@olivercode/contracts";
 import { taskFailure } from "../app/status.ts";
+import { usageMock } from "./usage.ts";
 
 type Distribute<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = Distribute<EngineEvent>;
@@ -87,6 +89,8 @@ function agent(agentId: string, names: string[], left?: number, weekly?: number)
       file: true,
       autoReview: agentId === "codex",
       compact: agentId !== "anti",
+      plan: agentId !== "anti",
+      readOnly: agentId !== "anti",
     },
   });
   const quota: Quota =
@@ -220,6 +224,14 @@ const bookFiles: Record<string, string> = {
     "+main {\n+  max-width: 560px;\n+  margin: 40px auto;\n+}\n+\n+#list li {\n+  display: flex;\n+  justify-content: space-between;\n+}",
 };
 
+const budgetPlan = [
+  "1. 加一个「本月预算」的输入框，存在这台电脑上",
+  "2. 每记一笔就算一次，用到 80% 变黄，超了变红",
+  "3. 按月统计里多画一条预算线",
+  "4. 用三组数据检查：没超、刚好、超了",
+  "",
+  "不改现有的数据，旧记录都能接着用。",
+].join("\n");
 const menuScript = "脚本/预约表单.js";
 const styleFile = "样式/样式.css";
 const docs = "说明.md";
@@ -288,6 +300,9 @@ export class MockEngine implements EnginePort {
   private readonly slowLogin: boolean;
   private loginError?: string;
   readonly scene: string;
+  private readonly failure?: string | null;
+  private readonly originals = new Map<string, Map<string, string>>();
+  private readonly putBack = new Map<string, Map<string, string | undefined>>();
   constructor(
     scene = "",
     mac = false,
@@ -303,6 +318,7 @@ export class MockEngine implements EnginePort {
     this.scene = scene;
     this.slowLogin = !!options.slow;
     const failure = options.failure;
+    this.failure = failure;
     const taskReason =
       (scene === "failed" || scene === "board") && failure && taskFailure(failure)
         ? failure
@@ -720,6 +736,88 @@ export class MockEngine implements EnginePort {
       [],
       { box: "settled" },
     );
+    if (["plan", "board", "team"].includes(scene)) {
+      const proposal = seed(
+        "plan",
+        folder("记账"),
+        "claude",
+        "给记账加上预算提醒",
+        "completed",
+        28,
+        [["看现在怎么存数据", 6], ["写方案", 22], ["等你同意"]],
+        [
+          note("给记账加一个预算提醒，超了要提示。先给我方案", "user"),
+          operation("read", "app.js", 200, ["app.js"]),
+          {
+            kind: "plan",
+            entryId: "budget",
+            steps: [],
+            markdown:
+              failure === "html"
+                ? `<img src=x onerror="alert(1)"> [示例](javascript:alert(1))\n\n${budgetPlan}`
+                : budgetPlan,
+          },
+        ],
+        [],
+        { ...this.copy(folder("记账"), {}, "seed"), planReady: "budget" },
+        11,
+      );
+      current(proposal).mode = "plan";
+    }
+    if (["team", "stuck", "goal-limit", "goal-paused"].includes(scene)) {
+      const state =
+        scene === "team"
+          ? "active"
+          : scene === "stuck"
+            ? "stuck"
+            : scene === "goal-limit"
+              ? "limit"
+              : "paused";
+      const team = seed(
+        "team",
+        cafe,
+        "claude",
+        "检查整个网站的错字和坏链接",
+        state === "active" ? "running" : "completed",
+        96,
+        [["读完网站", 4], ["检查错字和坏链接"], ["改好后再检查一遍"]],
+        [
+          note("检查整个网站的错字和坏链接", "user"),
+          operation("read", "首页.html", 200, ["首页.html"]),
+          note("正在逐页核对链接和文字。"),
+        ],
+        [],
+        {
+          ...this.copy(cafe, {}, "seed"),
+          goal: {
+            text: "没有坏链接、没有错字为止",
+            round: state === "limit" ? 10 : state === "active" ? 1 : 2,
+            maxRounds: 10,
+            state,
+          },
+        },
+        17,
+      );
+      current(team).goalRound = state === "limit" ? 10 : 2;
+    }
+    if (scene === "tside") {
+      const side = seed(
+        "side",
+        cafe,
+        "codex",
+        "提交以后数据存在哪",
+        "completed",
+        3,
+        [],
+        [
+          note("提交以后数据存在哪", "user"),
+          note("现在会发到 `/api/booking`，还没有后台接着，得再做一步。"),
+        ],
+        [],
+        { sideOf: "form", unread: false },
+      );
+      Object.assign(current(side), { before: undefined, after: undefined, backedUpAt: undefined });
+    }
     if (scene === "boardnew") {
       const title = "做一个个人主页，带作品和联系方式";
       seed(
@@ -777,7 +875,7 @@ export class MockEngine implements EnginePort {
       status,
       commandId: command.commandId,
       taskId:
-        command.type === "fork"
+        "newTaskId" in command && command.newTaskId
           ? command.newTaskId
           : "taskId" in command
             ? command.taskId
@@ -801,7 +899,7 @@ export class MockEngine implements EnginePort {
       state,
       pending: undefined,
       pendingUnclear: undefined,
-      backingUp: state === "running" && !current(c).before ? true : undefined,
+      backingUp: state === "running" && !c.task.sideOf && !current(c).before ? true : undefined,
       waitingFor: undefined,
     });
     this.turn(c);
@@ -825,6 +923,116 @@ export class MockEngine implements EnginePort {
       progress: { phase, files: done ? 12960 : 8214, bytes: 1280000000, cached: 7000, done },
     });
   }
+  private options(projectDir: string): Extract<Response, { type: "copy_options" }> {
+    const p = this.project(projectDir);
+    if (!p.trusted) throw new Error("untrusted_project");
+    if (p.missing) throw new Error("folder_missing");
+    const reason =
+      this.failure === "too_large" || this.failure === "no_space" || this.failure === "unsupported"
+        ? this.failure
+        : undefined;
+    const git = /咖啡店网站|记账|git/i.test(projectDir);
+    return {
+      type: "copy_options",
+      available: !reason,
+      reason,
+      git,
+      current: git ? "main" : undefined,
+      branches: git ? ["main", "dev", "feature/预约"] : [],
+    };
+  }
+  private copy(
+    projectDir: string,
+    { base }: { base?: string },
+    state: "ready" | "preparing" | "seed" = "preparing",
+  ): Pick<Task, "workDir" | "workspace"> {
+    const options = this.options(projectDir);
+    if (!options.available && state !== "seed") throw new Error(options.reason);
+    if (base && !options.branches.includes(base)) throw new Error("unsupported");
+    const name = id().slice(0, 8);
+    return {
+      workDir: projectDir.startsWith("/") ? `/OliverCode/c/${name}` : `C:\\OliverCode\\c\\${name}`,
+      workspace: {
+        kind: "copy",
+        method: options.git ? "worktree" : "files",
+        state: state === "seed" ? "ready" : state,
+        branch: options.git ? `olivercode/${name}` : undefined,
+        base: base ?? options.current,
+        leftOut: options.git ? ["node_modules"] : [],
+        canUndoPutBack: false,
+      },
+    };
+  }
+  private changed(c: Conversation) {
+    return new Map(
+      c.turns.flatMap((t) =>
+        (this.files.get(t.turnId) ?? [])
+          .filter((f) => !t.undonePaths.includes(f.change.path))
+          .map((f) => [f.change.path, f] as const),
+      ),
+    );
+  }
+  private preview(c: Conversation): Extract<Response, { type: "put_back_preview" }> {
+    const { workspace, projectDir } = c.task;
+    if (workspace.kind !== "copy" || workspace.state !== "ready") throw new Error("copy_missing");
+    const original = this.originals.get(keyOf(projectDir));
+    const files = Array.from(this.changed(c).values(), ({ change, after }) => {
+      const value = original?.get(change.path);
+      const same = value !== undefined && value === after;
+      const conflict = !same && (value !== undefined || this.failure === "conflict");
+      return { change, conflict, same };
+    });
+    return { type: "put_back_preview", files, skipped: c.turns.flatMap((t) => t.skipped) };
+  }
+  private updateCopy(
+    c: Conversation,
+    cmd: Extract<Command, { type: "put_back" | "undo_put_back" | "remove_copy" }>,
+  ) {
+    const { workspace, projectDir, taskId } = c.task;
+    if (workspace.kind !== "copy" || c.task.sideOf) throw new Error("unsupported");
+    if (busy(c.task.state)) throw new Error("task_busy");
+    const { files } = this.preview(c);
+    if (cmd.type === "remove_copy") {
+      if (!cmd.force && files.some((f) => !f.same)) throw new Error("unsaved_copy");
+      this.task(c, { workspace: { ...workspace, state: "removed", canUndoPutBack: false } });
+      this.putBack.delete(taskId);
+      return this.receipt(cmd);
+    }
+    if (!this.project(projectDir).trusted) throw new Error("untrusted_project");
+    if (this.ahead(projectDir, taskId)) throw new Error("project_busy");
+    const key = keyOf(projectDir);
+    const original = this.originals.get(key) ?? new Map<string, string>();
+    const changes = this.changed(c);
+    const undo = cmd.type === "undo_put_back";
+    const previous = this.putBack.get(taskId);
+    if (undo && !previous) throw new Error("invalid_transition");
+    const paths = undo
+      ? [...required(previous).keys()]
+      : (cmd.paths ?? files.filter((f) => !f.same).map((f) => f.change.path));
+    if (!paths.length || (!undo && paths.some((p) => !changes.has(p))))
+      throw new Error("invalid_selection");
+    const conflicts = paths.filter(
+      (path) =>
+        !cmd.overwrite?.includes(path) &&
+        (undo
+          ? original.get(path) !== changes.get(path)?.after
+          : files.some((f) => f.change.path === path && f.conflict)),
+    );
+    if (conflicts.length) return this.receipt(cmd, "conflict", { conflicts });
+    this.receipt(cmd, "accepted");
+    if (undo) this.putBack.delete(taskId);
+    else this.putBack.set(taskId, new Map(paths.map((path) => [path, original.get(path)])));
+    for (const path of paths) {
+      const content = undo ? previous?.get(path) : changes.get(path)?.after;
+      if (content === undefined) original.delete(path);
+      else original.set(path, content);
+    }
+    this.originals.set(key, original);
+    this.task(c, {
+      workspace: { ...workspace, putBackAt: undo ? undefined : Date.now(), canUndoPutBack: !undo },
+    });
+    return this.receipt(cmd);
+  }
   private query(q: Query): Response {
     const { type } = q;
     switch (type) {
@@ -842,6 +1050,31 @@ export class MockEngine implements EnginePort {
             : this.events.filter((e) => e.seq > q.after).slice(0, q.limit ?? 500),
         };
       }
+      case "usage":
+        return usageMock(q, this.scene);
+      case "copy_options":
+        return this.options(q.projectDir);
+      case "put_back_preview":
+        return this.preview(this.conversation(q.taskId));
+      case "copies":
+        return {
+          type,
+          copies: Array.from(this.conversations.values()).flatMap((c) => {
+            const { taskId, projectDir, workDir, workspace, updatedAt, sideOf } = c.task;
+            if (sideOf || workspace.kind !== "copy" || workspace.state !== "ready") return [];
+            return [
+              {
+                taskId,
+                projectDir,
+                workDir,
+                method: workspace.method,
+                bytes: 1280000,
+                lastUsedAt: updatedAt,
+                unsaved: this.preview(c).files.some((f) => !f.same),
+              },
+            ];
+          }),
+        };
       case "agents":
         return { type, agents: [...this.agents.values()] };
       case "groups":
@@ -867,11 +1100,19 @@ export class MockEngine implements EnginePort {
         const hits = [];
         const match = (text: string) => text.toLowerCase().includes(q.text.toLowerCase());
         for (const { task, entries } of this.conversations.values()) {
+          if (task.sideOf) continue;
           const { taskId, title } = task;
           if (match(title)) hits.push({ taskId, title, snippet: title, at: task.updatedAt });
-          for (const e of entries)
-            if (e.kind === "message" && match(e.text))
-              hits.push({ taskId, title, snippet: e.text, entryId: e.entryId, at: e.at });
+          for (const e of entries) {
+            const snippet =
+              e.kind === "message"
+                ? e.text
+                : e.kind === "plan" && !e.removed
+                  ? e.markdown
+                  : undefined;
+            if (snippet && match(snippet))
+              hits.push({ taskId, title, snippet, entryId: e.entryId, at: e.at });
+          }
         }
         return { type, hits: hits.sort((a, b) => b.at - a.at).slice(0, q.limit ?? 50) };
       }
@@ -997,7 +1238,11 @@ export class MockEngine implements EnginePort {
   }
   private *work(c: Conversation): Script {
     if (c.task.state === "queued") {
-      const ahead = this.ahead(c.task.projectDir, c.task.taskId);
+      if (c.task.workspace.kind === "copy" && c.task.workspace.state === "preparing") {
+        yield 950;
+        this.task(c, { workspace: { ...c.task.workspace, state: "ready" } });
+      }
+      const ahead = c.task.sideOf ? undefined : this.ahead(c.task.workDir, c.task.taskId);
       if (ahead) {
         this.task(c, { waitingFor: ahead.task.taskId });
         return;
@@ -1006,6 +1251,15 @@ export class MockEngine implements EnginePort {
       turn.startedAt = Date.now();
       c.task.startedAt = turn.startedAt;
       this.move(c, "running");
+      if (c.task.sideOf) {
+        yield 900;
+        this.entry(
+          c,
+          note("可以。表单提交后会存到网站后台，想要发短信得接一个短信平台，大概要多改两个文件。"),
+        );
+        this.finish(c, "completed");
+        return;
+      }
       this.snapshot(c, "before", false);
       yield 750;
       this.snapshot(c, "before", true);
@@ -1025,6 +1279,30 @@ export class MockEngine implements EnginePort {
         this.finish(c, "completed");
         return;
       }
+      if (turn.mode === "plan") {
+        this.savePlan(c, plan(["看现在怎么存数据", "写方案"], 0));
+        yield 650;
+        this.entry(c, operation("read", "app.js", 200, ["app.js"]));
+        const write = this.failure === "write";
+        if (write)
+          this.entry(c, {
+            kind: "approval",
+            approval: {
+              requestId: id(),
+              status: "answered",
+              title: "要改 app.js",
+              toolKind: "edit",
+              paths: ["app.js"],
+              options: [{ kind: "reject_once", name: "不允许", optionId: "no" }],
+              selected: "no",
+              automatic: true,
+            },
+          });
+        this.savePlan(c, plan(["看现在怎么存数据", "写方案"], 1));
+        yield 850;
+        this.finish(c, "completed");
+        return;
+      }
       this.savePlan(c, plan(["看懂文件夹里有什么", "按要求处理", "检查一遍"], 0));
     }
     yield 650;
@@ -1040,8 +1318,26 @@ export class MockEngine implements EnginePort {
         next,
       ),
     );
+    const turn = current(c);
+    const intent = this.intents.get(turn.turnId);
+    if (c.task.workspace.kind === "copy" && !turn.goalRound && !this.files.has(turn.turnId)) {
+      const file = patch("说明.md", " # 说明\n+已更新");
+      this.files.set(turn.turnId, [file]);
+      this.entry(c, { ...edit(file, 300), startedAt: Date.now() - 300, endedAt: Date.now() });
+      this.task(c, {
+        workspace: { ...c.task.workspace, putBackAt: undefined },
+        summary: summary([file]),
+      });
+    }
     const messageId = id();
-    for (const text of ["已经按要求", "处理好了，", "也检查过了。"]) {
+    const quiet =
+      intent && "report" in intent && intent.report === "if_needed" && this.failure !== "report";
+    if (quiet) turn.nothingToReport = true;
+    for (const text of quiet
+      ? []
+      : turn.goalRound
+        ? [this.failure === "stuck" ? "检查过了，没能继续。" : "已对照目标检查。"]
+        : ["已经按要求", "处理好了，", "也检查过了。"]) {
       yield 250;
       this.entry(c, { ...note(text), messageId });
     }
@@ -1071,7 +1367,7 @@ export class MockEngine implements EnginePort {
       turn.after = `after-${turn.turnId}`;
       this.task(c, { summary: summary(this.files.get(turn.turnId) ?? []) });
       this.turn(c);
-    } else if (task.state !== "queued") this.snapshot(c, "before", true);
+    } else if (task.state !== "queued" && !task.sideOf) this.snapshot(c, "before", true);
     for (const e of c.entries) {
       if (e.kind === "approval" && e.approval.status === "pending")
         this.entry(c, { ...e, approval: { ...e.approval, status: "cancelled" } });
@@ -1082,9 +1378,27 @@ export class MockEngine implements EnginePort {
     }
     if (state === "stopped" && !advance) this.pause(c);
     turn.endedAt = Date.now();
+    if (state === "completed" && turn.mode === "plan") {
+      const ready = this.entry(c, { kind: "plan", steps: [], markdown: budgetPlan });
+      task.planReady = ready.entryId;
+    }
+    if (task.goal && state === "stopped" && task.goal.state === "active")
+      task.goal.state = "paused";
+    if (task.goal && turn.goalRound && state === "completed") {
+      const goal = task.goal;
+      goal.round = turn.goalRound;
+      if (goal.state === "active") {
+        if (this.failure !== "stuck" && this.failure !== "limit") goal.state = "met";
+        else if (goal.round >= goal.maxRounds) goal.state = "limit";
+        else if (goal.round >= 2 && this.failure === "stuck") goal.state = "stuck";
+      }
+    }
+    if (task.workspace.kind === "copy" && task.workspace.state === "preparing")
+      task.workspace.state = "missing";
     Object.assign(task, {
       endedAt: turn.endedAt,
-      unread: true,
+      nothingToReport: turn.nothingToReport,
+      unread: !task.sideOf && !turn.nothingToReport,
       summary: summary(this.files.get(turn.turnId) ?? []),
     });
     const intent = this.intents.get(turn.turnId);
@@ -1094,9 +1408,22 @@ export class MockEngine implements EnginePort {
     if (intent) this.receipt(intent);
     const queued = c.queue.find((m) => !m.paused);
     if (queued && !advance) this.deliver(c, queued.queueId);
+    else if (
+      state === "completed" &&
+      task.goal?.state === "active" &&
+      !task.planReady &&
+      task.box === "active" &&
+      !advance
+    ) {
+      try {
+        this.goalTurn(c, task.goal);
+      } catch {
+        this.task(c, { goal: { ...task.goal, state: "paused" } });
+      }
+    }
     for (const candidate of this.conversations.values())
       if (candidate.task.waitingFor === task.taskId) {
-        const ahead = this.ahead(candidate.task.projectDir, candidate.task.taskId);
+        const ahead = this.ahead(candidate.task.workDir, candidate.task.taskId);
         if (ahead) this.task(candidate, { waitingFor: ahead.task.taskId });
         else this.play(candidate, this.work(candidate));
       }
@@ -1104,12 +1431,18 @@ export class MockEngine implements EnginePort {
   private ahead(dir: string, except: string) {
     return Array.from(this.conversations.values()).find(
       (c) =>
-        c.task.taskId !== except && keyOf(c.task.projectDir) === keyOf(dir) && active(c.task.state),
+        c.task.taskId !== except &&
+        !c.task.sideOf &&
+        keyOf(c.task.workDir) === keyOf(dir) &&
+        active(c.task.state),
     );
   }
   private start(
     cmd: Extract<Command, { type: "send" | "create" | "continue" | "compact" }>,
     queueId?: string,
+    intent: Command = cmd,
+    patch: Partial<Task> = {},
+    goalRound?: number,
   ) {
     const { taskId } = cmd;
     const old = this.conversations.get(taskId);
@@ -1125,6 +1458,21 @@ export class MockEngine implements EnginePort {
     if (p.missing) throw new Error("folder_missing");
     const agentId = cmd.type === "create" ? cmd.agentId : required(old).task.agentId;
     const a = this.agent(agentId);
+    const mode = "mode" in cmd && cmd.mode ? cmd.mode : "do";
+    if (mode === "plan" && !a.status.capabilities.plan) throw new Error("unsupported");
+    if (cmd.type === "create" && cmd.batchId && this.failure === agentId)
+      throw new Error("startup_timeout");
+    const sideOf = patch.sideOf ?? old?.task.sideOf;
+    if (sideOf) {
+      if (mode === "plan" || !a.status.capabilities.readOnly) throw new Error("unsupported");
+      if (
+        Array.from(this.conversations.values()).filter((c) => c.task.sideOf && busy(c.task.state))
+          .length >= 2
+      )
+        throw new Error("side_limit");
+    }
+    if (old?.task.workspace.kind === "copy" && old.task.workspace.state !== "ready")
+      throw new Error("copy_missing");
     const settings = { ...old?.task.settings, ...("settings" in cmd ? cmd.settings : undefined) };
     const configOptions = configured(a.status.configOptions, settings);
     if (cmd.type === "compact" && !a.status.capabilities.compact) throw new Error("unsupported");
@@ -1132,7 +1480,9 @@ export class MockEngine implements EnginePort {
       cmd.type === "compact"
         ? "/compact"
         : (cmd.text ?? "请从上次中断的地方继续，先检查已完成的工作。");
-    const ahead = this.ahead(dir, taskId);
+    const place = cmd.type === "create" && cmd.copy ? this.copy(dir, cmd.copy) : undefined;
+    const workDir = place?.workDir ?? patch.workDir ?? old?.task.workDir ?? dir;
+    const ahead = sideOf ? undefined : this.ahead(workDir, taskId);
     const task = Task.parse({
       ...old?.task,
       taskId,
@@ -1141,7 +1491,7 @@ export class MockEngine implements EnginePort {
       updatedAt: Date.now(),
       agentId,
       projectDir: dir,
-      workDir: dir,
+      workDir,
       settings,
       configOptions,
       commands: old?.task.sessionId ? old.task.commands : [],
@@ -1157,10 +1507,19 @@ export class MockEngine implements EnginePort {
               .join(""))
           : old?.task.title,
       ...(cmd.type === "create" && {
+        ...place,
+        goal: cmd.goal
+          ? { text: cmd.goal.text, maxRounds: cmd.goal.maxRounds ?? 10, state: "active", round: 0 }
+          : undefined,
+        batchId: cmd.batchId,
+        scheduleId: cmd.scheduleId,
         permission: cmd.permission,
         groupId: cmd.groupId,
         modelId: cmd.modelId ?? a.status.models[0]?.id,
       }),
+      ...patch,
+      planReady: undefined,
+      nothingToReport: undefined,
       state: "queued",
       waitingFor: ahead?.task.taskId,
       unread: false,
@@ -1175,10 +1534,10 @@ export class MockEngine implements EnginePort {
       throw new Error("unsupported_permission");
     const c = old ?? { task, turns: [], entries: [], queue: [] };
     c.task = task;
-    c.turns.push(baseTurn(task));
+    c.turns.push({ ...baseTurn(task), mode, goalRound });
     this.conversations.set(taskId, c);
-    this.intents.set(task.turnId, cmd);
-    this.saveProject({ ...p, lastUsedAt: Date.now() });
+    this.intents.set(task.turnId, intent);
+    if (!task.sideOf) this.saveProject({ ...p, lastUsedAt: Date.now() });
     this.task(c);
     this.turn(c);
     if (queueId) {
@@ -1189,7 +1548,7 @@ export class MockEngine implements EnginePort {
       ...note(text, "user"),
       attachments: "attachments" in cmd ? cmd.attachments : undefined,
     });
-    const r = this.receipt(cmd, "accepted");
+    const r = this.receipt(intent, "accepted");
     if (!ahead) this.play(c, this.work(c));
     else if (ahead.task.state === "running" && !this.jobs.has(ahead.task.taskId))
       this.play(ahead, this.work(ahead));
@@ -1264,7 +1623,7 @@ export class MockEngine implements EnginePort {
   }
   private restore(c: Conversation, cmd: Extract<Command, { type: "undo" | "redo" | "rewind" }>) {
     if (busy(c.task.state)) throw new Error("task_busy");
-    const project = this.project(c.task.workDir);
+    const project = this.project(c.task.projectDir);
     if (project.recoveryPending) throw new Error("recovery_pending");
     if (cmd.type === "rewind" && !cmd.files) return this.applyRestore(c, cmd);
     if (!project.trusted) throw new Error("untrusted_project");
@@ -1324,6 +1683,7 @@ export class MockEngine implements EnginePort {
       const last = c.turns.at(-1);
       this.pause(c);
       this.task(c, {
+        planReady: undefined,
         turnId: last?.turnId ?? id(),
         state: last?.state ?? "stopped",
         startedAt: last?.startedAt,
@@ -1391,6 +1751,133 @@ export class MockEngine implements EnginePort {
     });
   }
 
+  private goalTurn(c: Conversation, goal: Goal, intent?: Command) {
+    const cmd = {
+      type: "send" as const,
+      taskId: c.task.taskId,
+      commandId: intent?.commandId ?? id(),
+      text: goal.text,
+    };
+    return this.start(cmd, undefined, intent ?? cmd, { goal }, goal.round + 1);
+  }
+  private changeGoal(c: Conversation, cmd: Extract<Command, { type: "set_goal" | "pause_goal" }>) {
+    if (c.task.sideOf) throw new Error("unsupported");
+    let goal: Goal | undefined;
+    if (cmd.type === "set_goal") {
+      if (cmd.goal)
+        goal = {
+          text: cmd.goal.text,
+          maxRounds: cmd.goal.maxRounds ?? 10,
+          round: 0,
+          state: "active",
+        };
+    } else {
+      const prev = required(c.task.goal);
+      const reset = prev.state === "limit" || prev.state === "stuck";
+      goal = {
+        ...prev,
+        state: cmd.paused ? "paused" : "active",
+        round: reset && !cmd.paused ? 0 : prev.round,
+      };
+    }
+    if (goal?.state === "active" && !busy(c.task.state)) return this.goalTurn(c, goal, cmd);
+    this.task(c, { goal });
+    return this.receipt(cmd);
+  }
+  private branch(c: Conversation, cmd: Extract<Command, { type: "branch" }>) {
+    const { task: t } = c;
+    if (t.sideOf) throw new Error("unsupported");
+    if (this.conversations.has(cmd.newTaskId)) throw new Error("invalid_transition");
+    const end = cmd.entryId
+      ? c.entries.findIndex((e) => e.entryId === cmd.entryId)
+      : c.entries.length - 1;
+    if (end < 0 && cmd.entryId) throw new Error("not_found");
+    const now = Date.now();
+    const task = Task.parse({
+      taskId: cmd.newTaskId,
+      turnId: id(),
+      createdAt: now,
+      updatedAt: now,
+      state: "completed",
+      agentId: t.agentId,
+      modelId: t.modelId,
+      settings: t.settings,
+      configOptions: t.configOptions,
+      quota: t.quota,
+      title: `${t.title}（另一份）`,
+      forkedFrom: t.taskId,
+      projectDir: t.projectDir,
+      workDir: t.projectDir,
+      ...(cmd.copy ? this.copy(t.projectDir, cmd.copy, "ready") : {}),
+    });
+    const entries = c.entries
+      .slice(0, end + 1)
+      .filter(
+        (e) =>
+          (e.kind === "message" && e.role !== "thought") ||
+          (e.kind === "plan" && e.markdown && !e.removed),
+      );
+    const next: Conversation = { task, turns: [], entries: [], queue: [] };
+    this.conversations.set(task.taskId, next);
+    this.task(next);
+    for (const e of entries)
+      this.entry(next, {
+        ...e,
+        taskId: task.taskId,
+        turnId: task.turnId,
+        entryId: id(),
+        attachments: undefined,
+      });
+    return this.receipt(cmd);
+  }
+  private answerPlan(
+    c: Conversation,
+    cmd: Extract<Command, { type: "accept_plan" | "dismiss_plan" }>,
+  ) {
+    const t = c.task;
+    const entry = c.entries.find((e) => e.entryId === cmd.entryId);
+    if (
+      t.planReady !== cmd.entryId ||
+      t.state !== "completed" ||
+      entry?.kind !== "plan" ||
+      entry.removed ||
+      !entry.markdown?.trim()
+    )
+      throw new Error("stale_request");
+    if (cmd.type === "dismiss_plan") {
+      this.task(c, { planReady: undefined, progress: undefined });
+      return this.receipt(cmd);
+    }
+    const text = "照这个方案做。";
+    const permission = cmd.permission ?? t.permission;
+    if (!cmd.newTaskId)
+      return this.start(
+        { type: "send", taskId: t.taskId, text, commandId: cmd.commandId },
+        undefined,
+        cmd,
+        { permission },
+      );
+    const receipt = this.start(
+      {
+        type: "create",
+        taskId: cmd.newTaskId,
+        projectDir: t.projectDir,
+        agentId: t.agentId,
+        settings: t.settings,
+        modelId: t.modelId,
+        title: `${t.title}（另一份）`,
+        text: `${text}\n${entry.markdown}`,
+        commandId: cmd.commandId,
+        permission,
+        copy: {},
+      },
+      undefined,
+      cmd,
+      { forkedFrom: t.taskId },
+    );
+    this.task(c, { planReady: undefined, progress: undefined });
+    return receipt;
+  }
   private execute(cmd: Exclude<Command, { type: "login" }>): Receipt {
     switch (cmd.type) {
       case "create":
@@ -1400,6 +1887,40 @@ export class MockEngine implements EnginePort {
         return this.start(cmd);
       case "fork":
         throw new Error("unsupported");
+      case "branch":
+        return this.branch(this.conversation(cmd.taskId), cmd);
+      case "ask_side": {
+        const { task } = this.conversation(cmd.taskId);
+        if (task.sideOf || !this.agent(task.agentId).status.capabilities.readOnly)
+          throw new Error("unsupported");
+        if (task.box === "archived") throw new Error("archived");
+        if (task.workspace.kind === "copy" && task.workspace.state !== "ready")
+          throw new Error("copy_missing");
+        return this.start(
+          {
+            type: "create",
+            commandId: cmd.commandId,
+            taskId: cmd.newTaskId,
+            agentId: task.agentId,
+            modelId: task.modelId,
+            projectDir: task.projectDir,
+            text: cmd.quote ? `${cmd.text}\n> ${cmd.quote}` : cmd.text,
+          },
+          undefined,
+          cmd,
+          { sideOf: task.taskId, workDir: task.workDir },
+        );
+      }
+      case "accept_plan":
+      case "dismiss_plan":
+        return this.answerPlan(this.conversation(cmd.taskId), cmd);
+      case "set_goal":
+      case "pause_goal":
+        return this.changeGoal(this.conversation(cmd.taskId), cmd);
+      case "put_back":
+      case "undo_put_back":
+      case "remove_copy":
+        return this.updateCopy(this.conversation(cmd.taskId), cmd);
       case "trust":
       case "untrust":
       case "save_project":
@@ -1478,8 +1999,15 @@ export class MockEngine implements EnginePort {
         break;
       case "delete": {
         if (busy(task.state)) throw new Error("task_busy");
-        this.conversations.delete(task.taskId);
         this.events.length = 0;
+        for (const { task: side } of this.conversations.values())
+          if (side.sideOf === task.taskId) {
+            clearTimeout(this.jobs.get(side.taskId));
+            this.jobs.delete(side.taskId);
+            this.conversations.delete(side.taskId);
+            this.publish({ type: "task_deleted", taskId: side.taskId });
+          }
+        this.conversations.delete(task.taskId);
         this.publish({ type: "task_deleted", taskId: task.taskId });
         break;
       }
@@ -1490,7 +2018,11 @@ export class MockEngine implements EnginePort {
         const old = task.projectDir;
         for (const x of this.conversations.values())
           if (x === c || (cmd.scope === "folder" && keyOf(old) === keyOf(x.task.projectDir)))
-            this.task(x, { projectDir: p.projectDir, workDir: p.projectDir, folderMissing: false });
+            this.task(x, {
+              projectDir: p.projectDir,
+              workDir: x.task.workspace.kind === "copy" ? x.task.workDir : p.projectDir,
+              folderMissing: false,
+            });
         break;
       }
       case "stop":
@@ -1586,7 +2118,7 @@ export class MockEngine implements EnginePort {
       }
       case "switch_agent":
       case "clear_context": {
-        if (this.project(task.workDir).recoveryPending) throw new Error("recovery_pending");
+        if (this.project(task.projectDir).recoveryPending) throw new Error("recovery_pending");
         if (cmd.type === "clear_context" && busy(task.state)) throw new Error("task_busy");
         const switching = cmd.type === "switch_agent";
         const permissionReset = switching && task.permission !== "ask" ? true : undefined;
@@ -1612,6 +2144,7 @@ export class MockEngine implements EnginePort {
         });
         this.task(c, {
           commands: [],
+          planReady: undefined,
           autoResume: false,
           resetsAt: undefined,
           sessionId: undefined,

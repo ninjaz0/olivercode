@@ -11,6 +11,7 @@ export const shortcuts = [
   { id: "task", group: text.common, label: text.task, keys: ["Mod", "1"] },
   { id: "board", group: text.common, label: text.board, keys: ["Mod", "2"] },
   { id: "tools", group: text.common, label: text.tools, keys: ["Mod", "3"] },
+  { id: "usage", group: text.common, label: text.usage, keys: ["Mod", "U"] },
   { id: "settings", group: text.common, label: text.settings, keys: ["Mod", ","] },
   { id: "allow", group: text.work, label: text.allow, keys: ["Mod", "Enter"] },
   { id: "stop", group: text.work, label: text.stop, keys: ["Escape"] },

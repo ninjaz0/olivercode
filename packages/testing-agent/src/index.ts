@@ -4,14 +4,25 @@ import { fileURLToPath } from "node:url";
 import { acpFactory, claude, codex } from "@olivercode/agents";
 
 export type Step =
-  | { op: "text" | "thought"; text: string }
+  | { op: "text" | "thought"; text: string; messageId?: string }
+  | { op: "markdown" | "exitPlan"; text: string }
+  | { op: "modeDrift" }
+  | { op: "marker"; value: "MET" | "QUIET" | "BOTH"; quote?: boolean; thought?: boolean }
   | { op: "write"; name: string; text: string }
-  | { op: "tool"; status?: "in_progress" | "completed"; input?: unknown; details?: boolean }
+  | {
+      op: "tool";
+      toolId?: string;
+      status?: "in_progress" | "completed";
+      input?: unknown;
+      details?: boolean;
+    }
   | {
       op: "permission";
       title?: string;
       input?: unknown;
-      kind?: "edit" | "execute" | "delete";
+      kind?: "edit" | "execute" | "delete" | "move" | "read" | "search" | "other";
+      keepGoing?: boolean;
+      noReject?: boolean;
       paths?: string[];
       diffs?: string[];
       toolId?: string;
@@ -37,8 +48,15 @@ export type Step =
   | { op: "wait"; ms: number };
 export interface Script {
   turns: Step[][];
+  // Played instead of the next turn while the session is planning or only reading.
+  planTurn?: Step[];
+  readTurn?: Step[];
   agentId?: string;
   basic?: boolean;
+  ignoreMode?: boolean;
+  noModes?: boolean;
+  noFork?: boolean;
+  refuseFork?: boolean;
   noSteer?: boolean;
   resumeOnly?: boolean;
   review?: "allow" | "reject" | "defer";
@@ -59,6 +77,12 @@ export interface Script {
     | "quota/status"
   >;
 }
+export const testingModes = {
+  do: { mode: "manual" },
+  plan: { mode: "plan" },
+  readOnly: { mode: "read" },
+  exit: { allow: ["start-work"], reject: "keep-plan" },
+};
 export function testingAgent(
   dir: string,
   script: Script,
@@ -68,6 +92,7 @@ export function testingAgent(
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
   return acpFactory({
     id: script.agentId ?? "test",
+    modes: script.basic || script.noModes ? undefined : testingModes,
     command: process.execPath,
     args: [fileURLToPath(new URL("./child.ts", import.meta.url)), dir],
     env: { HOME: dir, USERPROFILE: dir, ELECTRON_RUN_AS_NODE: "1" },

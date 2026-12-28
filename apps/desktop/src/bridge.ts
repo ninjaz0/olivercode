@@ -12,6 +12,7 @@ import {
   type ShellApi,
   ToolsApi,
 } from "@olivercode/contracts";
+import { allowMicrophone, permissionState } from "@olivercode/speech/permission";
 import {
   app,
   type BrowserWindow,
@@ -20,6 +21,7 @@ import {
   type IpcMainInvokeEvent,
   ipcMain,
   shell,
+  systemPreferences,
 } from "electron";
 import { authorizeProgram, type TestedCommand } from "./consent.ts";
 import type { Host } from "./host.ts";
@@ -62,6 +64,46 @@ async function openEditor(path: string) {
 
 export function attachBridge(options: Options) {
   const { win, host, system, preview, log, dataDir } = options;
+  const main = win.webContents;
+  const available = () =>
+    options.accepting() &&
+    !win.isDestroyed() &&
+    win.isVisible() &&
+    !win.isMinimized() &&
+    options.settings().voice.input;
+  // The preview has a separate, deny-all session. Leave display and device
+  // permissions locked on the default session as well.
+  main.session.setPermissionCheckHandler(
+    (wc, permission, origin, details) =>
+      available() &&
+      allowMicrophone(
+        main,
+        wc,
+        home,
+        main.getURL(),
+        permission,
+        details,
+        details.mediaType ? [details.mediaType] : undefined,
+        origin,
+      ),
+  );
+  main.session.setPermissionRequestHandler((wc, permission, answer, details) => {
+    const request = details as Electron.MediaAccessPermissionRequest;
+    answer(
+      available() &&
+        allowMicrophone(main, wc, home, main.getURL(), permission, request, request.mediaTypes),
+    );
+  });
+  const recordings = new Set<string>();
+  function stopRecording() {
+    for (const sessionId of recordings)
+      void host.call({ service: "speech", method: "cancel", input: { sessionId } }).catch(() => {});
+    recordings.clear();
+  }
+  main.on("render-process-gone", stopRecording);
+  win.on("hide", stopRecording);
+  win.on("minimize", stopRecording);
+  win.on("close", stopRecording);
   const folders = new Set<string>();
   const scratch = new Set<string>();
   const files = new Set<string>();
@@ -119,6 +161,24 @@ export function attachBridge(options: Options) {
         homeDir: app.getPath("home"),
         ...(app.isPackaged && { realAI: host.realAI }),
       };
+    },
+    async microphone({ ask }) {
+      const state = await permissionState(
+        process.platform,
+        ask && available(),
+        () => systemPreferences.getMediaAccessStatus("microphone"),
+        () => systemPreferences.askForMediaAccess("microphone"),
+      );
+      return { state };
+    },
+    async openMicrophoneSettings() {
+      if (process.platform === "win32") await shell.openExternal("ms-settings:privacy-microphone");
+      else if (process.platform === "darwin")
+        await shell.openExternal(
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        );
+      else throw new ServiceError("unsupported");
+      return ok;
     },
     async pickFolder() {
       const result = await dialog.showOpenDialog(win, {
@@ -325,6 +385,22 @@ export function attachBridge(options: Options) {
     if (call.service === "terminal" && call.method === "login" && !host.realAI)
       throw new ServiceError("simulation_only");
     if (call.service === "setup") return setup(call);
+    if (call.service === "speech" && ["start", "cancel", "finish", "push"].includes(call.method)) {
+      const { sessionId } = call.input as { sessionId: string };
+      if (call.method === "start") {
+        if (!available()) throw new ServiceError("access_denied");
+        if (recordings.has(sessionId)) throw new ServiceError("speech_busy");
+        recordings.add(sessionId);
+      }
+      try {
+        return await host.call(call);
+      } catch (error) {
+        if (call.method === "start") recordings.delete(sessionId);
+        throw error;
+      } finally {
+        if (call.method === "finish" || call.method === "cancel") recordings.delete(sessionId);
+      }
+    }
     const grants: Grants = {};
     if (call.service === "engine") {
       const input = call.input as Request;
@@ -446,6 +522,7 @@ export function attachBridge(options: Options) {
   });
   win.webContents.on("did-start-navigation", (event) => {
     if (!event.isMainFrame || event.isSameDocument) return;
+    stopRecording();
     folders.clear();
     scratch.clear();
     files.clear();

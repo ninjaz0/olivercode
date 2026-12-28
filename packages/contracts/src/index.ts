@@ -4,10 +4,12 @@ import { z } from "zod";
 
 export * from "./app.ts";
 export * from "./files.ts";
+export * from "./schedules.ts";
 export * from "./service.ts";
 export * from "./settings.ts";
 export * from "./setup.ts";
 export * from "./shell.ts";
+export * from "./speech.ts";
 export * from "./terminal.ts";
 export * from "./tools.ts";
 
@@ -97,6 +99,10 @@ export const Capabilities = z.object({
   // The adapter has its own review mode that can back PermissionMode "auto".
   autoReview: z.boolean().default(false),
   compact: z.boolean().default(false),
+  // The adapter has its own planning mode: it reads, writes a plan and changes nothing.
+  plan: z.boolean().default(false),
+  // The adapter can hold a whole session to reading. Side questions need it.
+  readOnly: z.boolean().default(false),
 });
 export type Capabilities = z.infer<typeof Capabilities>;
 export const LoginState = z.enum(["unknown", "authenticated", "unauthenticated", "not_required"]);
@@ -283,8 +289,16 @@ export const SnapshotProgress = z.object({
 });
 export type SnapshotProgress = z.infer<typeof SnapshotProgress>;
 const identity = { taskId: id, turnId: id };
+// plan: read and write a plan, change nothing. do: the normal way of working.
+export const TurnMode = z.enum(["do", "plan"]);
+export type TurnMode = z.infer<typeof TurnMode>;
 export const Turn = z.object({
   ...identity,
+  mode: TurnMode.default("do"),
+  // Which round of the task's goal this turn was. Absent for turns the user started.
+  goalRound: z.int().positive().optional(),
+  // The user asked only to be told about something worth telling, and there was nothing.
+  nothingToReport: z.boolean().optional(),
   state: TaskState,
   startedAt: time,
   endedAt: time.optional(),
@@ -331,6 +345,35 @@ export const ProjectAction = z.strictObject({
   openPreview: z.boolean().default(false),
 });
 export type ProjectAction = z.infer<typeof ProjectAction>;
+// "Keep going until this is true." The engine starts the next round, never the adapter.
+export const Goal = z.object({
+  text,
+  // Rounds finished so far, and where it stops asking for more.
+  round: time,
+  maxRounds: z.int().min(1).max(50),
+  // stuck: two rounds in a row changed nothing. limit: maxRounds was reached.
+  state: z.enum(["active", "paused", "met", "stuck", "limit"]),
+});
+export type Goal = z.infer<typeof Goal>;
+// Where the task works. A copy starts as the folder is now, including unsaved Git changes.
+// worktree: a Git worktree on its own branch. files: a plain copy, for folders without Git.
+export const Workspace = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("folder") }),
+  z.object({
+    kind: z.literal("copy"),
+    method: z.enum(["worktree", "files"]),
+    state: z.enum(["preparing", "ready", "removed", "missing"]),
+    branch: id.optional(),
+    // The branch or commit the copy was made from.
+    base: id.optional(),
+    // Top-level names left out because Git ignores them, such as node_modules.
+    leftOut: z.array(id).default([]),
+    // Set after put_back, cleared when the copy changes again or the put back is undone.
+    putBackAt: time.optional(),
+    canUndoPutBack: z.boolean().default(false),
+  }),
+]);
+export type Workspace = z.infer<typeof Workspace>;
 export const Task = z.object({
   taskId: id,
   projectDir: id,
@@ -371,6 +414,19 @@ export const Task = z.object({
   summary: z.object({ files: time, additions: time, deletions: time }).optional(),
   startedAt: time.optional(),
   endedAt: time.optional(),
+  // A finished plan waits for the user: the "plan" entry to show. Counts as waiting for them.
+  planReady: id.optional(),
+  goal: Goal.optional(),
+  workspace: Workspace.default({ kind: "folder" }),
+  // A side question about another task. Kept out of every list and count.
+  sideOf: id.optional(),
+  // The same words given to several AIs at once.
+  batchId: id.optional(),
+  // Started by a schedule.
+  scheduleId: id.optional(),
+  forkedFrom: id.optional(),
+  // The last turn had nothing worth telling. No notification and no unread mark.
+  nothingToReport: z.boolean().optional(),
 });
 export type Task = z.infer<typeof Task>;
 export const Conversation = z.object({
@@ -381,6 +437,9 @@ export const Conversation = z.object({
 });
 export type Conversation = z.infer<typeof Conversation>;
 
+// always: the user wants to hear about it. if_needed: only when something is worth telling.
+export const Report = z.enum(["always", "if_needed"]);
+export type Report = z.infer<typeof Report>;
 const command = { commandId: id };
 const taskCommand = { ...command, taskId: id };
 const agentCommand = { ...command, projectDir: id.optional(), agentId: id };
@@ -408,6 +467,13 @@ export const Command = z.discriminatedUnion("type", [
     // From tools.prepare. The engine copies those files in after the first snapshot,
     // so undoing the turn removes them again.
     seedId: id.optional(),
+    mode: TurnMode.optional(),
+    goal: z.strictObject({ text, maxRounds: z.int().min(1).max(50).optional() }).optional(),
+    // Absent means the folder itself. `base` is a Git branch, only for folders with Git.
+    copy: z.strictObject({ base: id.optional() }).optional(),
+    batchId: id.optional(),
+    scheduleId: id.optional(),
+    report: Report.optional(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("continue"), text: text.optional() }),
   z.strictObject({
@@ -416,6 +482,8 @@ export const Command = z.discriminatedUnion("type", [
     attachments,
     settings: Settings.optional(),
     text,
+    mode: TurnMode.optional(),
+    report: Report.optional(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("steer"), attachments, text }),
   z.strictObject({ ...taskCommand, type: z.literal("stop") }),
@@ -427,6 +495,57 @@ export const Command = z.discriminatedUnion("type", [
     answer: Answer.nullable(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("fork"), cursorId: id, newTaskId: id, text }),
+  // Another task with this conversation up to and including `entryId`, or all of it. Nothing
+  // runs until the user writes the next message there.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("branch"),
+    newTaskId: id,
+    entryId: id.optional(),
+    copy: z.strictObject({ base: id.optional() }).optional(),
+  }),
+  // The first question about `taskId`. Later ones are plain `send` to `newTaskId`.
+  // Runs beside the task, reads only, takes no snapshot and never waits for the folder.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("ask_side"),
+    newTaskId: id,
+    text,
+    // The part of an answer the user selected.
+    quote: z.string().max(4000).optional(),
+  }),
+  // Do what the waiting plan says. With `newTaskId` a new task does it and this one stays.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("accept_plan"),
+    entryId: id,
+    newTaskId: id.optional(),
+    permission: PermissionMode.optional(),
+  }),
+  z.strictObject({ ...taskCommand, type: z.literal("dismiss_plan"), entryId: id }),
+  // null takes the goal away. Setting one on an idle task starts the first round.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("set_goal"),
+    goal: z.strictObject({ text, maxRounds: z.int().min(1).max(50).optional() }).nullable(),
+  }),
+  // Pausing lets the current round finish. Resuming after "limit" or "stuck" allows maxRounds more.
+  z.strictObject({ ...taskCommand, type: z.literal("pause_goal"), paused: z.boolean() }),
+  // Bring what this copy changed into the original folder. Files the user changed there since
+  // are conflicts: use them in `overwrite` with a NEW commandId, or leave them out with `paths`.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("put_back"),
+    paths: z.array(id).min(1).optional(),
+    overwrite: z.array(id).optional(),
+  }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("undo_put_back"),
+    overwrite: z.array(id).optional(),
+  }),
+  // Fails with "unsaved_copy" while it holds changes that were not put back, unless `force`.
+  z.strictObject({ ...taskCommand, type: z.literal("remove_copy"), force: z.boolean().optional() }),
   z.strictObject({ ...taskCommand, type: z.literal("set_config"), settings: Settings }),
   z.strictObject({ ...taskCommand, type: z.literal("rename"), title: text }),
   z.strictObject({ ...taskCommand, type: z.literal("pin"), pinned: z.boolean() }),
@@ -544,6 +663,18 @@ export const Query = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("projects") }),
   z.strictObject({ type: z.literal("groups") }),
   z.strictObject({ type: z.literal("storage") }),
+  // Days and hours are this computer's. `to` is not included.
+  z.strictObject({
+    type: z.literal("usage"),
+    from: time,
+    to: time,
+    bucket: z.enum(["hour", "day"]),
+  }),
+  // What put_back would do now, in the original folder.
+  z.strictObject({ type: z.literal("put_back_preview"), taskId: id }),
+  z.strictObject({ type: z.literal("copies") }),
+  // Whether a folder can be copied, and the Git branches a copy can start from.
+  z.strictObject({ type: z.literal("copy_options"), projectDir: id }),
   z.strictObject({ type: z.literal("conversation"), taskId: id }),
   z.strictObject({ type: z.literal("changes"), ...identity }),
   z.strictObject({ type: z.literal("undo_preview"), ...identity }),
@@ -568,6 +699,76 @@ export const Receipt = z.object({
   taskId: id.optional(),
 });
 export type Receipt = z.infer<typeof Receipt>;
+const tokens = {
+  input: time,
+  // Part of `input` that was read from the vendor's cache.
+  cached: time,
+  output: time,
+};
+// Money is US dollars at the vendor's public API price, worked out here and never a bill.
+// It is absent when a model has no known price. Token counts are what the adapter reported.
+export const UsageAmount = z.object({
+  ...tokens,
+  cost: z.number().nonnegative().optional(),
+  // A peer may report totals without a complete input/output/cache breakdown.
+  // In that case the three fields above only sum the reported components.
+  totalTokens: time.optional(),
+  incomplete: z.boolean().optional(),
+});
+export type UsageAmount = z.infer<typeof UsageAmount>;
+export const UsageReport = z.object({
+  total: UsageAmount,
+  // What the cached part would have cost extra at the full input price.
+  cacheSaved: z.number().nonnegative().optional(),
+  completedTasks: time,
+  buckets: z.array(
+    z.object({
+      at: time,
+      agents: z.array(z.object({ agentId: id, amount: UsageAmount })),
+      unknownTurns: time.optional(),
+    }),
+  ),
+  models: z.array(
+    z.object({
+      agentId: id,
+      modelId: id.optional(),
+      name: z.string().optional(),
+      amount: UsageAmount,
+    }),
+  ),
+  // Some of the usage above has no price, so the money is lower than it should be.
+  unpriced: z.boolean(),
+  // Some rates use the base price because speed or call lengths were missing.
+  estimated: z.boolean().optional(),
+  // Turns that reported no token counts at all.
+  unknownTurns: time,
+  prices: z.object({
+    asOf: z.iso.date(),
+    cnyPerUsd: z.number().positive(),
+    exchangeDate: z.iso.date().optional(),
+  }),
+  // Usage is kept from this moment on. Nothing earlier can be shown.
+  since: time.optional(),
+});
+export type UsageReport = z.infer<typeof UsageReport>;
+export const PutBackFile = z.object({
+  change: Change,
+  // The original folder's file is no longer what the copy started from.
+  conflict: z.boolean(),
+  // The original already has exactly this content.
+  same: z.boolean(),
+});
+export type PutBackFile = z.infer<typeof PutBackFile>;
+export const CopyInfo = z.object({
+  taskId: id,
+  projectDir: id,
+  workDir: id,
+  method: z.enum(["worktree", "files"]),
+  bytes: time.optional(),
+  lastUsedAt: time,
+  unsaved: z.boolean(),
+});
+export type CopyInfo = z.infer<typeof CopyInfo>;
 const agent = { status: AgentStatus, quota: Quota };
 const project = {
   projectDir: id,
@@ -637,6 +838,21 @@ export const Response = z.discriminatedUnion("type", [
     snapshotBytes: time,
     databaseBytes: time,
     oldestSnapshotAt: time.optional(),
+  }),
+  z.object({ type: z.literal("usage"), ...UsageReport.shape }),
+  z.object({
+    type: z.literal("put_back_preview"),
+    files: z.array(PutBackFile),
+    skipped: z.array(Skip),
+  }),
+  z.object({ type: z.literal("copies"), copies: z.array(CopyInfo) }),
+  z.object({
+    type: z.literal("copy_options"),
+    available: z.boolean(),
+    reason: z.enum(["too_large", "no_space", "unsupported"]).optional(),
+    git: z.boolean(),
+    current: z.string().optional(),
+    branches: z.array(id),
   }),
 ]);
 export type Response = z.infer<typeof Response>;

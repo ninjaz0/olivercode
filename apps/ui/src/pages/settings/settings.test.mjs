@@ -14,10 +14,11 @@ test("保留期缩短需要确认，一直留着是最长期限", () => {
   }
 });
 
-test("只列第一批分区，原型入口和未知入口都能定位", () => {
+test("列出已实现的分区，原型入口和未知入口都能定位", () => {
   const keys = navigation.flatMap((g) => g.items.map(([key]) => key));
   assert.deepEqual(keys, Object.keys(sections));
-  assert.equal(keys.length, 14);
+  assert.equal(keys.length, 15);
+  assert.equal(sectionOf("s_voice"), "voice");
   assert.equal(sectionOf("sgen"), "general");
   assert.equal(sectionOf("slook"), "look");
   assert.equal(sectionOf("s_proj"), "proj");
@@ -89,11 +90,11 @@ test("保存失败释放按钮，可再次保存，状态同步给订阅者", as
   assert.deepEqual(changes, [true, false, true, false]);
 });
 
-test("占用空间按实际字节换算，17 条快捷键使用当前平台的修饰键", () => {
+test("占用空间按实际字节换算，18 条快捷键使用当前平台的修饰键", () => {
   assert.equal(bytes(0), "0 B");
   assert.equal(bytes(412 * 1024 ** 2), "412 MB");
   assert.equal(bytes(1.25 * 1024 ** 3), "1.3 GB");
-  assert.equal(new Set(shortcuts.map((s) => s.id)).size, 17);
+  assert.equal(new Set(shortcuts.map((s) => s.id)).size, 18);
   assert.deepEqual(shortcutKeys("settings", true), ["⌘", ","]);
   assert.deepEqual(shortcutKeys("allow", false), ["Ctrl", "↵"]);
 });

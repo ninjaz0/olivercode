@@ -1,10 +1,4 @@
-import type {
-  AppClient,
-  ConfigOption,
-  PermissionMode,
-  Settings,
-  Usage,
-} from "@olivercode/contracts";
+import type { AppClient, ConfigOption, PermissionMode, Settings } from "@olivercode/contracts";
 import {
   type DragEvent,
   type KeyboardEvent,
@@ -19,7 +13,9 @@ import { agentName } from "../app/agents.ts";
 import { useClient } from "../app/client.tsx";
 import { currentRoute, go } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
+import { menuKeys } from "../app/shared.tsx";
 import { useApp } from "../app/store.ts";
+import { branch } from "../app/taskActions.ts";
 import { Button, Icon, IconButton, Key, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
@@ -29,9 +25,11 @@ import { useAction } from "./actions.ts";
 import { droppedPart, imagePart, pathPart } from "./attachments.ts";
 import { AgentChoices, ContextChoices, PermissionChoices, usable } from "./Choices.tsx";
 import { draftFor, message } from "./draft.ts";
+import { copyOptions, copyReason, goalText, launchBatch } from "./launch.ts";
 import {
   agentIcon,
   baseName,
+  firstMockMenu,
   isComposing,
   issue,
   mockScene,
@@ -41,6 +39,7 @@ import {
 } from "./model.ts";
 import { useSuggestions } from "./Suggestions.tsx";
 import { permissions, placeholder, words } from "./text.ts";
+import { useVoice } from "./Voice.tsx";
 import "./composer.css";
 
 export interface ComposerProps {
@@ -117,7 +116,7 @@ function TaskComposer({
 }: ComposerProps) {
   const client = useClient(),
     toast = useToast();
-  const { settings } = useSettings();
+  const { settings, update } = useSettings();
   const { engine } = client;
   const task = useApp((s) => (taskId ? s.tasks.get(taskId) : undefined));
   const agents = useApp((s) => s.agents);
@@ -128,11 +127,10 @@ function TaskComposer({
   const dir = task?.projectDir ?? (onProjectChange ? projectDir : localDir);
   const projects = useApp((s) => (menu?.type === "folder" ? s.projects : undefined));
   const queue = useApp((s) => (taskId ? s.details.get(taskId)?.queue : undefined));
-  const usage = useApp<Usage | undefined>((s) =>
-    taskId
-      ? s.details.get(taskId)?.turns.findLast((t) => t.turnId === task?.turnId)?.usage
-      : undefined,
+  const turn = useApp((s) =>
+    taskId ? s.details.get(taskId)?.turns.findLast((t) => t.turnId === task?.turnId) : undefined,
   );
+  const usage = turn?.usage;
   const request = useApp((s) => {
     if (!task || !["awaiting_answer", "awaiting_approval"].includes(task.state)) return;
     const e = s.details
@@ -181,18 +179,58 @@ function TaskComposer({
   const label = agentId ? modelLabel(options, config, agentId) : undefined;
   const caps = agent?.status.capabilities;
   const mode = task?.permission ?? state.permission ?? settings.newTask.permission;
-  const permission = mode === "auto" && !caps?.autoReview ? "ask" : mode;
+  const multi = taskId ? undefined : state.multi;
+  const participants = multi ?? (agentId ? [agentId] : []);
+  const supports = (feature: "autoReview" | "plan") =>
+    participants.length > 0 &&
+    participants.every((id) => agents.get(id)?.status.capabilities[feature]);
+  const permission = mode === "auto" && !supports("autoReview") ? "ask" : mode;
   const ready = !!message(state).text;
   const isNew = !taskId;
   const running = task?.state === "running";
-  const locked = !!taskId && (!task || task.box === "archived");
+  const locked =
+    !!taskId &&
+    (!task ||
+      task.box === "archived" ||
+      (task.workspace.kind === "copy" && task.workspace.state !== "ready"));
+  const voice = useVoice({
+    projectDir: dir,
+    disabled: locked || pending || composing,
+    onText: (text) => {
+      const { start, end, direction } = draft.get();
+      const cursor = direction === "backward" ? start : end;
+      draft.insert(text, cursor, cursor);
+    },
+  });
   const approval = request?.kind === "approval" ? request.approval : undefined;
   const deny = approval?.options.find((o) => o.kind === "reject_once");
   const question = request?.kind === "question" ? request.question : undefined;
-  const ph = state.editing ? words.edit : placeholder(task?.state, approval?.detailsMissing);
+  const ph = state.editing
+    ? words.edit
+    : task?.planReady
+      ? words.planChange
+      : placeholder(task?.state, approval?.detailsMissing);
   const submitLabel = state.editing ? words.save : deny ? words.denyAndSend : words.send;
   const inactive =
     !!task && !["running", "queued", "awaiting_approval", "awaiting_answer"].includes(task.state);
+  const writingPlan = !inactive && turn?.mode === "plan";
+  const canPlan = (isNew || inactive) && !state.editing && supports("plan");
+  const planning = !state.editing && (state.plan ?? (canPlan && !!task?.planReady));
+  const planChoice = planning && canPlan;
+  const setPlan = (plan: boolean) => {
+    draft.patch({ plan });
+    close();
+    draft.requestFocus();
+  };
+  const canMulti = isNew && (!!multi || available.length >= 2);
+  const setMulti = (enabled: boolean) => {
+    const ids = available.map((a) => a.status.agentId);
+    draft.patch({
+      multi: enabled
+        ? [...new Set([...(agentId ? [agentId] : []), ...ids])].slice(0, 2)
+        : undefined,
+    });
+  };
   const scene = isNew || taskId === "done" ? mockScene(client) : undefined;
   const close = () => setMenu(undefined);
   function chooseDir(path?: string) {
@@ -211,8 +249,15 @@ function TaskComposer({
   const suggestions = useSuggestions({
     input,
     task,
-    dir,
+    dir: task?.workDir ?? dir,
     draft,
+    plan: canPlan ? () => setPlan(true) : undefined,
+    side:
+      taskId && !locked && !task?.folderMissing && caps?.readOnly
+        ? () => go({ page: "task", taskId, panel: "side" })
+        : undefined,
+    branch: task ? () => void run(() => branch(engine, task)) : undefined,
+    goal: !state.editing,
     context,
     enabled: suggest && !menu && !composing,
     compact: !!caps?.compact && inactive,
@@ -234,6 +279,10 @@ function TaskComposer({
   }, [draft]);
   useLayoutEffect(() => {
     if (initialText) draft.seed(currentRoute(), initialText);
+    if (isNew && !draft.get().place && (scene === "multi" || scene === "wtp")) {
+      draft.patch({ place: "copy", multi: scene === "multi" ? ["codex", "claude"] : undefined });
+      if (scene === "multi") draft.seed(currentRoute(), words.multiExample);
+    }
     const el = input.current,
       d = draft.get();
     if (el) {
@@ -249,12 +298,12 @@ function TaskComposer({
     const button =
       scene === "popperm"
         ? permissionButton.current
-        : scene === "popmod" || scene === "popai"
+        : scene === "popmod" || scene === "popai" || scene === "multi"
           ? agentButton.current
           : null;
-    if (button)
+    if (button && firstMockMenu(client))
       setMenu({ type: scene === "popperm" ? "permission" : "agent", anchor: anchorOf(button) });
-  }, [scene]);
+  }, [scene, client]);
   useEffect(() => {
     if (state.editing && queue && !queue.some((m) => m.queueId === state.editing)) {
       draft.detachEdit();
@@ -326,6 +375,10 @@ function TaskComposer({
     else toast(words.chooseAgain);
   }
   function chooseAgent(id: string) {
+    if (multi) {
+      draft.patch({ multi: multi.includes(id) ? multi.filter((x) => x !== id) : [...multi, id] });
+      return;
+    }
     if (taskId) {
       if (id !== agentId)
         void run(() => issue(engine, { type: "switch_agent", taskId, agentId: id }));
@@ -350,24 +403,34 @@ function TaskComposer({
     else draft.patch({ permission: next });
   }
   async function send(background: boolean, trustedDir?: string) {
-    if (locked || !ready || reading || ime.current || pending) return;
+    if (locked || !ready || reading || ime.current || pending || voice.active) return;
+    if (multi && multi.length < 2) return toast(words.tooFew);
+    if (planning && !canPlan)
+      return toast(!supports("plan") ? words.planUnsupported : words.planBusy);
     if (!agentId) return toast(words.empty);
     if (isNew && !trustedDir && !dir && onProjectChange && folderButton.current) {
       popup("folder", folderButton.current);
       return;
     }
     const original = draft.get();
-    const { text, attachments } = message(original);
+    const goal = original.editing ? undefined : goalText(original.text);
+    if (goal === "") return toast(words.goalEmpty);
+    if (goal && planning) return toast(words.planGoal);
+    if (goal && taskId && original.parts.length) return toast(words.goalFiles);
+    const { text, attachments } = message(goal ? { ...original, text: goal } : original);
+    const turnMode = planning ? ("plan" as const) : undefined;
     if (!text) return;
-    if (caps && attachments.some((a) => a.type === "image") && !caps.image)
+    if (!multi && caps && attachments.some((a) => a.type === "image") && !caps.image)
       return toast(words.unsupportedImage);
-    if (caps && attachments.some((a) => a.type === "file") && !caps.file)
+    if (!multi && caps && attachments.some((a) => a.type === "file") && !caps.file)
       return toast(words.unsupportedFile);
     const source = currentRoute();
     setSuggest(false);
     await run(async () => {
       if (taskId && task) {
-        if (original.editing) {
+        if (goal) {
+          await issue(engine, { type: "set_goal", taskId, goal: { text: goal } });
+        } else if (original.editing) {
           await issue(engine, {
             type: "edit_queued",
             taskId,
@@ -418,7 +481,7 @@ function TaskComposer({
             text,
             attachments,
           });
-        } else await issue(engine, { type: "send", taskId, text, attachments });
+        } else await issue(engine, { type: "send", taskId, text, attachments, mode: turnMode });
         draft.sent(original);
         if (source === currentRoute()) draft.requestFocus();
         return;
@@ -439,17 +502,63 @@ function TaskComposer({
           return;
         }
       }
+      const separate = multi || (original.place ?? settings.copies.place) === "copy";
+      const base = original.base?.dir === folder ? original.base.branch : undefined;
+      if (separate) {
+        const supported = await copyOptions(engine, folder);
+        if (!supported.available) return toast(copyReason(supported));
+        if (base && !supported.branches.includes(base)) return toast(words.invalidChoice);
+      }
+      const common = {
+        projectDir: folder,
+        text,
+        attachments,
+        permission,
+        mode: turnMode,
+        goal: goal ? { text: goal } : undefined,
+        copy: separate ? { base } : undefined,
+      };
+      if (multi) {
+        const { started, failed } = await launchBatch(engine, multi, common);
+        const names = failed.map(agentName).join("、");
+        if (!started.length) return toast(words.noStart(names));
+        if (!failed.length) draft.sent(original);
+        else if (draft.get().multi === multi) {
+          // A retry should only launch the AI that didn't start, in its own copy.
+          draft.patch(
+            failed.length > 1
+              ? { multi: failed }
+              : { multi: undefined, agentId: failed[0], settings: {}, place: "copy" },
+          );
+        }
+        let notice = failed.length ? words.partial(names) : undefined;
+        try {
+          await update({
+            board: {
+              ...settings.board,
+              taskIds: [...started, ...settings.board.taskIds],
+              arranged: true,
+            },
+          });
+        } catch {
+          notice = [notice, words.failedSettings].filter(Boolean).join(" ");
+        }
+        if (currentRoute() === source) go({ page: "board", notice });
+        else
+          toast({
+            text: notice ?? words.background,
+            action: { label: words.redirect, run: () => go({ page: "board", notice }) },
+          });
+        return;
+      }
       const id = crypto.randomUUID();
       const modelId = model?.type === "select" ? selected(model, config)?.value : undefined;
       await issue(engine, {
         type: "create",
         taskId: id,
         agentId,
-        projectDir: folder,
-        text,
-        attachments,
+        ...common,
         settings: config,
-        permission,
         modelId,
       });
       draft.sent(original);
@@ -506,6 +615,29 @@ function TaskComposer({
         onDrop={dropped}
       >
         {drag && <div className="oc-drop">{words.drop}</div>}
+        {(planning || writingPlan) && (
+          <div className="f oc-plan-mode" role="status">
+            <Icon name="list" size="s" />
+            <b>
+              {writingPlan
+                ? words.writingPlan
+                : canPlan
+                  ? words.planOnly
+                  : supports("plan")
+                    ? words.planBusy
+                    : words.planUnsupported}
+            </b>
+            <span className="sp" />
+            {planning && !writingPlan && (
+              <IconButton
+                icon="x"
+                size="sm"
+                label={words.cancelPlan}
+                onClick={() => setPlan(false)}
+              />
+            )}
+          </div>
+        )}
         {state.editing && (
           <div className="f oc-editing">
             <Icon name="pen" size="s" />
@@ -573,111 +705,129 @@ function TaskComposer({
             }
           }}
         />
-        <div className="f oc-toolbar">
-          {isNew && (
+        {voice.active ? (
+          voice.bar
+        ) : (
+          <div className="f oc-toolbar">
+            {isNew && (
+              <button
+                type="button"
+                className="pl g"
+                ref={folderButton}
+                title={dir ?? words.pick}
+                aria-expanded={menu?.type === "folder"}
+                onClick={(e) => popup("folder", e.currentTarget)}
+              >
+                <Icon name="folder" size="s" />
+                <b className="el">{dir ? baseName(dir) : words.pick}</b>
+                <Icon name="cd" size="xs" />
+              </button>
+            )}
             <button
               type="button"
-              className="pl g"
-              ref={folderButton}
-              title={dir ?? words.pick}
-              aria-expanded={menu?.type === "folder"}
-              onClick={(e) => popup("folder", e.currentTarget)}
+              aria-label={words.add}
+              title={words.add}
+              className="pl"
+              aria-expanded={menu?.type === "add"}
+              onClick={(e) => popup("add", e.currentTarget)}
             >
-              <Icon name="folder" size="s" />
-              <b className="el">{dir ? baseName(dir) : words.pick}</b>
+              <Icon name="plus" />
+            </button>
+            <button
+              ref={agentButton}
+              type="button"
+              className={multi ? "pl oc-multi" : "pl oc-model"}
+              title={words.agent}
+              aria-expanded={menu?.type === "agent"}
+              onClick={(e) => popup("agent", e.currentTarget)}
+            >
+              {multi ? (
+                <>
+                  {multi.slice(0, 3).map((id) => (
+                    <Icon key={id} name={agentIcon(id)} size="s" />
+                  ))}
+                  <span className="el">{words.multiCount(multi.length)}</span>
+                </>
+              ) : (
+                <>
+                  <Icon name={agentIcon(agentId ?? "")} size="s" />
+                  <span className="el">{label?.name ?? words.empty}</span>
+                  {label?.extra && <span className="k3 el">{label.extra}</span>}
+                </>
+              )}
               <Icon name="cd" size="xs" />
             </button>
-          )}
-          <button
-            type="button"
-            aria-label={words.add}
-            title={words.add}
-            className="pl"
-            aria-expanded={menu?.type === "add"}
-            onClick={(e) => popup("add", e.currentTarget)}
-          >
-            <Icon name="plus" />
-          </button>
-          <button
-            ref={agentButton}
-            type="button"
-            className="pl oc-model"
-            title={words.agent}
-            aria-expanded={menu?.type === "agent"}
-            onClick={(e) => popup("agent", e.currentTarget)}
-          >
-            <Icon name={agentIcon(agentId ?? "")} size="s" />
-            <span className="el">{label?.name ?? words.empty}</span>
-            {label?.extra && <span className="k3 el">{label.extra}</span>}
-            <Icon name="cd" size="xs" />
-          </button>
-          <button
-            ref={permissionButton}
-            type="button"
-            className="pl"
-            title={words.permission}
-            aria-expanded={menu?.type === "permission"}
-            onClick={(e) => popup("permission", e.currentTarget)}
-          >
-            <Icon name="shield" size="s" />
-            {permissions[permission][0]}
-            <Icon name="cd" size="xs" />
-          </button>
-          <span className="sp" />
-          {state.stack.length > 0 && (
-            <button type="button" className="pl t12" onClick={() => draft.restore()}>
-              <Icon name="box" size="s" />
-              {words.restore} {state.stack.length}
-            </button>
-          )}
-          {usage && usage.size > 0 && (
             <button
+              ref={permissionButton}
               type="button"
-              className="pl k3 n t12"
-              aria-expanded={menu?.type === "context"}
-              onClick={(e) => popup("context", e.currentTarget)}
+              className={planChoice ? "pl oc-plan-choice" : "pl"}
+              title={words.permission}
+              aria-expanded={menu?.type === "permission"}
+              onClick={(e) => popup("permission", e.currentTarget)}
             >
-              {words.context} {Math.round((100 * usage.used) / usage.size)}%
+              <Icon name={planChoice ? "list" : "shield"} size="s" />
+              {planChoice ? words.plan : permissions[permission][0]}
+              <Icon name="cd" size="xs" />
             </button>
-          )}
-          {deny && !state.editing && ready && <span className="k2 t12">{words.denyAndSend}</span>}
-          {showStop && taskId ? (
-            <button
-              type="button"
-              className="send x"
-              aria-label={words.stop}
-              title={words.stop}
-              disabled={pending}
-              onClick={() => void run(() => issue(engine, { type: "stop", taskId }))}
-            >
-              {pending ? <Spinner /> : <Icon name="stop" />}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="send"
-              disabled={locked || !ready || pending || !!reading || composing || !agentId}
-              aria-label={submitLabel}
-              title={submitLabel}
-              onClick={() => void send(false)}
-            >
-              {pending ? <Spinner /> : <Icon name={state.editing ? "check" : "up"} />}
-            </button>
-          )}
-        </div>
+            <span className="sp" />
+            {state.stack.length > 0 && (
+              <button type="button" className="pl t12" onClick={() => draft.restore()}>
+                <Icon name="box" size="s" />
+                {words.restore} {state.stack.length}
+              </button>
+            )}
+            {usage && usage.size > 0 && (
+              <button
+                type="button"
+                className="pl k3 n t12"
+                aria-expanded={menu?.type === "context"}
+                onClick={(e) => popup("context", e.currentTarget)}
+              >
+                {words.context} {Math.round((100 * usage.used) / usage.size)}%
+              </button>
+            )}
+            {deny && !state.editing && ready && <span className="k2 t12">{words.denyAndSend}</span>}
+            {voice.button}
+            {showStop && taskId ? (
+              <button
+                type="button"
+                className="send x"
+                aria-label={words.stop}
+                title={words.stop}
+                disabled={pending}
+                onClick={() => void run(() => issue(engine, { type: "stop", taskId }))}
+              >
+                {pending ? <Spinner /> : <Icon name="stop" />}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="send"
+                disabled={locked || !ready || pending || !!reading || composing || !agentId}
+                aria-label={submitLabel}
+                title={submitLabel}
+                onClick={() => void send(false)}
+              >
+                {pending ? <Spinner /> : <Icon name={state.editing ? "check" : "up"} />}
+              </button>
+            )}
+          </div>
+        )}
       </fieldset>
       {suggestions.body}
       {menu && (
         <Popover
           anchor={menu.anchor}
-          width={menu.type === "agent" && !options.length ? 214 : widths[menu.type]}
+          width={menu.type === "agent" && !options.length && !canMulti ? 214 : widths[menu.type]}
           label={menuLabels[menu.type]}
           onClose={close}
         >
-          <fieldset disabled={pending} className="oc-choices">
+          <fieldset disabled={pending} className="oc-choices" onKeyDown={menuKeys}>
             {menu.type === "agent" && (
               <AgentChoices
                 agentId={agentId}
+                multi={multi}
+                onMulti={canMulti ? setMulti : undefined}
                 options={options}
                 settings={config}
                 mode={settings.quotaDisplay}
@@ -687,7 +837,13 @@ function TaskComposer({
               />
             )}
             {menu.type === "permission" && (
-              <PermissionChoices auto={!!caps?.autoReview} value={permission} onChange={permit} />
+              <PermissionChoices
+                plan={planning}
+                onPlan={canPlan ? setPlan : undefined}
+                auto={supports("autoReview")}
+                value={permission}
+                onChange={permit}
+              />
             )}
             {menu.type === "context" && usage && (
               <ContextChoices

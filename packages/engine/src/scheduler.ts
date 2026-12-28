@@ -1,15 +1,27 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { type Agent, AgentError, type AgentFactory, type AgentSink } from "@olivercode/agents";
+import {
+  type Agent,
+  AgentError,
+  type AgentFactory,
+  type AgentMode,
+  type AgentSink,
+} from "@olivercode/agents";
 import type { Approval, Command, Cursor, Entry, Task, TaskState } from "@olivercode/contracts";
 import { canonical, type Seed, type Snapshots } from "@olivercode/snapshots";
 import { historyPrompt } from "./context.ts";
+import { type Copies, CopyError } from "./copies.ts";
 import { type Ledger, requireValue, summarize } from "./ledger.ts";
 import { overlaps, pathKey } from "./paths.ts";
 import { safeEdit } from "./permission.ts";
+import { restrictedApproval } from "./plans.ts";
+import { protectedPath } from "./protected-paths.ts";
+import { exhausted } from "./reminders.ts";
+import { Signals, withoutMarkers } from "./signals.ts";
 import { active } from "./state.ts";
 
 interface Job {
+  mode: AgentMode;
   taskId: string;
   turnId: string;
   workDir: string;
@@ -34,10 +46,12 @@ interface Connection {
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
+  copies: Copies;
   resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
   agents: ReadonlyMap<string, AgentFactory>;
   snapshots: (root: string) => Promise<Snapshots>;
   deliver: (taskId: string, step?: boolean) => void;
+  completed: (taskId: string, turnId: string) => void;
   quota: (agentId: string, quota: Task["quota"]) => void;
   limit: number;
   data: string;
@@ -45,7 +59,9 @@ export interface Runtime {
   idleTimeoutMs: number;
 }
 export function reasonOf(error: unknown) {
-  return error instanceof AgentError ? error.message : "operation_failed";
+  return error instanceof AgentError || error instanceof CopyError
+    ? error.message
+    : "operation_failed";
 }
 export class Scheduler {
   private readonly jobs = new Map<string, Job>();
@@ -93,6 +109,7 @@ export class Scheduler {
     const saved = this.idle.get(task.taskId);
     const plan = this.ledger.turn(task.taskId, task.turnId).plan;
     if (
+      job.mode === "do" &&
       saved?.sessionId &&
       this.current(saved) &&
       saved.sessionId === plan.sessionId &&
@@ -105,7 +122,7 @@ export class Scheduler {
       saved.route.emit = emit;
       return saved;
     }
-    await this.discardProject(root);
+    if (job.mode !== "readOnly") await this.discardProject(root);
     if (job.abort) return;
     const route = { emit };
     const factory = this.factory(task.agentId);
@@ -136,15 +153,21 @@ export class Scheduler {
   }
   private occupied(root: string) {
     return (
-      [...this.jobs.values()].some((j) => overlaps(j.workDir, root)) ||
+      [...this.jobs.values()].some((j) => j.mode !== "readOnly" && overlaps(j.workDir, root)) ||
       [...this.locked].some((p) => overlaps(p, root))
     );
   }
+  private get reading() {
+    return [...this.jobs.values()].filter((j) => j.mode === "readOnly").length;
+  }
   private get full() {
-    return this.jobs.size + this.locked.size >= this.runtime.limit;
+    return this.jobs.size - this.reading + this.locked.size >= this.runtime.limit;
   }
   private blocked(root: string) {
-    return this.db.all("projects").some((p) => p.recoveryPending && overlaps(p.projectDir, root));
+    return (
+      this.runtime.copies.blocked(root) ||
+      this.db.all("projects").some((p) => p.recoveryPending && overlaps(p.projectDir, root))
+    );
   }
   reserve(root: string, recovery = false, other?: string) {
     const roots = other ? [root, other] : [root];
@@ -166,6 +189,7 @@ export class Scheduler {
   replaceAgents(agents: ReadonlyMap<string, AgentFactory>) {
     const previous = this.agents;
     this.db.transaction(() => {
+      this.ledger.cleanModes(agents);
       for (const id of new Set([...previous.keys(), ...agents.keys()])) {
         if (previous.get(id) !== agents.get(id)) this.db.remove("agents", id);
         if (!agents.has(id)) this.db.publish({ type: "agent_removed", agentId: id });
@@ -191,6 +215,8 @@ export class Scheduler {
     return real;
   }
   async checkFolder(root: string) {
+    const copy = this.runtime.copies.record(root);
+    if (copy) return this.runtime.copies.check(copy);
     const real = await canonical(root).catch(() => undefined);
     const valid = real && pathKey(real) === pathKey(root) ? real : undefined;
     this.ledger.folder(root, !valid);
@@ -271,21 +297,33 @@ export class Scheduler {
   }
   schedule() {
     if (this.closing) return;
-    const ahead: Pick<Job, "taskId" | "workDir">[] = [...this.jobs.values()];
+    const ahead: Pick<Job, "taskId" | "workDir">[] = [...this.jobs.values()].filter(
+      (j) => j.mode !== "readOnly",
+    );
     for (const queued of this.db.all("turns")) {
       if (queued.turn.state !== "queued") continue;
       const task = this.ledger.task(queued.turn.taskId);
-      const waitingFor = ahead.findLast(
-        (j) => overlaps(j.workDir, task.workDir) && j.taskId !== task.taskId,
-      )?.taskId;
+      if (
+        task.state !== "queued" ||
+        this.jobs.has(task.taskId) ||
+        task.turnId !== queued.turn.turnId
+      )
+        continue;
+      const waitingFor = task.sideOf
+        ? undefined
+        : ahead.findLast((j) => overlaps(j.workDir, task.workDir) && j.taskId !== task.taskId)
+            ?.taskId;
       if (task.waitingFor !== waitingFor) {
         task.waitingFor = waitingFor;
         this.db.transaction(() => this.ledger.saveTask(task));
       }
-      ahead.push(task);
-      if (this.full || waitingFor) continue;
-      if (task.state !== "queued" || this.occupied(task.workDir) || this.blocked(task.workDir))
-        continue;
+      if (task.sideOf) {
+        if (this.reading >= 2) continue;
+      } else {
+        ahead.push(task);
+        if (this.full || waitingFor || this.occupied(task.workDir) || this.blocked(task.workDir))
+          continue;
+      }
       const { taskId, turnId, workDir } = task;
       const row = this.ledger.turn(taskId, turnId);
       this.db.transaction(() => {
@@ -293,11 +331,20 @@ export class Scheduler {
         task.startedAt = row.turn.startedAt;
         this.ledger.move(task, row, "running");
       });
-      const job: Job = { taskId, turnId, workDir, controller: new AbortController() };
+      const job: Job = {
+        taskId,
+        turnId,
+        workDir,
+        controller: new AbortController(),
+        mode: task.sideOf ? "readOnly" : (row.turn.mode ?? "do"),
+      };
       this.jobs.set(taskId, job);
       job.done = this.run(job, task).finally(() => {
         this.jobs.delete(taskId);
-        if (!this.closing) this.runtime.deliver(taskId);
+        if (!this.closing) {
+          this.runtime.deliver(taskId);
+          this.runtime.completed(taskId, turnId);
+        }
         this.schedule();
       });
     }
@@ -324,10 +371,15 @@ export class Scheduler {
     const { modeVersion, agent, taskId, turnId } = job;
     const task = this.ledger.task(taskId);
     const permission = task.permission;
-    if (!agent || permission === "ask") return;
+    if (!agent || permission === "ask" || job.mode !== "do") return;
     const decide = async () => {
+      if (task.workspace?.kind === "copy") await this.trusted(task.workDir);
       if (permission === "auto") return agent.review(approval);
-      if (permission === "edit" && !(await safeEdit(task.workDir, approval))) return;
+      if (
+        permission === "edit" &&
+        (protectedPath(task.projectDir) || !(await safeEdit(task.workDir, approval)))
+      )
+        return;
       return approval.options.find((o) => o.kind === "allow_once")?.optionId;
     };
     void decide()
@@ -386,11 +438,16 @@ export class Scheduler {
   }
   async stop(taskId: string, state: "interrupted" | "stopped", advance = false) {
     const job = this.jobs.get(taskId);
-    if (!job || job.settling) throw new Error("task_not_running");
+    if (!job) throw new Error("task_not_running");
     job.advance = advance;
     if (job.abort) return job.done;
     job.abort = state;
     job.controller.abort();
+    if (job.settling) {
+      await job.done;
+      await this.discard(taskId);
+      return;
+    }
     try {
       await job.agent?.stop();
     } finally {
@@ -407,20 +464,31 @@ export class Scheduler {
       ...this.disposing,
     ]);
   }
-  private async session(connection: Connection, task: Task) {
+  private async session(connection: Connection, task: Task, mode: AgentMode) {
     const { agent } = connection;
     const row = this.ledger.turn(task.taskId, task.turnId);
     const { sessionId, cursor } = row.plan;
     let id: string;
     if (connection.sessionId) id = connection.sessionId;
-    else if (sessionId && cursor) id = await agent.fork(sessionId, cursor);
-    else if (sessionId) id = await agent.resume(sessionId);
-    else id = await agent.newSession(task.settings);
+    else if (sessionId && cursor) {
+      try {
+        if (!(await agent.status()).capabilities.fork && row.plan.fallbackText)
+          throw new AgentError("fork_unavailable");
+        id = await agent.fork(sessionId, cursor, mode);
+      } catch (error) {
+        if (!row.plan.fallbackText || reasonOf(error) !== "fork_unavailable") throw error;
+        id = await agent.newSession(task.settings, mode);
+        row.plan.text = row.plan.fallbackText;
+      }
+      row.plan.fallbackText = undefined;
+    } else if (sessionId) id = await agent.resume(sessionId, mode);
+    else id = await agent.newSession(task.settings, mode);
     connection.sessionId = id;
     this.db.transaction(() => {
       const current = this.ledger.task(task.taskId);
       current.sessionId = id;
       this.db.remove("contexts", task.taskId);
+      this.db.remove("branches", task.taskId);
       row.turn.sessionId = id;
       this.ledger.saveTask(current);
       this.ledger.saveTurn(row);
@@ -465,6 +533,7 @@ export class Scheduler {
         this.ledger.saveTask(task);
       }
       if (delta && task.turnId === job.turnId) {
+        if (delta.changes.length) this.runtime.copies.changed(task);
         task.summary = row.summary;
         this.ledger.saveTask(task);
       }
@@ -483,18 +552,25 @@ export class Scheduler {
     let before = false;
     let cleanupFailed = false;
     let connection: Connection | undefined;
+    const signals = new Signals();
+    const saveText = (e: Extract<Parameters<AgentSink>[0], { type: "message" }>) =>
+      this.ledger.agentEvent(job.taskId, job.turnId, e, false);
     try {
       this.factory(task.agentId);
+      task = await this.runtime.copies.prepare(task.taskId, job.controller.signal);
       const root = await this.trusted(job.workDir);
-      store = await this.runtime.snapshots(root);
-      if (job.abort) return;
-      await this.capture(job, store, "before");
-      before = true;
-      if (job.abort) return;
-      await this.trusted(root);
+      if (job.mode !== "readOnly") {
+        store = await this.runtime.snapshots(root);
+        if (job.abort) return;
+        await this.capture(job, store, "before");
+        before = true;
+        if (job.abort) return;
+        await this.trusted(root);
+      }
       if (job.abort) return;
       const seedId = this.ledger.turn(job.taskId, job.turnId).plan.seedId;
       if (seedId) {
+        if (!store || job.mode !== "do") throw new AgentError("unsupported");
         try {
           const seed = await requireValue(this.runtime.resolveSeed)(seedId, job.controller.signal);
           if (job.abort) return;
@@ -523,9 +599,33 @@ export class Scheduler {
       const completed = new Set<string>();
       let planDone = 0;
       const emit: AgentSink = (event, receivedBeforeStop) => {
-        if ((job.abort && !receivedBeforeStop) || job.settling || this.jobs.get(job.taskId) !== job)
+        if (
+          (job.abort && !receivedBeforeStop && event.type !== "tokens") ||
+          job.settling ||
+          this.jobs.get(job.taskId) !== job
+        )
           return;
-        const registered = !!connection && this.current(connection);
+        if (event.type === "message") return signals.message(event, saveText);
+        if ((event.type === "plan" || event.type === "plan_exit") && event.markdown)
+          event = { ...event, markdown: withoutMarkers(event.markdown) };
+        const registered = !task.sideOf && !!connection && this.current(connection);
+        if (event.type === "approval" && job.mode !== "do")
+          event = { type: "approval", approval: restrictedApproval(event.approval) };
+        if (event.type === "approval" && event.approval.automatic) {
+          const approval = event.approval;
+          // Only publish the final refusal. No observer may race an automatic answer.
+          this.ledger.agentEvent(
+            job.taskId,
+            job.turnId,
+            { type: "approval", approval },
+            registered,
+          );
+          if (!job.abort && job.agent) {
+            if (approval.selected) job.agent.approve(approval.requestId, approval.selected);
+            else job.agent.cancelPermission(approval.requestId);
+          }
+          return;
+        }
         this.ledger.agentEvent(job.taskId, job.turnId, event, registered);
         if (job.abort) return;
         if (event.type === "approval") this.review(job, event.approval);
@@ -550,23 +650,34 @@ export class Scheduler {
       if (job.abort) return;
       const initial = await agent.status();
       if (job.abort) return;
-      if (this.current(connection))
+      if (!task.sideOf && this.current(connection))
         this.db.transaction(() =>
           this.ledger.saveAgent({ status: initial, quota: { kind: "unknown" } }),
         );
-      const plan = await this.session(connection, task);
+      if (job.mode !== "do" && !initial.capabilities[job.mode]) throw new AgentError("unsupported");
+      if (
+        initial.login === "unauthenticated" &&
+        this.ledger.turn(job.taskId, job.turnId).plan.goalId
+      )
+        throw new AgentError("login_required");
+      const plan = await this.session(connection, task, job.mode);
       if (job.abort) return;
       const status = await agent.status();
-      const quota = await agent.quota();
+      const quota = task.sideOf ? task.quota : await agent.quota();
       if (job.abort) return;
       this.db.transaction(() => {
         const current = this.ledger.task(job.taskId);
         status.capabilities.compact = current.commands.some((c) => c.name === "compact");
-        if (connection && this.current(connection)) this.ledger.saveAgent({ status, quota });
+        if (!task.sideOf && connection && this.current(connection))
+          this.ledger.saveAgent({ status, quota });
         current.quota = quota;
         current.configOptions = status.configOptions;
         this.ledger.saveTask(current);
       });
+      if (plan.goalId) {
+        if (status.login === "unauthenticated") throw new AgentError("login_required");
+        if (exhausted(quota)) throw new AgentError("quota_exhausted");
+      }
       if (this.ledger.task(task.taskId).permission === "auto" && !status.capabilities.autoReview)
         throw new AgentError("unsupported");
       if (plan.compact && !this.ledger.task(task.taskId).commands.some((c) => c.name === "compact"))
@@ -581,7 +692,10 @@ export class Scheduler {
       const text = plan.seedFolder
         ? `${plan.text}\n\n本次工具自带的文件在工作目录下的子文件夹 ${JSON.stringify(plan.seedFolder)} 中。`
         : plan.text;
-      const prompt = agent.prompt(text, plan.attachments);
+      const prompt = agent.prompt(
+        signals.prompt(text, !!plan.goalId, plan.report === "if_needed" && job.mode !== "plan"),
+        plan.attachments,
+      );
       job.steering = status.capabilities.steer;
       this.runtime.deliver(job.taskId);
       reason = await prompt;
@@ -597,8 +711,10 @@ export class Scheduler {
       }
     } finally {
       job.settling = true;
+      const outcome = signals.finish(saveText);
       try {
         if (
+          job.mode === "do" &&
           connection &&
           this.current(connection) &&
           state === "completed" &&
@@ -634,6 +750,7 @@ export class Scheduler {
             cleanupFailed ? reason : (job.abort ?? reason),
             job.abort ? undefined : resetsAt,
             job.advance,
+            outcome,
           );
         }
       });
@@ -647,10 +764,12 @@ export function continuation(
   ledger: Ledger,
   task: Task,
   text: string,
-): { text: string; sessionId?: string; cursor?: Cursor } {
+): { text: string; sessionId?: string; cursor?: Cursor; fallbackText?: string } {
   const turns = ledger.db.all("turns", task.taskId);
   const context = ledger.db.get("contexts", task.taskId);
   if (context === "clear") return { text };
+  const point = ledger.db.get("branches", task.taskId);
+  if (point) return { text, ...point, fallbackText: historyPrompt(ledger, task, text) };
   if (
     context === "history" ||
     (task.sessionId && ledger.db.get("agents", task.agentId)?.status.capabilities.resume === false)
@@ -682,22 +801,10 @@ export function continuation(
     turns.slice(0, retained.length).every((r) => !r.turn.undone)
   )
     return { text, sessionId: previous.sessionId, cursor: end.cursor };
-  const ids = new Set(retained.map((r) => r.turn.turnId));
-  const lines = entries.flatMap((e) =>
-    e.kind === "message" && ids.has(e.turnId) && e.role !== "thought"
-      ? [`${e.role} ${e.text}`]
-      : [],
-  );
+  const history = historyPrompt(ledger, task, text);
   return {
     text: partial
-      ? [
-          "有一轮改动已部分撤回，请先检查当前文件，以磁盘内容为准。",
-          ...lines,
-          "本次请求",
-          text,
-        ].join("\n")
-      : lines.length
-        ? ["以下是保留的对话记录。", ...lines, "本次请求", text].join("\n")
-        : text,
+      ? `有一轮改动已部分撤回，请先检查当前文件，以磁盘内容为准。\n${history}`
+      : history,
   };
 }

@@ -1,10 +1,12 @@
 // Everything the interface can talk to. The desktop app and the mock both provide this.
 import { FilesApi } from "./files.ts";
 import type { EnginePort } from "./index.ts";
+import { SchedulesApi } from "./schedules.ts";
 import type { Client } from "./service.ts";
 import { SettingsApi } from "./settings.ts";
 import { SetupApi } from "./setup.ts";
 import { ShellApi } from "./shell.ts";
+import { SpeechApi } from "./speech.ts";
 import { TerminalApi } from "./terminal.ts";
 import { ToolsApi } from "./tools.ts";
 
@@ -13,6 +15,8 @@ export const services = {
   terminal: TerminalApi,
   tools: ToolsApi,
   setup: SetupApi,
+  schedules: SchedulesApi,
+  speech: SpeechApi,
   settings: SettingsApi,
   shell: ShellApi,
 } as const;

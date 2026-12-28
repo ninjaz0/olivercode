@@ -16,6 +16,7 @@ import { type Ask, usePreferenceGroups } from "./Preferences.tsx";
 import { useProjectGroups } from "./Projects.tsx";
 import { sections, shared, words as w } from "./text.ts";
 import { useAction, usePreferences, useRead } from "./useAction.ts";
+import { useVoiceGroups } from "./voice";
 import "./settings.css";
 
 function Rows({ rows }: { rows: SettingRow[] }) {
@@ -105,6 +106,7 @@ export default function SettingsPage() {
   };
   const catalog: Catalog = {
     ...groups,
+    voice: useVoiceGroups(preferences, key === "voice" || !!query),
     proj: projects.proj,
     arc: management.arc,
     mnt: management.mnt,

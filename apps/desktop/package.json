@@ -7,8 +7,10 @@
     "@olivercode/contracts": "workspace:*",
     "@olivercode/engine": "workspace:*",
     "@olivercode/files": "workspace:*",
+    "@olivercode/schedules": "workspace:*",
     "@olivercode/setup": "workspace:*",
     "@olivercode/snapshots": "workspace:*",
+    "@olivercode/speech": "workspace:*",
     "@olivercode/terminal": "workspace:*",
     "@olivercode/tools": "workspace:*",
     "zod": "4.6.7"

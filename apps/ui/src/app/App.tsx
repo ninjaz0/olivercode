@@ -12,6 +12,7 @@ import {
 import { Button, Empty } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
+import { useScheduleNotices } from "../pages/auto/notices.ts";
 import { ImportDialog } from "../pages/settings/ai/ImportDialog.tsx";
 import { useClient } from "./client.tsx";
 import { command, failure } from "./commands.ts";
@@ -37,6 +38,8 @@ const NewPage = lazy(() => import("../pages/start/NewPage.tsx"));
 const WelcomePage = lazy(() => import("../pages/start/WelcomePage.tsx"));
 const BoardPage = lazy(() => import("../pages/board/BoardPage.tsx"));
 const ToolsPage = lazy(() => import("../pages/tools/ToolsPage.tsx"));
+const AutoPage = lazy(() => import("../pages/auto/AutoPage.tsx"));
+const UsagePage = lazy(() => import("../pages/usage/UsagePage.tsx"));
 const SettingsPage = lazy(() => import("../pages/settings/SettingsPage.tsx"));
 
 function Page({ mac }: { mac: boolean }) {
@@ -65,6 +68,10 @@ function Page({ mac }: { mac: boolean }) {
       return <BoardPage />;
     case "tools":
       return <ToolsPage />;
+    case "auto":
+      return <AutoPage />;
+    case "usage":
+      return <UsagePage />;
     case "settings":
       return <SettingsPage />;
   }
@@ -182,9 +189,10 @@ function Workspace({
   const { settings } = useSettings();
   const { sidebar } = settings;
   const save = useSave();
+  useScheduleNotices();
   const route = useRoute();
   const { page } = route;
-  const taskArea = page === "new" || page === "task";
+  const taskArea = page === "new" || page === "task" || page === "auto" || page === "usage";
   const toast = useToast();
   const [search, setSearch] = useState(false);
   const [quit, setQuit] = useState(false);
@@ -200,6 +208,24 @@ function Workspace({
     if (!ready || launched.current) return;
     launched.current = true;
     const { agents, tasks } = store.get();
+    if (!window.olivercode && "scene" in client.engine && currentRoute().page === "new") {
+      switch (client.engine.scene) {
+        case "multi":
+        case "wtp":
+          return go({ page: "new", projectDir: tasks.get("form")?.projectDir });
+        case "plan":
+          return go({ page: "task", taskId: "plan" });
+        case "team":
+        case "stuck":
+        case "goal-paused":
+        case "goal-limit":
+          return go({ page: "task", taskId: "team" });
+        case "tside":
+          return go({ page: "task", taskId: "form", panel: "side" });
+        case "read":
+          return go({ page: "task", taskId: "done" });
+      }
+    }
     const available = [...agents.values()].some(
       ({ status: s }) =>
         s.installed &&
@@ -215,7 +241,7 @@ function Workspace({
       currentRoute().page === "new"
     )
       go({ page: "welcome" });
-  }, [ready, store, settings.welcomed]);
+  }, [ready, store, settings.welcomed, client]);
   useEffect(() => {
     if (infoError) toast(text.windowInfo);
   }, [infoError, toast]);
@@ -337,6 +363,7 @@ function Workspace({
     else if (match("task")) returnTask();
     else if (match("board")) go({ page: "board" });
     else if (match("tools")) go({ page: "tools" });
+    else if (match("usage")) go({ page: "usage" });
     else if (match("settings")) go({ page: "settings" });
     else if (match("sidebar") && taskArea) toggleSide();
     else if (match("undo") && undo && !editable) undoNow();

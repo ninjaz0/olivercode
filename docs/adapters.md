@@ -43,8 +43,8 @@
 | 情况 | 源码行为 | 本次处理与边界 |
 | --- | --- | --- |
 | Codex 模式 | 默认候选 `agent` 使用工作区写权限和 `auto_review`。`workspace-write` 也能直接写工作区。`read-only` 配置 `approvalPolicy=on-request`、`approvalsReviewer=user`、只读沙箱和禁网。`agent-full-access` 为全访问。配置文件、策略和恢复出的模式也参与选择。C 36615–36695、36769–36812、40354–40369、40810–40824。 | 配置 `INITIAL_AGENT_MODE=read-only`，新建、恢复和分叉再显式提交 `mode=read-only`。线程创建本身仍可能先带自动审核，首轮发送使用所选权限。只读命令可能直接执行，其他操作也可能直接失败，不能保证每条命令弹窗。 |
-| Claude 模式 | 无显式选择时可继承历史或设置。没有默认值且允许自动模式时优先 `auto`。可有 `default`、`acceptEdits`、`plan`、`auto`、`bypassPermissions`。SDK 加载 user、project、local 设置，CLI 决定哪些操作送入 `canUseTool`。V 7429–7450、7491–7505、8297–8307、8421–8424、8451–8469，`session-mode.js` 30–55、89–118、370–412，`permissions/modes.js` 43–57。 | 始终提交 `mode=default`（Manual）。设置在 SDK 查询创建后应用。已获允许的规则、已有会话授权、CLI 内部处理及钩子不在我们的逐条决策范围。不要为“改文件不问”打开 acceptEdits。 |
-| 协商失败 | 两家对初始配置都可能跳过不支持的 ID、类型或值。C 56550、58377–58411、58898–58935、59116，V 636–653、689–697、797–799、898–905，`initial-config-options.js` 19–50。 | [客户端](../packages/agents/src/acp.ts)要求内置转接器声明 options，检查建立会话后唯一的 `mode.currentValue`。隐藏该项并拒绝通过普通 settings 覆盖。模式改变时，在下一次发消息或插话前拒绝未验证状态，返回 `unsupported_config`。这无法回滚当前轮中用户已选的扩大授权。 |
+| Claude 模式 | 无显式选择时可继承历史或设置。没有默认值且允许自动模式时优先 `auto`。可有 `default`、`acceptEdits`、`plan`、`auto`、`bypassPermissions`。SDK 加载 user、project、local 设置，CLI 决定哪些操作送入 `canUseTool`。V 7429–7450、7491–7505、8297–8307、8421–8424、8451–8469，`session-mode.js` 30–55、89–118、370–412，`permissions/modes.js` 43–57。 | 平时提交 `mode=default`（Manual），计划时提交 `mode=plan`。设置在 SDK 查询创建后应用。已获允许的规则、已有会话授权、CLI 内部处理及钩子不在我们的逐条决策范围。不要为“改文件不问”打开 acceptEdits。 |
+| 协商失败 | 两家对初始配置都可能跳过不支持的 ID、类型或值。C 56550、58377–58411、58898–58935、59116，V 636–653、689–697、797–799、898–905，`initial-config-options.js` 19–50。 | [客户端](../packages/agents/src/acp.ts)要求内置转接器声明 options，建立会话后检查映射中每个选项唯一且 `currentValue` 正确。隐藏这些选项并拒绝通过普通 settings 覆盖。未验证时拒绝发消息或插话，普通轮次返回 `unsupported_config`，受限轮次返回 `unsupported`。这无法回滚当前轮中用户已选的扩大授权。 |
 | Codex 文件 | 收到 `item/fileChange/requestApproval` 才问。标准请求 `Edit files`、`kind=edit`、`status=pending`，已知时带 locations，通常没有 diff 或 rawInput。选项见下表。C 42646–42662、47457–47473、47611–47630、47735–47755、48990–48992。 | 按 ID 合并之前的预览。路径全部可核验的普通添加和修改才可自动允许。没有开始帧、预览缺失、整批删除、混合删除或移动迹象时交给用户。 |
 | Codex 命令、网络、额外权限 | `item/commandExecution/requestApproval` 依据上游决定集提问，集合不完整直接取消。请求统一为 execute，命令在 `rawInput.command`，还可能有 cwd、url、additionalPermissions、位置和补充文本。独立权限请求是 other，输入含 permissions、cwd 和 environmentId。C 41784–41801、41900–41932、47390–47451、47583–47654。 | 单独展示原始输入、命令和位置。无命令时不能据标题推导命令。额外权限整轮有效的选项可能也叫 allow_once，见下表。 |
 | Claude 同意 | 在回调中构造完整工具对象，补上 `blockedPath`，原始参数在 `rawInput`。遇到匹配的 ask 规则或 `suppressAlwaysAllowRule` 时去掉可持久化选项。`defaultToNo` 可把拒绝排到第一位。V 7498–7552，`permissions/presentation.js` 36–85、`permissions/options.js` 5–71、`tool-calls/renderer.js` 198–218。 | 不凭选项次序决定。允许布尔 `replace_all` 仅限带文件名和新旧字符串的编辑。对 Write 识别文本别名。额外路径、受保护文件、未知参数、命令、截断、目录链接、硬链接、越界或无法确认时均询问。 |
@@ -58,6 +58,21 @@
 | Claude 特殊选择 | 退出计划可给 `exit-plan-default`「Yes, manually approve edits」为 allow_once，另外可有自动、跳过或接受编辑等 allow_always。拒绝可中断本轮。Skill 有只匹配该项和前缀两种选择。 | `permissions/options/tools.js` 19–78、`permissions/effects.js` 86–97，V 7578–7592。 |
 
 **“本次任务都允许”** 是 OliverCode 的 `all` 档。[调度器](../packages/engine/src/scheduler.ts)对每个送来的请求选第一个 `kind=allow_once`，不自动选 `allow_always`。没有单次选择时仍交给用户。没有一个跨两家的原生选项等价于这个档位。手选会话或持久选项后，调回 `ask` 也不能撤销厂商已经保存的规则。客户端只保存和返回请求原有的 ID、名称、种类及所选 ID。停止时给未决请求回 `outcome.outcome=cancelled`，不等同于用户点了某个名为 Cancel 的选项。
+
+### 三种会话模式
+
+第二批按同一锁文件在临时目录用 `pnpm install --frozen-lockfile --offline --ignore-scripts --ignore-workspace --no-optional` 取出两份公开发布包，只读下列 JS 文件。未运行转接器或 CLI。映射集中在 [config.ts](../packages/agents/src/config.ts)，[合成回放](../packages/testing-agent/test/modes.test.ts)用的是替代进程。
+
+| 会话 | Codex 2.18.0 | Claude Agent 0.120.1 |
+| --- | --- | --- |
+| 平时 | `mode=read-only`、`collaboration_mode=default`，客户端可逐次决定是否授权 | `mode=default` |
+| 先给方案 | `mode=read-only`、`collaboration_mode=plan` | `mode=plan` |
+| 旁边问 | `mode=read-only`、`collaboration_mode=default`，引擎拒绝写入和提权，不继承主任务会话 | 不支持。计划模式有自己的计划文件和退出流程，模式表里没有全程只读项 |
+
+- C 36615–36626、36678–36690、40810–40855、37417–37446、58377–58411、58458–58478、58928–58935、59116–59142 分别给出只读沙箱、逐轮权限、协作模式和初始选项的应用顺序。协作模式与权限相互独立，两项都要提交和检查。C 41691–41705、52508–52544、60597–60624、60760–60779 的实施请求携带 `rawInput.plan`，只有选择 `implement_plan` 才自动另起执行轮。本客户端选 `revise_plan`。
+- V 636–653、684–697、797–799、895–905，`session-mode.js` 122–137、196–245、370–412 给出会话建好后应用选项、实际模式回填和可选模式。`permissions/presentation.js` 28–32、57–66，`permissions/options/{tools.js,shared.js}` 第 42–78、1–11 行给出计划原文和 `exit-plan-*` 选项。选择 `reject` 会触发带 interrupt 的拒绝，见 `permissions/effects.js` 86–97、V 7578–7600、4760–4777。仅在本轮已拒绝这类申请后，将对应的 `cancelled` 视为交出方案。用户停止、进程异常、登录或额度错误仍优先。
+- C 51772–51806、51848–51860 公布 `goal`，解析首段文本的斜线命令并允许 `plan` 切换协作模式。引擎和 ACP 端都拒绝这两条原生命令，避免绕过目标上限和模式验证。
+- 客户端只为启动配置明确映射且 `session/options` 提供完整选择的模式声明能力。缺选项、重复 ID、回执不符、原生模式相互矛盾均拒绝发消息。普通设置看不到也改不了这些 ID。运行中收到不符的模式更新时，受限会话会关闭。真实沙箱、CLI 自行运行的钩子和第三方工具仍需实机验证，ACP 回执不能验证操作系统里发生的一切。
 
 ## 4. 提问和回答
 

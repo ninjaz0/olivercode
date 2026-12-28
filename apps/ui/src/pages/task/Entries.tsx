@@ -1,23 +1,24 @@
 import type { SnapshotProgress, Task, Turn } from "@olivercode/contracts";
-import { memo, useState } from "react";
-import Markdown from "react-markdown";
-import rehypeSanitize from "rehype-sanitize";
-import remarkGfm from "remark-gfm";
+import { useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import type { Panel } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
-import { useApp } from "../../app/store.ts";
+import { useApp, useStore } from "../../app/store.ts";
+import { branch } from "../../app/taskActions.ts";
+import { useAction } from "../../composer/actions.ts";
 import { DiffView } from "../../diff/DiffView.tsx";
 import { Button, Done, Icon, IconButton, LineCount, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
-import { useToast } from "../../kit/overlay.tsx";
 import { openPanel } from "./integrations.tsx";
 import { responseLabel, stepLabel } from "./label.ts";
+import { MarkdownText, useCopy } from "./MarkdownText.tsx";
 import { Tally } from "./Overview.tsx";
 import { PathLabel } from "./PathLabel.tsx";
 import { projectPath, relativeLabel } from "./path.ts";
+import { useReadAloud } from "./ReadAloud.tsx";
 import { Details, ResponseDetails } from "./Requests.tsx";
 import { visible } from "./schema.ts";
+import { askAbout, quote, workspaceReady } from "./side.ts";
 import { duration, t } from "./text.ts";
 import {
   counts,
@@ -25,64 +26,24 @@ import {
   type Message,
   type ResponseEntry,
   type Row,
-  safeUrl,
   type Tool,
 } from "./timeline.ts";
 
-const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
-  const { shell } = useClient();
-  const toast = useToast();
-  return (
-    <div className="say oc-say">
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        rehypePlugins={[rehypeSanitize]}
-        skipHtml
-        urlTransform={(url) => safeUrl(url) ?? ""}
-        components={{
-          a: ({ href, children }) => {
-            const url = href && safeUrl(href);
-            return url ? (
-              <button
-                className="bl oc-link"
-                type="button"
-                title={url}
-                onClick={() => void shell.openUrl({ url }).catch(() => toast(t.openFailed))}
-              >
-                {children}
-              </button>
-            ) : (
-              children
-            );
-          },
-          img: ({ alt }) => <>{alt}</>,
-          code: ({ children }) => <code className="m">{children}</code>,
-          h1: ({ children }) => <h3>{children}</h3>,
-          h2: ({ children }) => <h3>{children}</h3>,
-        }}
-      >
-        {text}
-      </Markdown>
-    </div>
-  );
-});
-export function useCopy() {
-  const toast = useToast();
-  return async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast(t.copied);
-    } catch {
-      toast(t.copyFailed);
-    }
-  };
-}
+export { useCopy } from "./MarkdownText.tsx";
 export interface EntryActions {
   workDir: string;
   open: (panel: Panel, path: string) => void;
   rewind: (message: Message) => void;
 }
-function Prompt({ entry, actions }: { entry: Message; actions: EntryActions }) {
+function Prompt({
+  entry,
+  actions,
+  canRewind,
+}: {
+  entry: Message;
+  actions: EntryActions;
+  canRewind: boolean;
+}) {
   const copy = useCopy();
   const attachments = entry.attachments?.map((file, i) => ({ file, key: `${entry.entryId}-${i}` }));
   return (
@@ -114,7 +75,7 @@ function Prompt({ entry, actions }: { entry: Message; actions: EntryActions }) {
       </div>
       <span className="hvb">
         <IconButton icon="copy" label={t.copy} size="sm" onClick={() => void copy(entry.text)} />
-        {entry.role === "user" && (
+        {canRewind && (
           <IconButton
             icon="undo"
             label={t.rewind}
@@ -263,11 +224,88 @@ function Writing({ entry, actions }: { entry: Tool; actions: EntryActions }) {
     </>
   );
 }
+function PlanBody({ markdown }: { markdown: string }) {
+  const copy = useCopy();
+  const count = markdown.match(/^\s*\d+[.)]\s+/gm)?.length;
+  return (
+    <div className="box oc-plan">
+      <div className="dh">
+        <span className="bl">
+          <Icon name="list" size="s" />
+        </span>
+        <b>{t.plan}</b>
+        {count && <span className="k3 n">{t.planCount(count)}</span>}
+        <span className="sp" />
+        <Button size="sm" onClick={() => void copy(markdown)}>
+          {t.copy}
+        </Button>
+      </div>
+      <MarkdownText text={markdown} />
+    </div>
+  );
+}
+function ReplyActions({
+  taskId,
+  entryId,
+  text,
+  save,
+}: {
+  taskId: string;
+  entryId: string;
+  text: string;
+  save?: () => void;
+}) {
+  const client = useClient();
+  const store = useStore();
+  const task = useApp((s) => s.tasks.get(taskId));
+  const side = useApp((s) => task && s.agents.get(task.agentId)?.status.capabilities.readOnly);
+  const { run, pending } = useAction();
+  const copy = useCopy();
+  const read = useReadAloud(() => text);
+  if (!task) return null;
+  const ready = workspaceReady(task) && task.box !== "archived";
+  return (
+    <>
+      <div className="acts">
+        <IconButton size="sm" label={t.copyReply} icon="copy" onClick={() => void copy(text)} />
+        {read.button}
+        {ready && side && (
+          <IconButton
+            size="sm"
+            label={t.sideAsk}
+            icon="msg"
+            onClick={() => askAbout(client, task, store.get().sides)}
+          />
+        )}
+        <IconButton
+          size="sm"
+          label={t.branch}
+          icon="fork"
+          disabled={pending}
+          onClick={() => void run(() => branch(client.engine, task, entryId))}
+        />
+        {save && <IconButton size="sm" label={t.tool} icon="spark" onClick={save} />}
+        {ready && (
+          <IconButton
+            size="sm"
+            className="oc-key-quote"
+            label={t.quote}
+            icon="quote"
+            onClick={() => quote(client, taskId, text)}
+          />
+        )}
+      </div>
+      {read.bar}
+    </>
+  );
+}
 export function EntryRow({
   row,
   actions,
   searching,
+  showActions,
 }: {
+  showActions: boolean;
   row: Row;
   actions: EntryActions;
   searching: boolean;
@@ -275,7 +313,7 @@ export function EntryRow({
   switch (row.kind) {
     case "message": {
       if (row.entry.role === "user" || row.entry.role === "steering")
-        return <Prompt entry={row.entry} actions={actions} />;
+        return <Prompt entry={row.entry} actions={actions} canRewind={row.canRewind} />;
       if (row.entry.role === "thought")
         return (
           <details className="oc-thought" open={searching || undefined}>
@@ -283,7 +321,14 @@ export function EntryRow({
             <MarkdownText text={row.text} />
           </details>
         );
-      return <MarkdownText text={row.text} />;
+      return (
+        <div className="oc-answer">
+          <MarkdownText text={row.text} />
+          {showActions && (
+            <ReplyActions taskId={row.entry.taskId} entryId={row.lastId} text={row.text} />
+          )}
+        </div>
+      );
     }
     case "file":
       return (
@@ -297,23 +342,20 @@ export function EntryRow({
     case "writing":
       return <Writing entry={row.entry} actions={actions} />;
     case "plan":
+      if (row.markdown?.trim()) return <PlanBody markdown={row.markdown} />;
       return (
         <div className="box oc-plan">
           <div className="dh">
             <Icon name="list" />
             <b>{t.steps}</b>
           </div>
-          {row.markdown ? (
-            <MarkdownText text={row.markdown} />
-          ) : (
-            <ol>
-              {row.steps.map((s, i) => (
-                <li key={JSON.stringify([s.content, i + 1])}>
-                  {relativeLabel(actions.workDir, s.content)}
-                </li>
-              ))}
-            </ol>
-          )}
+          <ol>
+            {row.steps.map((s, i) => (
+              <li key={JSON.stringify([s.content, i + 1])}>
+                {relativeLabel(actions.workDir, s.content)}
+              </li>
+            ))}
+          </ol>
         </div>
       );
     case "divider":
@@ -363,6 +405,7 @@ export interface FinishActions {
   save: () => void;
 }
 export function End({
+  answer,
   task,
   turn,
   actions,
@@ -373,18 +416,11 @@ export function End({
   task: Task;
   turn: Turn;
   actions: FinishActions;
+  answer?: Extract<Row, { kind: "message" }>;
   panel?: Panel;
   count: number;
   web: boolean;
 }) {
-  const copy = useCopy();
-  const entries = useApp((s) => s.details.get(task.taskId)?.entries);
-  function copyAnswer() {
-    const messages = entries?.flatMap((e) =>
-      e.turnId === turn.turnId && e.kind === "message" && e.role === "assistant" ? [e.text] : [],
-    );
-    if (messages?.length) void copy(messages.join(""));
-  }
   const open = (panel: Panel) => openPanel(task.taskId, panel);
   return (
     <>
@@ -436,10 +472,14 @@ export function End({
           </Button>
         )}
       </div>
-      <div className="acts">
-        <IconButton size="sm" label={t.copyReply} icon="copy" onClick={copyAnswer} />
-        <IconButton size="sm" label={t.tool} icon="spark" onClick={actions.save} />
-      </div>
+      {answer && (
+        <ReplyActions
+          taskId={task.taskId}
+          entryId={answer.lastId}
+          text={answer.text}
+          save={actions.save}
+        />
+      )}
     </>
   );
 }

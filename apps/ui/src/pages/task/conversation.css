@@ -216,3 +216,66 @@
     transform: translateX(200%);
   }
 }
+.oc-source {
+  flex: none;
+  padding: 5px 14px;
+  gap: 6px;
+  max-width: 100%;
+  align-self: flex-start;
+}
+.oc-plan .oc-say ol {
+  margin: 0 0 6px;
+  padding-left: 20px;
+}
+.oc-plan .oc-say li {
+  margin: 4px 0;
+}
+.oc-plan .oc-say ol + p {
+  color: var(--ink2);
+  margin: 0;
+}
+.oc-quote {
+  margin: 0;
+  border: 0;
+  gap: 2px;
+  padding: 4px;
+  animation: none;
+}
+.oc-quote .btn {
+  background: transparent;
+}
+.oc-quote .btn:hover {
+  background: var(--bg2);
+}
+.oc-answer {
+  position: relative;
+}
+/* Floats over the corner, so an answer between two steps leaves no empty line below it. */
+.oc-answer .acts {
+  position: absolute;
+  right: 0;
+  top: -12px;
+  z-index: 1;
+  margin: 0;
+  padding: 1px 3px;
+  border-radius: 14px;
+  background: var(--raise);
+  box-shadow: 0 0 0 1px var(--line);
+  opacity: 0;
+}
+.oc-answer:is(:hover, :focus-within) .acts {
+  opacity: 1;
+}
+.oc-task-head .tag {
+  flex: none;
+}
+.oc-task .acts .oc-key-quote:not(:focus-visible) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.oc-task .oc-goal {
+  white-space: normal;
+}

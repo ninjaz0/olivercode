@@ -9,6 +9,16 @@ export type FailureReason =
   | "billing_error"
   | "overloaded";
 
+export type AgentMode = "do" | "plan" | "readOnly";
+type NativeOptions = Record<string, string>;
+export interface SessionModes {
+  do: NativeOptions;
+  plan?: NativeOptions;
+  readOnly?: NativeOptions;
+  // Never offer a switch to implementation as an ordinary tool permission.
+  exit?: { allow: string[]; reject: string; interrupts?: boolean };
+}
+
 export interface Launch {
   id: string;
   // Only for AIs the user added.
@@ -16,8 +26,7 @@ export interface Launch {
   command: string;
   args?: string[];
   env?: Record<string, string>;
-  // Built-in adapters negotiate a manual mode independently of task policy.
-  permissionMode?: string;
+  modes?: SessionModes;
   loginMethods?: string[];
   failures?: { field: string; reasons: Record<string, FailureReason> };
   adapterVersion?: string;
@@ -31,7 +40,12 @@ export const codex = (cli: string, command = "codex-acp"): Launch => ({
   adapterVersion: "2.18.0",
   minimumCliVersion: "0.166.0",
   env: { CODEX_PATH: cli, INITIAL_AGENT_MODE: "read-only" },
-  permissionMode: "read-only",
+  modes: {
+    do: { mode: "read-only", collaboration_mode: "default" },
+    plan: { mode: "read-only", collaboration_mode: "plan" },
+    readOnly: { mode: "read-only", collaboration_mode: "default" },
+    exit: { allow: ["implement_plan"], reject: "revise_plan" },
+  },
   loginMethods: ["chat-gpt"],
   failures: {
     field: "codexErrorInfo",
@@ -54,7 +68,15 @@ export const claude = (cli: string, command = "claude-agent-acp"): Launch => ({
   adapterVersion: "0.120.1",
   minimumCliVersion: "2.1.327",
   env: { CLAUDE_CODE_EXECUTABLE: cli },
-  permissionMode: "default",
+  modes: {
+    do: { mode: "default" },
+    plan: { mode: "plan" },
+    exit: {
+      allow: ["exit-plan-default", "exit-plan-auto", "exit-plan-accept-edits", "exit-plan-bypass"],
+      reject: "reject",
+      interrupts: true,
+    },
+  },
   failures: {
     field: "errorKind",
     reasons: {

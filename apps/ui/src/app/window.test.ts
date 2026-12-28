@@ -78,6 +78,7 @@ function fixture(entries: Entry[]) {
   const state: AppState = {
     ready: true,
     tasks: new Map([[task.taskId, task]]),
+    sides: new Map(),
     groups: new Map(),
     agents: new Map(),
     projects: new Map(),

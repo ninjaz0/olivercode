@@ -29,7 +29,9 @@ import { useToast } from "../../kit/overlay.tsx";
 import { MiniTerminal, openPanel, PanelBody } from "./integrations.tsx";
 import { PathLabel } from "./PathLabel.tsx";
 import { displayPath, relativeLabel } from "./path.ts";
+import { SidePanel } from "./SidePanel.tsx";
 import { visible } from "./schema.ts";
+import { workspaceReady } from "./side.ts";
 import {
   changeNames,
   duration,
@@ -270,6 +272,7 @@ const labels: Record<Panel, string> = {
   web: t.preview,
   files: t.files,
   terminal: t.terminal,
+  side: t.side,
 };
 function Detail({
   task,
@@ -282,28 +285,42 @@ function Detail({
   path?: string;
   count: number;
 }) {
+  const side =
+    useApp((s) => s.agents.get(task.agentId)?.status.capabilities.readOnly) &&
+    workspaceReady(task) &&
+    task.box !== "archived";
   return (
     <section className="pn oc-detail">
       <div className="ph">
         <div className="tabs">
-          {(Object.keys(labels) as Panel[]).map((value) => (
-            <button
-              type="button"
-              key={value}
-              aria-pressed={value === panel}
-              onClick={() => {
-                if (value !== panel) openPanel(task.taskId, value);
-              }}
-            >
-              {labels[value]}
-              {value === "changes" && count > 0 && <span className="k3 n">{count}</span>}
-            </button>
-          ))}
+          {(Object.keys(labels) as Panel[])
+            .filter((value) => value !== "side" || side)
+            .map((value) => (
+              <button
+                type="button"
+                key={value}
+                aria-pressed={value === panel}
+                onClick={() => {
+                  if (value !== panel) openPanel(task.taskId, value);
+                }}
+              >
+                {labels[value]}
+                {value === "changes" && count > 0 && <span className="k3 n">{count}</span>}
+              </button>
+            ))}
         </div>
         <span className="sp" />
         <IconButton icon="x" label={t.collapse} onClick={() => openPanel(task.taskId)} />
       </div>
-      <PanelBody {...{ task, panel, path }} />
+      {panel === "side" ? (
+        side ? (
+          <SidePanel task={task} />
+        ) : (
+          <Empty>{words.unsupported}</Empty>
+        )
+      ) : (
+        <PanelBody {...{ task, panel, path }} />
+      )}
     </section>
   );
 }

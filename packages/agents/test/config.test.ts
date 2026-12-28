@@ -13,7 +13,12 @@ test("pinned adapters require manual permissions and supported sign-in methods",
     adapterVersion: "2.18.0",
     minimumCliVersion: "0.166.0",
     env: { CODEX_PATH: cli, INITIAL_AGENT_MODE: "read-only" },
-    permissionMode: "read-only",
+    modes: {
+      do: { mode: "read-only", collaboration_mode: "default" },
+      plan: { mode: "read-only", collaboration_mode: "plan" },
+      readOnly: { mode: "read-only", collaboration_mode: "default" },
+      exit: { allow: ["implement_plan"], reject: "revise_plan" },
+    },
     loginMethods: ["chat-gpt"],
   });
   const { failures: claudeErrors, ...second } = claude(cli);
@@ -24,7 +29,20 @@ test("pinned adapters require manual permissions and supported sign-in methods",
     adapterVersion: "0.120.1",
     minimumCliVersion: "2.1.327",
     env: { CLAUDE_CODE_EXECUTABLE: cli },
-    permissionMode: "default",
+    modes: {
+      do: { mode: "default" },
+      plan: { mode: "plan" },
+      exit: {
+        allow: [
+          "exit-plan-default",
+          "exit-plan-auto",
+          "exit-plan-accept-edits",
+          "exit-plan-bypass",
+        ],
+        reject: "reject",
+        interrupts: true,
+      },
+    },
   });
 });
 test("the Windows command interpreter is confined to batch launchers", () => {

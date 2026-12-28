@@ -52,6 +52,7 @@ export function truncate(ledger: Ledger, c: Rewind) {
   task.reason = last?.turn.reason;
   task.progress = undefined;
   task.summary = last?.summary;
+  task.nothingToReport = last?.turn.nothingToReport;
   task.pending = undefined;
   task.pendingUnclear = undefined;
   task.backingUp = undefined;

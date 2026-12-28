@@ -14,6 +14,7 @@ import { shortcutKeys } from "../../app/shortcuts.ts";
 import { useApp, useStore } from "../../app/store.ts";
 import { text } from "../../app/text.ts";
 import { Composer } from "../../composer/Composer.tsx";
+import { CopyPicker } from "../../composer/CopyPicker.tsx";
 import { Button, Icon, Key, Meter, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../../kit/overlay.tsx";
 import { checkProject, scratch } from "./NewProject.ts";
@@ -234,6 +235,7 @@ export default function NewPage({ mac = false }: { mac?: boolean }) {
               <Icon name="msg" size="s" />
               {text.noFolder}
             </button>
+            {projectDir && <CopyPicker key={projectDir} dir={projectDir} />}
             {busy && <Spinner />}
             <span className="sp" />
             {settings.sendKey === "enter" && (

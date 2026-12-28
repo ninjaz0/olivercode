@@ -1,6 +1,7 @@
 // App settings, one JSON file. Every field has a default, so an old or partial file still opens.
 import { z } from "zod";
 import { id, none, type ServiceDef } from "./service.ts";
+import { SpeechLanguage } from "./speech.ts";
 
 // ask: every edit and command. edit: edits inside the folder run, everything else asks.
 // auto: the adapter's own review decides what to ask. all: never ask.
@@ -48,6 +49,30 @@ export const AppSettings = z.object({
     })
     .prefault({}),
   autoResumeQuota: z.boolean().default(false),
+  copies: z
+    .object({
+      // Where new tasks work unless the user picks otherwise.
+      place: z.enum(["folder", "copy"]).default("folder"),
+      // Absent means OliverCode's own folder.
+      dir: id.optional(),
+      removeAfterDays: z.union([z.literal(0), z.literal(7), z.literal(30)]).default(0),
+      removeWithTask: z.boolean().default(true),
+    })
+    .prefault({}),
+  voice: z
+    .object({
+      input: z.boolean().default(true),
+      language: SpeechLanguage.default("auto"),
+      // Absent means the system's default microphone.
+      microphone: id.optional(),
+      words: z.array(z.string().min(1).max(40)).max(200).default([]),
+      folderWords: z.record(id, z.array(z.string().min(1).max(40)).max(200)).default({}),
+      dropFillers: z.boolean().default(true),
+      press: z.enum(["auto", "hold", "toggle"]).default("auto"),
+      reader: z.string().optional(),
+      rate: z.number().min(0.5).max(2).default(1),
+    })
+    .prefault({}),
   diff: z
     .object({
       layout: z.enum(["unified", "split"]).default("unified"),

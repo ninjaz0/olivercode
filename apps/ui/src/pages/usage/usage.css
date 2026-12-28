@@ -1,0 +1,119 @@
+.usage-page .pb {
+  padding: 16px 20px 26px;
+}
+.usage-page .stt b {
+  font-size: calc(22px * var(--scale));
+  overflow-wrap: anywhere;
+}
+.usage-note {
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--amberbg);
+  margin-bottom: 12px;
+}
+.usage-quotas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
+.usage-quotas .gp {
+  padding: 14px 16px;
+}
+.usage-quotas .f {
+  gap: 10px;
+}
+.usage-quotas .gp > div + div {
+  margin-top: 12px;
+}
+.usage-page .usage-meter b {
+  overflow-wrap: anywhere;
+}
+.usage-meter .k3 {
+  min-width: 84px;
+  text-align: right;
+  flex: none;
+}
+.usage-meter .bar {
+  margin-top: 6px;
+  height: 6px;
+  border-radius: 3px;
+}
+.usage-chart {
+  padding: 14px 16px 8px;
+  margin-top: 12px;
+}
+.usage-legend {
+  margin-bottom: 10px;
+  gap: 16px;
+}
+.usage-legend > .f {
+  gap: 6px;
+  min-width: 0;
+  max-width: 23%;
+}
+.usage-chart .cht {
+  --axis: calc(55px * var(--scale));
+  height: 216px;
+  padding-left: var(--axis);
+}
+.usage-chart .gr0 {
+  left: var(--axis);
+  height: 190px;
+}
+.usage-chart .cols {
+  margin: 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+}
+.usage-chart .cb0 > .stk {
+  height: 190px;
+}
+.usage-chart .cb0:focus-visible {
+  outline: 2px solid var(--blueink);
+  outline-offset: -1px;
+  background: var(--bluebg);
+}
+.usage-chart .gr0 u,
+.usage-chart .cb0 > span {
+  font-size: calc(11px * var(--scale));
+}
+.usage-tip {
+  position: absolute;
+  top: 6px;
+  width: 216px;
+  background: var(--raise);
+  box-shadow: var(--pop);
+  padding: 10px 14px;
+  border-radius: 12px;
+  pointer-events: none;
+  white-space: pre-line;
+  font-size: calc(12px * var(--scale));
+  overflow-wrap: anywhere;
+}
+.usage-models {
+  margin-top: 12px;
+}
+.usage-models .tb {
+  table-layout: fixed;
+}
+.usage-models th:first-child {
+  width: 32%;
+}
+.usage-models th:nth-child(3) {
+  width: 26%;
+}
+.usage-models .f {
+  gap: 8px;
+}
+.usage-models td:first-child .f {
+  gap: 10px;
+}
+.usage-models td {
+  overflow-wrap: anywhere;
+}
+.usage-explain {
+  margin-top: 8px;
+}

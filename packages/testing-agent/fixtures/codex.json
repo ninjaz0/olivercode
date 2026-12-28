@@ -155,6 +155,48 @@
     ]
   },
   "turns": {
+    "proposal": [
+      {
+        "update": {
+          "sessionUpdate": "plan_update",
+          "plan": {
+            "type": "markdown",
+            "planId": "proposal",
+            "content": "先检查文档，再修改标题。"
+          }
+        }
+      },
+      {
+        "permission": {
+          "toolCall": {
+            "toolCallId": "plan-review:proposal",
+            "title": "Implement this plan?",
+            "rawInput": {
+              "plan": "先检查文档，再修改标题。"
+            },
+            "kind": "switch_mode"
+          },
+          "options": [
+            {
+              "optionId": "implement_plan",
+              "name": "Yes",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "revise_plan",
+              "name": "No",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "revise_plan"
+      },
+      {
+        "result": {
+          "stopReason": "end_turn"
+        }
+      }
+    ],
     "edit": [
       {
         "update": {

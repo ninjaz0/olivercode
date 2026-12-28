@@ -21,6 +21,7 @@ export async function macApp(dist: string, out: string, version: string, icon: B
     CFBundleDisplayName: product,
     CFBundleExecutable: product,
     CFBundleIdentifier: bundle,
+    NSMicrophoneUsageDescription: "把你说的话在这台电脑上转成文字。录音不会保存或上传。",
     CFBundleIconFile: `${product}.icns`,
     CFBundleShortVersionString: version,
     CFBundleVersion: version,

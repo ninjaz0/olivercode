@@ -18,8 +18,9 @@ import { Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { End, type EntryActions, EntryRow, type FinishActions, Progress } from "./Entries.tsx";
 import { relativeLabel } from "./path.ts";
+import { SelectionBar } from "./SelectionBar.tsx";
 import { t } from "./text.ts";
-import { atBottom, locate, type Match, searchRows, timeline } from "./timeline.ts";
+import { atBottom, locate, type Match, proposal, searchRows, timeline } from "./timeline.ts";
 import "./conversation.css";
 
 type Target = { entryId?: string; find?: boolean };
@@ -249,9 +250,20 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
   function render(i: number) {
     const row = rows[i];
     if (!row) return null;
-    if (row.kind === "end" && turn && turn.turnId === row.turnId)
-      return <End {...{ task, turn, panel, count, web, actions }} />;
-    return <EntryRow row={row} actions={actions} searching={!!find} />;
+    if (row.kind === "end" && turn && turn.turnId === row.turnId) {
+      if (proposal(task, entries)) return null;
+      const previous = rows[i - 1];
+      const answer =
+        previous?.kind === "message" &&
+        previous.entry.role === "assistant" &&
+        previous.turnId === row.turnId
+          ? previous
+          : undefined;
+      return <End {...{ task, turn, panel, count, web, actions, answer }} />;
+    }
+    const beforeEnd =
+      rows[i + 1]?.kind === "end" && row.turnId === turn?.turnId && !proposal(task, entries);
+    return <EntryRow showActions={!beforeEnd} row={row} actions={actions} searching={!!find} />;
   }
   const writing = rows.at(-1)?.kind === "writing";
   return (
@@ -297,6 +309,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
           <IconButton label={t.close} icon="x" size="sm" onClick={close} />
         </div>
       )}
+      <SelectionBar task={task} view={scroller} />
       <div className="oc-history-frame">
         {prompts.length > 1 && (
           <div className="mm oc-jumps">

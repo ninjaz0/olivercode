@@ -11,6 +11,7 @@ export const text = {
   view: "查看",
   result: "看效果",
   approve: "等你同意",
+  plan: "方案写好了，等你看",
   answer: "等你回答",
   queued: "排队中",
   running: "正在做",

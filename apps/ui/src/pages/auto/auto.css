@@ -1,0 +1,146 @@
+.auto-page .tb th,
+.auto-page .none {
+  color: var(--ink2);
+}
+.auto-page .pb {
+  padding: 14px 16px;
+}
+.auto-page .tb {
+  table-layout: fixed;
+}
+.auto-page .tb th:first-child {
+  width: 31%;
+}
+.auto-page .tb th:nth-child(2) {
+  width: 17%;
+}
+.auto-page .tb th:nth-child(3) {
+  width: 14%;
+}
+.auto-page .tb th:last-child {
+  width: calc(176px + 22px * var(--scale));
+}
+.auto-page .tb td {
+  overflow-wrap: anywhere;
+  padding-block: 6px;
+}
+.auto-page .auto-job {
+  gap: 10px;
+}
+.auto-job :is(b, small) {
+  display: block;
+}
+.auto-job .rd {
+  white-space: normal;
+}
+.auto-page .auto-result {
+  gap: 6px;
+  max-width: 100%;
+}
+.auto-page button.auto-result:hover {
+  color: var(--blueink);
+}
+.auto-actions {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  gap: 6px;
+  justify-content: flex-end;
+  color: var(--ink);
+}
+.auto-actions:disabled {
+  opacity: 0.7;
+}
+.auto-page .auto-actions .btn {
+  min-width: calc(5em + 22px);
+}
+.auto-editor h3 {
+  margin: 0;
+}
+.auto-editor .auto-prompt {
+  margin: 12px 0;
+  width: 100%;
+  display: block;
+}
+.auto-editor .auto-name {
+  width: 100%;
+  margin-top: 12px;
+}
+.auto-editor .auto-tool {
+  padding: 12px 0;
+}
+.auto-tool > b {
+  display: block;
+  margin-bottom: 10px;
+}
+.auto-editor .auto-number {
+  width: 70px;
+}
+.auto-editor .auto-date {
+  width: 150px;
+}
+.auto-editor .auto-time {
+  width: 110px;
+}
+.auto-editor .auto-preview {
+  min-height: 34px;
+}
+.auto-editor .auto-preview .v {
+  gap: 6px 14px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.auto-preview time {
+  white-space: nowrap;
+}
+.auto-editor .auto-where .v {
+  max-width: 78%;
+}
+.auto-editor .auto-where label {
+  flex: 0 1 auto;
+  min-width: 0;
+  position: relative;
+}
+.auto-editor .auto-where label:last-child {
+  flex-shrink: 0;
+}
+.auto-where select {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.auto-editor .auto-where label:focus-within {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.auto-editor .auto-error {
+  margin-top: 10px;
+}
+.auto-editor,
+.auto-editor .sheet {
+  overflow-wrap: anywhere;
+}
+.auto-editor .fld::placeholder {
+  color: var(--ink2);
+}
+@media (width < 1260px) {
+  .auto-page .tb :is(th, td) {
+    padding-inline: 8px;
+  }
+  .auto-page .tb th:first-child {
+    width: 28%;
+  }
+  .auto-page .tb th:nth-child(2) {
+    width: 19%;
+  }
+  .auto-page .tb th:nth-child(3) {
+    width: auto;
+  }
+  .auto-page .tb th:last-child {
+    width: 182px;
+  }
+}

@@ -75,6 +75,28 @@ const configOptions: SessionConfigOption[] = [
     _meta: { example: "test" },
   },
 ];
+if (!script.basic && !script.noModes)
+  configOptions.push({
+    id: "mode",
+    type: "select",
+    category: "mode",
+    name: "工作方式",
+    currentValue: "manual",
+    options: [
+      { value: "manual", name: "平时" },
+      { value: "plan", name: "计划" },
+      { value: "read", name: "只读" },
+    ],
+  });
+function configure(entries?: { configId: string; value: string | boolean }[] | null) {
+  for (const { configId, value } of entries ?? []) {
+    const item = configOptions.find((o) => o.id === configId);
+    if (!item || typeof item.currentValue !== typeof value)
+      throw new RequestError(-32602, "unknown initial setting");
+    item.currentValue = configId === "mode" && script.ignoreMode ? "wrong" : value;
+    log(`initial ${configId} ${value}`);
+  }
+}
 let stopped = false;
 let reviewGate = Promise.withResolvers<void>();
 let reviewReturned: PromiseWithResolvers<void> | undefined;
@@ -105,7 +127,11 @@ const app = new AgentApp()
             loadSession: !resumeOnly,
             promptCapabilities: { image: true },
             quota: {},
-            sessionCapabilities: { fork: {}, options: {}, ...(resumeOnly ? { resume: {} } : {}) },
+            sessionCapabilities: {
+              ...(script.noFork ? {} : { fork: {} }),
+              options: {},
+              ...(resumeOnly ? { resume: {} } : {}),
+            },
             auth: { logout: {}, status: {} },
           },
       _meta: script.basic
@@ -155,13 +181,7 @@ const app = new AgentApp()
   )
   .onRequest("session/new", async ({ params, client, signal }) => {
     if (hangs("session/new", signal)) return forever();
-    for (const { configId, value } of params.configOptions ?? []) {
-      const item = configOptions.find((o) => o.id === configId);
-      if (!item || typeof item.currentValue !== typeof value)
-        throw new RequestError(-32602, "unknown initial setting");
-      item.currentValue = value;
-      log(`initial ${configId} ${value}`);
-    }
+    configure(params.configOptions);
     const sessionId = randomUUID();
     log(`new ${sessionId}`);
     if (script.compact)
@@ -186,6 +206,7 @@ const app = new AgentApp()
     if (hangs("session/resume", signal)) return forever();
     if (!readFileSync(logPath, "utf8").split("\n").includes(`new ${params.sessionId}`))
       throw new RequestError(-32002, "missing");
+    configure(params.configOptions);
     log(`resume ${params.sessionId}`);
     return { configOptions };
   })
@@ -194,6 +215,7 @@ const app = new AgentApp()
     const { sessionId } = params;
     if (!readFileSync(logPath, "utf8").split("\n").includes(`new ${sessionId}`))
       throw new RequestError(-32002, "missing");
+    configure(params.configOptions);
     log(`resume ${sessionId}`);
     await client.notify("session/update", {
       sessionId,
@@ -203,7 +225,9 @@ const app = new AgentApp()
   })
   .onRequest("session/fork", ({ params, signal }) => {
     if (hangs("session/fork", signal)) return forever();
-    if (params.cursorId !== "cursor-1") throw new RequestError(-32602, "cursor");
+    configure(params.configOptions);
+    if (script.refuseFork || params.cursorId !== "cursor-1")
+      throw new RequestError(-32602, "cursor");
     log(`fork ${params.sessionId}`);
     const sessionId = randomUUID();
     log(`new ${sessionId}`);
@@ -240,7 +264,10 @@ const app = new AgentApp()
       log(`compact ${sessionId}`);
     if (params.prompt.length > 1) log(`files ${JSON.stringify(params.prompt)}`);
     stopped = false;
-    for (const step of script.turns[index] ?? []) {
+    const mode = configOptions.find((o) => o.id === "mode")?.currentValue;
+    const special =
+      mode === "plan" ? script.planTurn : mode === "read" ? script.readTurn : undefined;
+    for (const step of special ?? script.turns[index] ?? []) {
       if (stopped) break;
       switch (step.op) {
         case "text":
@@ -248,9 +275,52 @@ const app = new AgentApp()
           await update({
             sessionUpdate: step.op === "text" ? "agent_message_chunk" : "agent_thought_chunk",
             content: { type: "text", text: step.text },
-            messageId: "m1",
+            messageId: step.messageId ?? "m1",
           });
           break;
+        case "modeDrift":
+          await update({ sessionUpdate: "current_mode_update", currentModeId: "wrong" });
+          break;
+        case "markdown":
+          await update({
+            sessionUpdate: "plan_update",
+            plan: { type: "markdown", planId: "proposal", content: step.text },
+          });
+          break;
+        case "exitPlan": {
+          const reply = await client.request("session/request_permission", {
+            sessionId,
+            toolCall: {
+              toolCallId: "implementation",
+              title: "开始做？",
+              kind: "switch_mode",
+              rawInput: { plan: step.text },
+            },
+            options: [
+              { optionId: "start-work", kind: "allow_once", name: "开始做" },
+              { optionId: "keep-plan", kind: "reject_once", name: "保留方案" },
+            ],
+          });
+          log(`exit ${JSON.stringify(reply.outcome)}`);
+          if (reply.outcome.outcome !== "selected" || reply.outcome.optionId !== "start-work")
+            return { stopReason: "end_turn" };
+          break;
+        }
+        case "marker": {
+          const first = params.prompt[0];
+          const nonce =
+            first?.type === "text" && /本轮识别码 ([0-9a-f]{32})\n/.exec(first.text)?.[1];
+          if (!nonce) throw new Error("expected turn id");
+          const token = `[[OC:${nonce}:${step.value}]]`;
+          const sample = step.quote ? `例如\n\x60\x60\x60\n${token}\n\x60\x60\x60` : token;
+          for (const text of sample)
+            await update({
+              sessionUpdate: step.thought ? "agent_thought_chunk" : "agent_message_chunk",
+              content: { type: "text", text },
+              messageId: "marker",
+            });
+          break;
+        }
         case "echo": {
           const first = params.prompt[0];
           if (first?.type === "text")
@@ -295,7 +365,7 @@ const app = new AgentApp()
         case "tool":
           await update({
             sessionUpdate: "tool_call",
-            toolCallId: "tool",
+            toolCallId: step.toolId ?? "tool",
             title: "写文件",
             rawInput: step.input,
             ...(step.details
@@ -313,6 +383,8 @@ const app = new AgentApp()
         case "write": {
           if (!step.name || /[\\/:]/.test(step.name) || /^\.git$/i.test(step.name))
             throw new Error("invalid_filename");
+          const mode = configOptions.find((o) => o.id === "mode")?.currentValue;
+          if (mode && mode !== "manual") throw new RequestError(-32603, "read only");
           const path = join(process.cwd(), step.name);
           const current = lstatSync(path, { throwIfNoEntry: false });
           if (current && (!current.isFile() || current.nlink !== 1)) throw new Error("unsafe_file");
@@ -348,7 +420,9 @@ const app = new AgentApp()
             },
             options: [
               { optionId: "allow:1", name: "仅这一次", kind: "allow_once" },
-              { optionId: "deny", name: "不要", kind: "reject_once" },
+              ...(step.noReject
+                ? []
+                : [{ optionId: "deny", name: "不要", kind: "reject_once" as const }]),
             ],
           });
           log(`permission ${JSON.stringify(response.outcome)}`);
@@ -358,6 +432,7 @@ const app = new AgentApp()
             reviewGate.resolve();
             await waitForReview();
           }
+          if (step.keepGoing) break;
           if (response.outcome.outcome === "cancelled") return { stopReason: "cancelled" };
           if (response.outcome.optionId !== "allow:1") return { stopReason: "end_turn" };
           break;

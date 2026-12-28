@@ -38,6 +38,7 @@ export const sections = {
   diff: "看改动",
   proj: "文件夹",
   ai: "AI",
+  voice: "语音",
   arc: "存档",
   mnt: "维护",
   about: "关于",

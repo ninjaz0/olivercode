@@ -19,7 +19,7 @@ export function counts(tasks: ReadonlyMap<string, Task>) {
     if (isWaiting(t)) waiting.push(t);
     if (t.state === "running") running++;
     if (t.state === "queued") queued++;
-    if (t.state === "completed") done++;
+    if (t.state === "completed" && !isWaiting(t)) done++;
   }
   return { waiting, running, queued, done };
 }
@@ -37,7 +37,8 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
   const [anchor, setAnchor] = useState<Anchor>();
   const { running, queued, waiting, done } = counts(useApp((s) => s.tasks));
   const simulated = useApp((s) => s.agents.has("test"));
-  const tab = page === "board" || page === "tools" ? page : "task";
+  const outsideTabs = page === "auto" || page === "usage";
+  const tab = page === "board" || page === "tools" || outsideTabs ? page : "task";
   const welcome = page === "welcome";
   const waitLabel = text.waitingCount(waiting.length);
   return (
@@ -74,7 +75,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
             }}
           />
         ) : (
-          (page === "new" || page === "task") && (
+          (page === "new" || page === "task" || outsideTabs) && (
             <IconButton
               icon="side"
               label={side ? text.sideClose : text.sideOpen}

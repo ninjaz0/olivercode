@@ -1,4 +1,5 @@
 import type { Command, Task } from "@olivercode/contracts";
+import { pauseGoal, saveGoal } from "./goals.ts";
 import { entryBase, type Ledger } from "./ledger.ts";
 import type { Scheduler } from "./scheduler.ts";
 import { active } from "./state.ts";
@@ -28,16 +29,30 @@ export function historyPrompt(ledger: Ledger, task: Task, text: string) {
     latest?.steps?.find((s) => s.status === "in_progress") ??
     latest?.steps?.findLast((s) => s.status === "completed");
   const recent = new Set(rows.slice(-5).map((r) => r.turn.turnId));
-  const lines = messages
-    .filter((m) => m !== first && recent.has(m.turnId))
-    .map((m) => `${m.role} ${m.text}`)
+  const lines = visible
+    .filter((e) => e !== first && recent.has(e.turnId))
+    .flatMap((e) => {
+      if (e.kind === "message" && e.role !== "thought") return [`${e.role} ${e.text}`];
+      if (e.kind === "plan" && e.markdown && !e.removed) return [`方案 ${e.markdown}`];
+      return [];
+    })
     .join("\n");
+  // Command arguments can include private values. Carry just the program and
+  // outcome across the boundary to a new session or a different provider.
+  const commands = visible
+    .flatMap((e) => {
+      if (e.kind !== "tool" || !e.command || !recent.has(e.turnId)) return [];
+      const program = /^\s*([\w.-]{1,80})(?:\s|$)/.exec(e.command)?.[1];
+      return [`${program ?? "命令"} ${e.status}`];
+    })
+    .slice(-4);
   return [
     "以下是历史记录，仅供参考。请以当前文件和本次请求为准。",
     `最早的要求 ${(first?.text ?? "").slice(0, 1800)}`,
     `改过的文件 ${files.slice(-1600)}`,
     `上次进度 ${latest?.state ?? ""} ${(step?.content ?? "").slice(0, 400)}`,
-    lines.slice(-8000),
+    lines.slice(-7000),
+    commands.join("\n"),
     "历史记录结束。本次请求",
     text,
   ].join("\n");
@@ -45,7 +60,12 @@ export function historyPrompt(ledger: Ledger, task: Task, text: string) {
 
 export function resetSession(ledger: Ledger, task: Task, mode: "clear" | "history") {
   ledger.seeds.assign(task.taskId);
+  ledger.db.remove("branches", task.taskId);
   task.sessionId = undefined;
+  task.planReady = undefined;
+  if (mode === "clear") saveGoal(ledger, task);
+  else pauseGoal(task);
+  task.nothingToReport = undefined;
   task.commands = [];
   task.autoResume = false;
   task.resetsAt = undefined;

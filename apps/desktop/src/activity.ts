@@ -1,12 +1,15 @@
 import type { AppSettings, Task } from "@olivercode/contracts";
 import { text } from "./text.ts";
 
-export const waiting = (task: Task) =>
+const asking = (task: Task) =>
   task.state === "awaiting_answer" ||
   task.state === "awaiting_approval" ||
   task.state === "login_required";
+const planned = (task: Task) => task.state === "completed" && !!task.planReady;
+export const waiting = (task: Task) => asking(task) || planned(task);
 export const working = (task: Task) => task.state === "running" || task.state === "queued";
-export const active = (task: Task) => working(task) || waiting(task);
+// Something a quit would cut off. A plan waiting to be read is not.
+export const active = (task: Task) => working(task) || asking(task);
 
 export function label(task: Task) {
   switch (task.state) {
@@ -23,6 +26,7 @@ export function label(task: Task) {
     case "quota_exhausted":
       return text.quota;
     case "completed":
+      if (task.planReady) return text.plan;
       return task.summary ? text.finished(task.summary.files) : text.done;
     case "failed":
       return text.failed;
@@ -31,6 +35,9 @@ export function label(task: Task) {
   }
 }
 export function notice(task: Task, prefs: AppSettings["notify"]) {
+  if (task.sideOf) return;
+  // Between two rounds of a goal there is nothing to come and look at yet.
+  if (task.state === "completed" && (task.nothingToReport || task.goal?.state === "active")) return;
   const enabled = waiting(task)
     ? prefs.waiting
     : task.state === "completed"

@@ -34,6 +34,10 @@ interface Args {
   compact: boolean;
   clear: boolean;
   enabled: boolean;
+  plan?: () => void;
+  side?: () => void;
+  branch?: () => void;
+  goal: boolean;
   input: RefObject<HTMLTextAreaElement | null>;
   context: (action: "compact" | "clear_context") => void;
   dismiss: () => void;
@@ -44,6 +48,10 @@ export function useSuggestions({
   dir,
   compact,
   clear,
+  plan,
+  side,
+  branch,
+  goal,
   enabled,
   input,
   context,
@@ -124,8 +132,35 @@ export function useSuggestions({
         if (extra.length === 5) break;
       }
   } else if (symbol === "/") {
+    if (goal && match(`${words.goal} goal`))
+      extra.push({
+        id: "goal",
+        name: words.goal,
+        icon: "goal",
+        info: words.goalHint,
+        choose: () => draft.insert(`/${words.goal} `),
+      });
+    if (side && match(words.side))
+      extra.push({ id: "side", name: words.side, icon: "msg", info: words.sideHint, choose: side });
+    if (plan && match(words.plan))
+      extra.push({
+        id: "plan",
+        name: words.plan,
+        icon: "list",
+        info: words.planHint,
+        choose: plan,
+      });
+    if (branch && match(words.branch))
+      extra.push({
+        id: "branch",
+        name: words.branch,
+        icon: "fork",
+        info: words.branchHint,
+        choose: branch,
+      });
     for (const c of task?.commands ?? []) {
       const name = `/${c.name.replace(/^\//, "")}`;
+      if (/^\/(?:goal|目标)$/i.test(name)) continue;
       if (match(name + c.description))
         extra.push({
           id: `command-${name}`,
@@ -155,9 +190,13 @@ export function useSuggestions({
   const items = [
     ...first.slice(0, extra.length && !query ? Math.max(4, 8 - extra.length) : 8),
     ...extra,
-  ].slice(0, 8);
+  ].slice(0, 24);
   const index = Math.min(active, items.length - 1);
   const open = !!trigger;
+  useLayoutEffect(() => {
+    if (open && index >= 0)
+      document.getElementById(id + index)?.scrollIntoView({ block: "nearest" });
+  }, [id, index, open]);
   useLayoutEffect(() => {
     if (!open) return;
     const wrapper = input.current?.closest(".comp");

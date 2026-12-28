@@ -106,6 +106,17 @@ export function validPath(path: string, platform: NodeJS.Platform = process.plat
             !/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\.|$)/i.test(p))),
     );
 }
+export function localLink(root: string, local: string, target: Buffer) {
+  const path = target.toString();
+  return (
+    !host.windows &&
+    Buffer.from(path).equals(target) &&
+    !isAbsolute(path) &&
+    !path.split(/[\\/]/).some(isGit) &&
+    inside(root, resolve(dirname(local), path))
+  );
+}
+
 export function inside(parent: string, child: string) {
   const rel = relative(parent, child);
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);

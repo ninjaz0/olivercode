@@ -7,7 +7,7 @@ import { useClient } from "./client.tsx";
 import { failure } from "./commands.ts";
 import { folderName, folders, pathKey } from "./list.ts";
 import { currentRoute, go } from "./route.ts";
-import { agentIcon, composing, useSave } from "./shared.tsx";
+import { agentIcon, agentName, composing, useSave } from "./shared.tsx";
 import { type ShortcutId, shortcutKeys } from "./shortcuts.ts";
 import { type AppState, useApp, useStore } from "./store.ts";
 import { text } from "./text.ts";
@@ -26,15 +26,20 @@ async function findFiles(
   const hits: FileHit[] = [];
   const tasks = new Map<string, string>();
   for (const t of state.tasks.values())
-    if (t.box !== "archived") tasks.set(pathKey(t.projectDir), t.taskId);
+    if (t.box !== "archived" && t.workspace.kind === "folder")
+      tasks.set(pathKey(t.projectDir), t.taskId);
   const route = currentRoute();
   const current = route.page === "task" ? state.tasks.get(route.taskId) : undefined;
-  if (current) tasks.set(pathKey(current.projectDir), current.taskId);
+  if (current) tasks.set(pathKey(current.workDir), current.taskId);
   const dirs = folders(state).filter((d) => d.trusted);
+  if (
+    current?.workspace.kind === "copy" &&
+    current.workspace.state === "ready" &&
+    dirs.some((d) => pathKey(d.path) === pathKey(current.projectDir))
+  )
+    dirs.unshift({ path: current.workDir, trusted: true, pinned: false, at: current.updatedAt });
   if (current)
-    dirs.sort(
-      (a, b) => Number(b.path === current.projectDir) - Number(a.path === current.projectDir),
-    );
+    dirs.sort((a, b) => Number(b.path === current.workDir) - Number(a.path === current.workDir));
   let failed = false;
   // Bound disk reads even with hundreds of projects. Only explicit trust grants file search.
   for (let i = 0; i < dirs.length && hits.length < 6 && !cancelled(); i += 3) {
@@ -151,6 +156,17 @@ export function Search({
   const list = useRef<HTMLDivElement>(null);
   const rows: Result[] = [];
   const seen = new Set<string>();
+  function context(id: string) {
+    const task = tasks.get(id);
+    if (!task) return "";
+    return [
+      task.planReady && text.planReady,
+      task.batchId && text.batchHint(task.batchId),
+      task.batchId && agentName(task.agentId),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  }
   function taskRow(id: string) {
     const task = tasks.get(id);
     if (!task || seen.has(id) || seen.size >= (query ? 8 : 5)) return;
@@ -160,24 +176,28 @@ export function Search({
       key: `task-${id}`,
       title: task.title || text.untitled,
       icon: agentIcon(task.agentId),
-      hint: folderName(task.projectDir),
+      hint: [context(id), folderName(task.projectDir)].filter(Boolean).join(" · "),
       run: () => go({ page: "task", taskId: id }),
     });
   }
   for (const t of [...tasks.values()].sort((a, b) => b.updatedAt - a.updatedAt)) {
-    if ((query || t.box === "active") && includes(t.title + t.projectDir, query)) taskRow(t.taskId);
+    if (
+      (query || t.box === "active") &&
+      includes(t.title + t.projectDir + context(t.taskId), query)
+    )
+      taskRow(t.taskId);
     if (seen.size >= (query ? 8 : 5)) break;
   }
   for (const hit of remote?.hits ?? []) if (!hit.entryId) taskRow(hit.taskId);
   for (const { taskId, entryId, title, snippet } of remote?.hits
-    .filter((h) => h.entryId)
+    .filter((h) => h.entryId && tasks.has(h.taskId))
     .slice(0, 8) ?? []) {
     rows.push({
       section: text.conversation,
       key: JSON.stringify([taskId, entryId]),
       icon: "msg",
       title: snippet || title,
-      hint: title,
+      hint: [context(taskId), title].filter(Boolean).join(" · "),
       run: () => go({ page: "task", taskId, entryId }),
     });
   }

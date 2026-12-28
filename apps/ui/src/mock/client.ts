@@ -2,8 +2,10 @@ import { type AppClient, AppSettings } from "@olivercode/contracts";
 import { go, type Panel, type Route } from "../app/route.ts";
 import { MockEngine } from "./engine.ts";
 import { filesMock } from "./files.ts";
+import { schedulesMock } from "./schedules.ts";
 import { setupMock } from "./setup.ts";
 import { shellMock } from "./shell.ts";
+import { speechMock } from "./speech.ts";
 import { terminalMock } from "./terminal.ts";
 import { toolsMock } from "./tools.ts";
 
@@ -54,6 +56,12 @@ export function sceneRoute(scene: string): Route | undefined {
   if (scene === "slash") return { page: "new", text: "/" };
   if (["empty", "new", "trust", "popai", "imp"].includes(scene)) return { page: "new" };
   if (["board", "board3", "boardnew", "boardempty"].includes(scene)) return { page: "board" };
+  if (scene === "auto" || scene === "jobed") return { page: "auto" };
+  if (scene === "use" || scene === "uset" || scene === "usel")
+    return {
+      page: "usage",
+      tab: scene === "use" ? "cost" : scene === "uset" ? "tokens" : "quota",
+    };
   if (["tools", "toolp", "tooled", "toolnew", "timp", "timp2"].includes(scene))
     return { page: "tools" };
   if (/^s(ai|aic|gen|look|perm|back|keys|about|find|_\w+)$/.test(scene) || scene === "addai") {
@@ -112,6 +120,8 @@ export function createMockClient(): AppClient {
     terminal,
     tools: toolsMock(),
     setup: setupMock(),
+    schedules: schedulesMock(),
+    speech: speechMock(),
     shell: shellMock(terminal.openLoginLink),
     settings: {
       get: async () => structuredClone(settings),

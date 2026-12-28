@@ -47,6 +47,7 @@ const configure = (
 ) => {
   log(`${method} mode=${entries?.find((e) => e.configId === "mode")?.value}`);
   for (const { configId, value } of entries ?? []) {
+    if (configId === "collaboration_mode") log(`${method} collaboration=${value}`);
     const option = configOptions.find((o) => o.id === configId);
     if (option && override !== "ignore") option.currentValue = value;
   }

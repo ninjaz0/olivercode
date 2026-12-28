@@ -8,6 +8,7 @@ import { copyAdapters } from "./adapters.ts";
 import { installGit, target } from "./git.ts";
 import { icons } from "./icons.ts";
 import { macApp, windowsApp } from "./platform.ts";
+import { speechLicenses } from "./speech.ts";
 
 const platform = target();
 const mac = platform !== "windows-x64";
@@ -56,6 +57,7 @@ try {
   if (digest !== "f46c6b7a553b2b7face7154b9651c303bc47cc5dcea9f7d31316d3383cdf8be4")
     throw new Error("node-pty 1.1.0 缺少 ConPTY 补丁，请按锁文件重新安装依赖。");
   await copyAdapters(join(dist, "adapters"), join(app, "adapters"));
+  await speechLicenses(stage, join(release, ".cache", "speech"), app);
   const git = join(app, "git");
   await installGit(stage, join(release, ".cache"), git, platform);
   const report = execFileSync(join(git, "bin", mac ? "git" : "git.exe"), ["--version"], {

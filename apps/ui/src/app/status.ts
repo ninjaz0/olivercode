@@ -5,9 +5,12 @@ import { relativeLabel } from "../pages/task/path.ts";
 import { text } from "./text.ts";
 
 export type Tone = "run" | "wait" | "done" | "idle" | "bad";
-export const isWaiting = (t: Task) =>
+const asking = (t: Task) =>
   t.state === "awaiting_approval" || t.state === "awaiting_answer" || t.state === "login_required";
-export const isBusy = (t: Task) => t.state === "running" || t.state === "queued" || isWaiting(t);
+// A finished plan waits for the user, but nothing is running that a quit could cut off.
+export const hasPlan = (t: Task) => t.state === "completed" && !!t.planReady;
+export const isWaiting = (t: Task) => asking(t) || hasPlan(t);
+export const isBusy = (t: Task) => t.state === "running" || t.state === "queued" || asking(t);
 
 export function taskFailure(reason?: string) {
   const f = text.failure;
@@ -53,6 +56,10 @@ function summary(task: Task, label: string) {
   return [dir.slice(0, 6).join(""), "…", name.slice(-12).join("")].join("");
 }
 export function statusOf(t: Task): { tone: Tone; text: string } {
+  if (t.workspace.kind === "copy") {
+    if (t.workspace.state === "preparing") return { tone: "run", text: text.copying };
+    if (t.workspace.state !== "ready") return { tone: "bad", text: text.copyMissing };
+  }
   if (t.folderMissing) return { tone: "bad", text: text.folderMissing };
   switch (t.state) {
     case "running":
@@ -78,6 +85,7 @@ export function statusOf(t: Task): { tone: Tone; text: string } {
     case "login_required":
       return { tone: "wait", text: text.login };
     case "completed":
+      if (t.planReady) return { tone: "wait", text: text.planReady };
       return { tone: "done", text: t.summary ? text.files(t.summary.files) : text.completed };
     case "stopped":
       return { tone: "idle", text: text.halted };

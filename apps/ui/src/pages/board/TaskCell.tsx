@@ -7,6 +7,7 @@ import { useSettings } from "../../app/settings.tsx";
 import { agentIcon, TaskTime } from "../../app/shared.tsx";
 import { isWaiting, statusOf, taskFailure } from "../../app/status.ts";
 import { useApp } from "../../app/store.ts";
+import { text as appText } from "../../app/text.ts";
 import { clock as timeOf } from "../../app/time.ts";
 import {
   Button,
@@ -31,7 +32,10 @@ import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { baseName, issue } from "../settings/operations.ts";
 import { shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
+import { PlanActions } from "../task/PlanActions.tsx";
 import { relativeLabel } from "../task/path.ts";
+import { t as taskText } from "../task/text.ts";
+import { proposal } from "../task/timeline.ts";
 import { Activity } from "./Activity.tsx";
 import { ApprovalActions } from "./Approval.tsx";
 import { type PendingEntry, pendingEntry } from "./model.ts";
@@ -212,10 +216,20 @@ const Footer = memo(function Footer({
   const { taskId, state, summary } = task;
   const ahead = useApp((s) => (task.waitingFor ? s.tasks.get(task.waitingFor)?.title : undefined));
   const reset = useQuotaReset(task);
+  const plan = useApp((s) => proposal(task, s.details.get(taskId)?.entries));
+  const canPlan = useApp((s) => s.agents.get(task.agentId)?.status.capabilities.plan);
   const stop = state === "running" || state === "queued";
   const { busy, run } = useAction(task, stop ? t.stopFailed : t.resumeFailed);
   const open = () => go({ page: "task", taskId });
   const failure = state === "failed" && taskFailure(task.reason);
+  if (plan && canPlan && !blocked && !task.folderMissing)
+    return (
+      <>
+        <b className="am el">{taskText.planReady}</b>
+        <span className="sp" />
+        <PlanActions task={task} where="cell" />
+      </>
+    );
   if (
     task.folderMissing ||
     (isWaiting(task) && (!entry || blocked)) ||
@@ -255,7 +269,12 @@ const Footer = memo(function Footer({
     );
   return (
     <>
-      {state === "running" ? (
+      {task.workspace.kind === "copy" && task.workspace.state === "preparing" ? (
+        <span className="f k2">
+          <Spinner />
+          {taskText.copying}
+        </span>
+      ) : state === "running" ? (
         <Progress task={task} turn={turn} />
       ) : state === "queued" ? (
         <>
@@ -316,7 +335,15 @@ export const TaskCell = memo(function TaskCell({
           onClick={() => go({ page: "task", taskId })}
         >
           <b className="el">{relativeLabel(task.workDir, task.title || shared.untitled)}</b>
-          <span className="el k3 t12">{baseName(task.projectDir)}</span>
+          <span className="el k3 t12">
+            {task.batchId && (
+              <span className="bl">
+                {appText.batchHint(task.batchId)} · {agentName(task.agentId)} ·{" "}
+              </span>
+            )}
+            {baseName(task.projectDir)}
+            {task.workspace.kind === "copy" && ` · ${taskText.copyTag}`}
+          </span>
         </button>
         <span className="sp" />
         <Badge task={task} />

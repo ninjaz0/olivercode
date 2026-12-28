@@ -103,3 +103,30 @@ test("approval notifications only lead to view, regardless of tool text", () => 
   assert.equal(active({ ...task, state: "login_required" }), true);
   assert.equal(active({ ...task, state: "completed" }), false);
 });
+test("a plan waits for the user, side questions and empty reports stay quiet", () => {
+  const task = Task.parse({
+    taskId: "t",
+    projectDir: "/p",
+    workDir: "/p",
+    title: "记账",
+    agentId: "test",
+    state: "completed",
+    turnId: "u",
+    quota: { kind: "unknown" },
+    createdAt: 0,
+    updatedAt: 0,
+  });
+  const prefs = AppSettings.parse({}).notify;
+  const planned = { ...task, planReady: "e" };
+  assert.equal(waiting(planned), true);
+  assert.equal(active(planned), false);
+  assert.equal(notice(planned, prefs)?.body, "方案写好了，等你看");
+  assert.equal(notice(planned, { ...prefs, waiting: false }), undefined);
+  assert.equal(notice({ ...task, sideOf: "other" }, prefs), undefined);
+  assert.equal(notice({ ...task, nothingToReport: true }, prefs), undefined);
+  assert.notEqual(notice({ ...task, state: "failed", nothingToReport: true }, prefs), undefined);
+  const goal = { text: "没有坏链接", round: 1, maxRounds: 10, state: "active" as const };
+  assert.equal(notice({ ...task, goal }, prefs), undefined);
+  assert.notEqual(notice({ ...task, goal: { ...goal, state: "met" } }, prefs), undefined);
+  assert.notEqual(notice({ ...task, state: "awaiting_approval", goal }, prefs), undefined);
+});

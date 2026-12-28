@@ -213,7 +213,10 @@ export class ObjectStore {
         for (const id of ids) yield `delete refs/heads/snapshot-${id}\n`;
       })(),
     );
-    await this.run(["-c", "gc.autoDetach=false", "gc", "--quiet", "--prune=now"]);
+    // Only this private object database is maintained. Do not start Git's
+    // repository-wide housekeeping or its background processes.
+    await this.run(["repack", "-Adq"]);
+    await this.run(["prune", "--expire=now"]);
   }
   blob(oid: string) {
     if (!/^[a-f0-9]{40}$/.test(oid)) throw new Error("invalid_blob");

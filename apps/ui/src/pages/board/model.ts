@@ -61,7 +61,7 @@ export function boardGroups(
     hidden: active.filter((task) => !selected.has(task.taskId)),
     waiting: active.filter(isWaiting),
     next: active.filter((task) => task.state === "queued"),
-    done: active.filter((task) => task.state === "completed"),
+    done: active.filter((task) => task.state === "completed" && !isWaiting(task)),
   };
 }
 

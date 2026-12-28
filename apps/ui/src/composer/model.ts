@@ -81,6 +81,12 @@ export function mockScene(client: AppClient) {
   const engine = client.engine;
   return "scene" in engine && typeof engine.scene === "string" ? engine.scene : undefined;
 }
+const opened = new WeakSet<AppClient>();
+export function firstMockMenu(client: AppClient) {
+  if (opened.has(client)) return false;
+  opened.add(client);
+  return true;
+}
 export function triggerAt(text: string, cursor: number) {
   const start = text.slice(0, cursor);
   const m = /(?:^|\s)([@/])([^@/\s]*)$/u.exec(start);

@@ -1,13 +1,16 @@
 // Which page is open. Kept outside React so notifications and shortcuts can change it too.
 import { useSyncExternalStore } from "react";
 
-export type Panel = "changes" | "web" | "files" | "terminal";
+export type Panel = "changes" | "web" | "files" | "terminal" | "side";
 export type Route =
   | { page: "welcome" }
   | { page: "new"; projectDir?: string; text?: string; scratch?: boolean }
   | { page: "task"; taskId: string; panel?: Panel; path?: string; entryId?: string; find?: boolean }
-  | { page: "board" }
+  | { page: "board"; notice?: string }
   | { page: "tools"; toolId?: string }
+  // `editId` opens the editor of one schedule. `toolId` starts a new one from a tool.
+  | { page: "auto"; editId?: string; toolId?: string }
+  | { page: "usage"; tab?: "cost" | "tokens" | "quota" }
   | { page: "settings"; section?: string };
 let route: Route = { page: "new" };
 const listeners = new Set<() => void>();

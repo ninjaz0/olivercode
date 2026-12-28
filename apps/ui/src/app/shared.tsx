@@ -63,6 +63,11 @@ export function TaskStatus({ task }: { task: Task }) {
       ) : (
         <Icon name={task.state === "stopped" ? "stop" : "clock"} size="s" />
       )}
+      {task.batchId && (
+        <span className="bl n" title={text.batchHint(task.batchId)}>
+          {text.batchHint(task.batchId)}
+        </span>
+      )}
       <span className="el">{value}</span>
       <span className="sp" />
       {tone === "run" && task.progress && (

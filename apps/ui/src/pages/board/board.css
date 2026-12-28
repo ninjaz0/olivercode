@@ -317,3 +317,33 @@
 .board-review .btn.r:hover:enabled {
   opacity: 1;
 }
+.board-plan {
+  margin: -4px 0 10px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.win .board-plan .say {
+  color: var(--ink2);
+  font-size: calc(12px * var(--scale));
+  line-height: 1.6;
+}
+.board-plan ol {
+  margin: 0 0 6px;
+  padding-left: 18px;
+}
+.board-plan :is(pre, table) {
+  display: block;
+  overflow: auto;
+  max-width: 100%;
+}
+.board-plan .oc-link {
+  display: inline;
+  text-decoration: underline;
+}
+.board-notice {
+  margin: 6px 10px;
+  overflow-wrap: anywhere;
+  color: var(--amberink);
+  max-height: 28%;
+  overflow: auto;
+}

@@ -1,0 +1,56 @@
+import { memo } from "react";
+import Markdown from "react-markdown";
+import rehypeSanitize from "rehype-sanitize";
+import remarkGfm from "remark-gfm";
+import { useClient } from "../../app/client.tsx";
+import { useToast } from "../../kit/overlay.tsx";
+import { t } from "./text.ts";
+import { safeUrl } from "./timeline.ts";
+export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
+  const { shell } = useClient();
+  const toast = useToast();
+  return (
+    <div className="say oc-say">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeSanitize]}
+        skipHtml
+        urlTransform={(url) => safeUrl(url) ?? ""}
+        components={{
+          a: ({ href, children }) => {
+            const url = href && safeUrl(href);
+            return url ? (
+              <button
+                className="bl oc-link"
+                type="button"
+                title={url}
+                onClick={() => void shell.openUrl({ url }).catch(() => toast(t.openFailed))}
+              >
+                {children}
+              </button>
+            ) : (
+              children
+            );
+          },
+          img: ({ alt }) => <>{alt}</>,
+          code: ({ children }) => <code className="m">{children}</code>,
+          h1: ({ children }) => <h3>{children}</h3>,
+          h2: ({ children }) => <h3>{children}</h3>,
+        }}
+      >
+        {text}
+      </Markdown>
+    </div>
+  );
+});
+export function useCopy() {
+  const toast = useToast();
+  return async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(t.copied);
+    } catch {
+      toast(t.copyFailed);
+    }
+  };
+}

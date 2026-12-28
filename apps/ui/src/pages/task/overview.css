@@ -82,3 +82,63 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.oc-side-log {
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+.oc-side-log .me {
+  margin: 6px 0 10px;
+}
+.oc-side-log .me > div {
+  white-space: pre-wrap;
+}
+.oc-side-log .acts {
+  margin-bottom: 12px;
+  align-items: center;
+  gap: 6px;
+}
+.oc-side-input {
+  padding: 10px 12px 12px;
+}
+.oc-side-input .atts {
+  max-height: 90px;
+  overflow: auto;
+}
+.oc-side-input .att {
+  max-width: 100%;
+}
+.oc-side-input .dsp {
+  height: auto;
+  min-height: 42px;
+}
+.oc-side-input textarea {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  resize: none;
+  font: inherit;
+  font-size: calc(14px * var(--scale));
+  line-height: 1.5;
+  field-sizing: content;
+  max-height: 120px;
+  padding: 8px;
+  user-select: text;
+}
+.oc-side-threads select {
+  color: var(--ink2);
+  background: var(--bg2);
+  max-width: 65%;
+  border-radius: 10px;
+  border: 0;
+  padding: 4px 8px;
+  font: inherit;
+}
+.oc-detail .tabs {
+  min-width: 0;
+  overflow: auto;
+}
+.oc-detail .tabs button {
+  flex: none;
+}

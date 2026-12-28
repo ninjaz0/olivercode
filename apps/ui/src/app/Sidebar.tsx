@@ -308,6 +308,25 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
         </Button>
         <IconButton icon="search" label={text.search} onClick={search} />
       </div>
+      <nav className="tiles oc-tiles" aria-label={text.pages}>
+        {(
+          [
+            { page: "auto", icon: "flow" },
+            { page: "usage", icon: "chart" },
+          ] as const
+        ).map(({ page, icon }) => (
+          <button
+            type="button"
+            key={page}
+            className={cx(route.page === page && "on")}
+            aria-current={route.page === page ? "page" : undefined}
+            onClick={() => go({ page })}
+          >
+            <Icon name={icon} />
+            {text[page]}
+          </button>
+        ))}
+      </nav>
       <div className="lst" ref={area}>
         {!rows.length && <Empty>{hidden.size ? text.noVisible : text.noTask}</Empty>}
         <div className="oc-items" style={{ height: list.getTotalSize() }}>

@@ -4,6 +4,27 @@ import type { Ledger } from "./ledger.ts";
 import { pathKey } from "./paths.ts";
 import type { Scheduler } from "./scheduler.ts";
 
+// Unknown or incomplete meters are common. An explicit stop from any
+// window, even on an otherwise successful turn, overrides a goal retry.
+export function exhausted(quota: Quota) {
+  const blocked = (state?: string | null) =>
+    !!state && ["exhausted", "depleted", "limit_reached", "blocked"].includes(state.toLowerCase());
+  return (
+    quota.kind === "known" &&
+    quota.pools.some(
+      (pool) =>
+        blocked(pool.state) ||
+        pool.meters.some(
+          (m) =>
+            blocked(m.status) ||
+            (m.remaining != null && m.remaining <= 0) ||
+            (m.usedPercent != null && m.usedPercent >= 100) ||
+            (m.used != null && m.limit != null && m.used >= m.limit),
+        ),
+    )
+  );
+}
+
 export function hasQuota(quota: Quota) {
   const available = (value?: string | null) =>
     !value ||
@@ -64,7 +85,13 @@ export class Reminders {
     });
   }
   private enabled(task: Task) {
-    if (task.box === "archived" || task.folderMissing || task.state !== "quota_exhausted")
+    if (
+      task.sideOf ||
+      task.goal ||
+      task.box === "archived" ||
+      task.folderMissing ||
+      task.state !== "quota_exhausted"
+    )
       return false;
     try {
       return (
@@ -89,7 +116,7 @@ export class Reminders {
     const { db } = this.ledger;
     db.transaction(() => {
       for (const task of db.all("tasks"))
-        if (task.agentId === agentId && task.box === "snoozed" && task.wakeOnQuota)
+        if (!task.sideOf && task.agentId === agentId && task.box === "snoozed" && task.wakeOnQuota)
           this.wake({ ...task, quota });
     });
   }
@@ -99,6 +126,7 @@ export class Reminders {
     const now = Date.now();
     let next = Infinity;
     for (const task of db.all("tasks")) {
+      if (task.sideOf) continue;
       if (task.box === "snoozed" && task.wakeAt !== undefined) {
         if (task.wakeAt <= now) db.transaction(() => this.wake(task));
         else next = Math.min(next, task.wakeAt);

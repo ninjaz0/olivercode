@@ -54,9 +54,11 @@ test("the bridge only exposes the contract and checks both directions", async ()
   assert.deepEqual(Object.keys(client).sort(), [
     "engine",
     "files",
+    "schedules",
     "settings",
     "setup",
     "shell",
+    "speech",
     "terminal",
     "tools",
   ]);

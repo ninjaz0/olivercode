@@ -24,7 +24,13 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
       ["proj", "folder"],
     ],
   },
-  { group: w.agents, items: [["ai", "spark"]] },
+  {
+    group: w.agents,
+    items: [
+      ["ai", "spark"],
+      ["voice", "mic"],
+    ],
+  },
   {
     group: w.other,
     items: [

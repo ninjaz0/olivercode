@@ -12,11 +12,14 @@ import {
   type QueuedMessage,
   type Quota,
   type Receipt,
+  type Report,
   type SearchHit,
   Task,
   Turn,
 } from "@olivercode/contracts";
 import type { Journal } from "@olivercode/snapshots";
+import type { CopyRecord } from "./copies.ts";
+import { backfillUsage, type Measurements, usageSchema, usageStore } from "./usage.ts";
 export interface Status {
   status: AgentStatus;
   quota: Quota;
@@ -27,10 +30,14 @@ export interface Plan {
   text: string;
   sessionId?: string;
   cursor?: Cursor;
+  fallbackText?: string;
   attachments?: Attachment[];
   seedId?: string;
   seedFolder?: string;
   compact?: boolean;
+  report?: Report;
+  goalId?: string;
+  acceptedAs?: string;
   rebuilt?: boolean;
   automatic?: boolean;
   quotaChecked?: boolean;
@@ -39,6 +46,7 @@ export interface Plan {
 export interface TurnRecord {
   turn: Turn;
   plan: Plan;
+  measurements?: Measurements;
   changes?: { path: string; additions?: number; deletions?: number }[];
   seedDirs?: string[];
   summary?: Task["summary"];
@@ -46,11 +54,15 @@ export interface TurnRecord {
   lastApplied?: { id: string; previous?: Journal };
 }
 interface Records {
+  copies: CopyRecord;
   imports: true;
   seedClaims: { taskId: string; seedId: string };
   seedReleases: { seedId: string };
   rewinds: { commandId: string; direction: "finish" | "rollback" };
   contexts: "clear" | "history";
+  sideArchives: true;
+  goals: { id: string; unchanged: boolean; report?: Report };
+  branches: { sessionId: string; cursor: Cursor };
   queues: QueuedMessage[];
   groups: Group;
   tasks: Task;
@@ -59,12 +71,14 @@ interface Records {
   agents: Status;
   projects: Project;
   snapshotReleases: string[];
+  resumes: [string, string][];
   commands: { command: Command; receipt: Receipt };
   retired: { digest: string; receipt: Receipt };
 }
 type WithoutEnvelope<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = WithoutEnvelope<EngineEvent>;
 export interface Store {
+  usage: ReturnType<typeof usageStore>;
   get<K extends keyof Records>(bucket: K, id: string): Records[K] | undefined;
   all<K extends keyof Records>(bucket: K, owner?: string): Records[K][];
   put<K extends keyof Records>(bucket: K, id: string, record: Records[K], owner?: string): void;
@@ -106,6 +120,7 @@ const migrations = [
         json_array(owner,json_extract(body,'$.turnId'),json_extract(body,'$.role'),json_extract(body,'$.messageId')) END
       FROM records WHERE bucket='tasks' OR (bucket='entries' AND json_extract(body,'$.kind') IN ('message','question','approval','tool'))
       ORDER BY rowid ON CONFLICT(stream) DO UPDATE SET content=content||excluded.content;`,
+  usageSchema,
 ];
 export function firstSentence(text: string) {
   const trimmed = text.trim();
@@ -208,6 +223,7 @@ export function sqlite(
           update.run(JSON.stringify(next), String(row.bucket), String(row.id));
         }
       }
+      if (version < 6) backfillUsage(db);
       db.prepare("DELETE FROM events WHERE seq<=(SELECT MAX(seq) FROM events)-?").run(eventLimit);
     });
   } catch (e) {
@@ -233,6 +249,7 @@ export function sqlite(
   const append = db.prepare("INSERT INTO events(body) VALUES(?)");
   const replay = db.prepare("SELECT seq,body FROM events WHERE seq>? ORDER BY seq LIMIT ?");
   return {
+    usage: usageStore(db),
     get(bucket, id) {
       const row = select.get(bucket, id);
       return row ? decode(row) : undefined;
@@ -245,19 +262,27 @@ export function sqlite(
       save.run(bucket, id, JSON.stringify(record), owner ?? null);
       if (bucket === "tasks") {
         const task = record as Task;
-        index.run(bucket, id, id, task.title, task.updatedAt, null);
+        if (!task.sideOf) {
+          index.run(bucket, id, id, task.title, task.updatedAt, null);
+          if (task.goal) index.run("goals", id, id, task.goal.text, task.updatedAt, null);
+        }
       } else if (bucket === "entries") {
         const entry = record as Entry;
+        if (this.get("tasks", entry.taskId)?.sideOf) return;
         const value =
-          entry.kind === "message"
-            ? entry.text
-            : entry.kind === "tool"
-              ? entry.title
-              : entry.kind === "question"
-                ? entry.question.message
-                : entry.kind === "approval"
-                  ? entry.approval.title
-                  : undefined;
+          entry.kind === "plan"
+            ? entry.removed
+              ? ""
+              : entry.markdown
+            : entry.kind === "message"
+              ? entry.text
+              : entry.kind === "tool"
+                ? entry.title
+                : entry.kind === "question"
+                  ? entry.question.message
+                  : entry.kind === "approval"
+                    ? entry.approval.title
+                    : undefined;
         const stream =
           entry.kind === "message" && entry.messageId
             ? JSON.stringify([entry.taskId, entry.turnId, entry.role, entry.messageId])
@@ -307,7 +332,7 @@ export function sqlite(
         this.put("retired", command.commandId, { digest: digest(command), receipt });
       }
       db.prepare(
-        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('entries','turns','commands','queues','contexts') AND owner=?)",
+        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('entries','turns','commands','queues','contexts','sideArchives','branches','goals') AND owner=?)",
       ).run(id, id);
       // Trim a prefix so all remaining sequence numbers stay contiguous.
       db.prepare(`DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events WHERE

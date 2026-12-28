@@ -3,6 +3,7 @@ import { chmod, copyFile, cp, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { build } from "vite";
+import { copySpeech } from "./local/speech.ts";
 
 const root = import.meta.dirname;
 const out = join(root, "dist");
@@ -13,6 +14,7 @@ for (const [name, entry, format] of [
   ["worker", "src/worker.ts", "es"],
   ["fake", "../../packages/testing-agent/src/child.ts", "es"],
   ["probe", "src/probe.ts", "es"],
+  ["speech", "../../packages/speech/src/child.ts", "es"],
   ["replace", "../../packages/files/src/replace.ts", "es"],
 ] as const) {
   await build({
@@ -60,6 +62,7 @@ await cp(join(pty, native), join(target, native), {
   filter: (path) => !path.endsWith(".pdb") && !path.endsWith(".o"),
 });
 if (process.platform === "darwin") await chmod(join(target, native, "spawn-helper"), 0o755);
+await copySpeech(out);
 await cp(join(root, "../ui/dist"), join(out, "ui"), { recursive: true });
 await cp(join(root, "../../tools"), join(out, "tools"), { recursive: true });
 await cp(join(root, "adapters"), join(out, "adapters"), {

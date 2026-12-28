@@ -148,6 +148,9 @@ fieldset.seg {
     padding-inline: 14px;
   }
 }
+.oc-tiles {
+  grid-template-columns: repeat(2, 1fr);
+}
 .oc-foot {
   padding: 6px 8px;
   gap: 6px;

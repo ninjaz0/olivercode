@@ -55,7 +55,7 @@ function modelRow({ agents, settings: { newTask }, save }: Props) {
 
 export function usePreferenceGroups(
   props: Props,
-): Omit<Catalog, "proj" | "ai" | "arc" | "mnt" | "about"> {
+): Omit<Catalog, "proj" | "ai" | "voice" | "arc" | "mnt" | "about"> {
   const { settings: s, save, agents, mac, ask, space, trusted } = props;
   const toast = useToast();
   const { notify: n, diff: d, newTask } = s;

@@ -138,6 +138,49 @@
     ]
   },
   "turns": {
+    "proposal": [
+      {
+        "update": {
+          "sessionUpdate": "tool_call",
+          "kind": "switch_mode",
+          "status": "in_progress",
+          "toolCallId": "plan-review:proposal",
+          "title": "ExitPlanMode",
+          "rawInput": {
+            "plan": "先检查文档，再修改标题。"
+          }
+        }
+      },
+      {
+        "permission": {
+          "toolCall": {
+            "toolCallId": "plan-review:proposal",
+            "title": "ExitPlanMode",
+            "rawInput": {
+              "plan": "先检查文档，再修改标题。"
+            }
+          },
+          "options": [
+            {
+              "optionId": "exit-plan-default",
+              "name": "Yes",
+              "kind": "allow_once"
+            },
+            {
+              "optionId": "reject",
+              "name": "No",
+              "kind": "reject_once"
+            }
+          ]
+        },
+        "expect": "reject"
+      },
+      {
+        "result": {
+          "stopReason": "cancelled"
+        }
+      }
+    ],
     "edit": [
       {
         "update": {

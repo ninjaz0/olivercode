@@ -1,12 +1,17 @@
 import type { Task } from "@olivercode/contracts";
 import { memo, useRef } from "react";
-import { go } from "../../app/route.ts";
+import { go, useRoute } from "../../app/route.ts";
 import { TaskTime } from "../../app/shared.tsx";
 import { isWaiting } from "../../app/status.ts";
+import { text } from "../../app/text.ts";
 import { Button, Empty, IconButton, LineCount } from "../../kit/basic.tsx";
 import { RecoveryBanner, useRestoreStatus } from "../../panels/ChangesPanel.tsx";
 import { shared } from "../settings/text.ts";
+import { MarkdownText } from "../task/MarkdownText.tsx";
+import { PlanActions } from "../task/PlanActions.tsx";
 import { relativeLabel } from "../task/path.ts";
+import { t as taskText } from "../task/text.ts";
+import { proposal } from "../task/timeline.ts";
 import { ApprovalActions, ApprovalSummary } from "./Approval.tsx";
 import { type boardGroups, pendingEntry } from "./model.ts";
 import { QuestionActions } from "./Question.tsx";
@@ -22,12 +27,14 @@ interface TodoProps {
 const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
   const { detail, failed, retry } = useConversation(task.taskId);
   const { blocked } = useRestoreStatus(task.projectDir);
+  const plan = proposal(task, detail?.entries);
   const entry = detail && pendingEntry(task, detail.entries);
   const box = useRef<HTMLElement>(null);
   const open = () => go({ page: "task", taskId: task.taskId });
   return (
     <div className="todo">
       <button type="button" className="k3 t12 el" title={task.title} onClick={open}>
+        {task.batchId && `${text.batchHint(task.batchId)} · `}
         {relativeLabel(task.workDir, task.title || shared.untitled)}
       </button>
       {restore && (
@@ -44,6 +51,16 @@ const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
         <RecoveryBanner projectDir={task.projectDir} />
       ) : !detail ? (
         <Reading failed={failed} retry={retry} />
+      ) : plan?.markdown ? (
+        <>
+          <h4>{taskText.planReady}</h4>
+          <div className="board-plan">
+            <MarkdownText text={plan.markdown} />
+          </div>
+          <div className="f board-approval-buttons">
+            <PlanActions task={task} where="todo" />
+          </div>
+        </>
       ) : entry?.kind === "approval" ? (
         <>
           <ApprovalSummary approval={entry.approval} cwd={task.workDir} box={box} />
@@ -80,6 +97,8 @@ export function WaitingList({
   saving: boolean;
 }) {
   const { waiting, hidden, next, done, selected } = groups;
+  const route = useRoute();
+  const notice = route.page === "board" ? route.notice : undefined;
   const others = hidden.filter(
     (task) => !isWaiting(task) && task.state !== "queued" && task.state !== "completed",
   );
@@ -93,7 +112,10 @@ export function WaitingList({
           onClick={() => go({ page: "task", taskId: task.taskId })}
         >
           <Badge task={task} />
-          <span className="el">{relativeLabel(task.workDir, task.title || shared.untitled)}</span>
+          <span className="el">
+            {task.batchId && `${text.batchHint(task.batchId)} · `}
+            {relativeLabel(task.workDir, task.title || shared.untitled)}
+          </span>
         </button>
         {!selected.has(task.taskId) ? (
           <IconButton
@@ -117,6 +139,17 @@ export function WaitingList({
         <b>{t.waiting}</b>
         {waiting.length > 0 && <span className="num n">{waiting.length}</span>}
       </div>
+      {notice && (
+        <div className="ln w board-notice" role="alert">
+          <span className="sp">{notice}</span>
+          <IconButton
+            icon="x"
+            size="sm"
+            label={taskText.close}
+            onClick={() => go({ page: "board" })}
+          />
+        </div>
+      )}
       <div className="pb">
         {waiting.map((task) => (
           <Todo

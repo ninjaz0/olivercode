@@ -8,6 +8,8 @@ import { useApp } from "../../app/store.ts";
 import { AgentMenu, usable } from "../../composer/Choices.tsx";
 import { Button, Icon, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover, Sheet, useToast } from "../../kit/overlay.tsx";
+import { openFromTool } from "../auto/model.ts";
+import { text as autoText } from "../auto/text.ts";
 import { pickers, startTool } from "./actions.ts";
 import { useOperation } from "./common.tsx";
 import { basename, previewPrompts } from "./model.ts";
@@ -123,6 +125,14 @@ export function ToolActions({
       <div className="f tools-go">
         <Button size="lg" disabled={busy} onClick={put}>
           {t.put}
+        </Button>
+        <Button
+          size="lg"
+          disabled={busy}
+          onClick={() => openFromTool(tool.toolId, { values, projectDir: folder, agentId })}
+        >
+          <Icon name="clock" size="s" />
+          {autoText.schedule}
         </Button>
         <Button size="lg" kind="primary" disabled={busy} onClick={() => start()}>
           {busy ? (

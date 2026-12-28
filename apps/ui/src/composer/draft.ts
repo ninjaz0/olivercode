@@ -31,6 +31,11 @@ interface Draft extends Content {
   agentId?: string;
   settings: Settings;
   permission?: PermissionMode;
+  plan?: boolean;
+  sideId?: string | null;
+  multi?: string[];
+  place?: "folder" | "copy";
+  base?: { dir: string; branch: string };
 }
 function content(text = "", files: Attachment[] = []): Content {
   return {
@@ -61,6 +66,7 @@ export class DraftStore {
   private initial?: object;
   private beforeEdit?: Content;
   private focus?: () => void;
+  private focusOnMount = false;
   get = () => this.state;
   subscribe = (fn: () => void) => {
     this.listeners.add(fn);
@@ -68,12 +74,17 @@ export class DraftStore {
   };
   connect(fn: () => void) {
     this.focus = fn;
+    if (this.focusOnMount) {
+      this.focusOnMount = false;
+      fn();
+    }
     return () => {
       if (this.focus === fn) this.focus = undefined;
     };
   }
-  requestFocus() {
-    this.focus?.();
+  requestFocus(onMount = false) {
+    if (this.focus) this.focus();
+    else if (onMount) this.focusOnMount = true;
   }
   patch(value: Partial<Draft>) {
     this.state = { ...this.state, ...value };
@@ -170,11 +181,19 @@ export class DraftStore {
     if (d.text !== original.text || d.parts !== original.parts || d.editing !== original.editing)
       return;
     if (d.editing) this.cancelEdit();
-    else this.patch(content());
+    else this.patch({ ...content(), plan: undefined });
   }
 }
 const clients = new WeakMap<AppClient, Map<string | undefined, DraftStore>>();
-export function draftFor(client: AppClient, taskId?: string) {
+const sideClients = new WeakMap<AppClient, Map<string | undefined, DraftStore>>();
+export function draftFor(client: AppClient, taskId?: string, side = false) {
+  return getDraft(side ? sideClients : clients, client, taskId);
+}
+function getDraft(
+  clients: WeakMap<AppClient, Map<string | undefined, DraftStore>>,
+  client: AppClient,
+  taskId?: string,
+) {
   let drafts = clients.get(client);
   if (!drafts) {
     drafts = new Map();

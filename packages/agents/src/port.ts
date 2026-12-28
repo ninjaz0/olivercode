@@ -14,7 +14,7 @@ import type {
   ToolDetails,
   Usage,
 } from "@olivercode/contracts";
-import type { FailureReason } from "./config.ts";
+import type { AgentMode, FailureReason } from "./config.ts";
 
 export type AgentEvent =
   | { type: "commands"; commands: AgentCommand[] }
@@ -27,7 +27,12 @@ export type AgentEvent =
     })
   | { type: "config"; configOptions: ConfigOption[] }
   | { type: "plan"; steps: Step[]; planId?: string; markdown?: string; removed?: boolean }
+  | { type: "plan_exit"; markdown?: string }
   | { type: "usage"; usage: Usage }
+  // Accounting only. A prompt summary overlaps the individual calls.
+  | { type: "tokens"; source: "call"; usage: unknown; model?: string | null }
+  | { type: "tokens"; source: "prompt"; quota: unknown }
+  | { type: "tokens"; source: "session"; usage: Usage }
   | { type: "file"; path: string }
   | { type: "approval"; approval: Approval }
   | { type: "question"; question: Question }
@@ -41,14 +46,15 @@ export interface Agent {
   status(): Promise<AgentStatus>;
   login(methodId: string): Promise<void>;
   logout(): Promise<void>;
-  newSession(settings?: Settings): Promise<string>;
-  resume(sessionId: string): Promise<string>;
-  fork(sessionId: string, cursor: Cursor): Promise<string>;
+  newSession(settings?: Settings, mode?: AgentMode): Promise<string>;
+  resume(sessionId: string, mode?: AgentMode): Promise<string>;
+  fork(sessionId: string, cursor: Cursor, mode?: AgentMode): Promise<string>;
   setModel(modelId: string): Promise<void>;
   setConfig(settings: Settings): Promise<void>;
   prompt(text: string, attachments?: Attachment[]): Promise<string>;
   steer(text: string, attachments?: Attachment[]): Promise<void>;
   review(approval: Approval): Promise<string | undefined>;
+  cancelPermission(requestId: string): void;
   approve(requestId: string, optionId: string): void;
   answer(requestId: string, answer: Answer | null): void;
   quota(): Promise<Quota>;
@@ -57,7 +63,10 @@ export interface Agent {
 }
 // Only messages already received before stop() may still arrive while draining.
 export type AgentSink = (event: AgentEvent, receivedBeforeStop?: boolean) => void;
-export type AgentFactory = ((cwd: string, emit: AgentSink) => Agent) & { label?: string };
+export type AgentFactory = ((cwd: string, emit: AgentSink) => Agent) & {
+  label?: string;
+  modes?: { plan: boolean; readOnly: boolean; keys: ReadonlySet<string> };
+};
 export class AgentError extends Error {
   readonly resetsAt?: string;
   constructor(
@@ -65,6 +74,7 @@ export class AgentError extends Error {
       | FailureReason
       | "login_required"
       | "quota_exhausted"
+      | "fork_unavailable"
       | "unsupported_image"
       | "unsupported_file"
       | "unsupported_config"
@@ -102,8 +112,21 @@ export function initialStatus(agentId: string, name?: string): AgentStatus {
       logout: false,
       autoReview: false,
       compact: false,
+      plan: false,
+      readOnly: false,
     },
   };
+}
+
+// Some peers trim after the slash and compare case-insensitively.
+export function reservedCommand(text: string) {
+  return /^\s*\/\s*(?:goal|plan)(?:\s|$)/i.test(text);
+}
+
+export function availableCommand(command: AgentCommand) {
+  return (
+    !!command.name.trim() && !reservedCommand(`/${command.name}`) && !reservedCommand(command.name)
+  );
 }
 
 // Use only values advertised by this agent, including options nested in groups.

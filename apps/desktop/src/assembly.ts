@@ -1,7 +1,8 @@
 import { mkdir, realpath } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { type AgentFactory, acpFactory } from "@olivercode/agents";
 import {
+  type AgentStatus,
   AppSettings,
   type Project,
   type Request,
@@ -11,9 +12,11 @@ import {
 } from "@olivercode/contracts";
 import { type Engine, openEngine } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
+import { createSchedules, pendingSeeds, systemClock } from "@olivercode/schedules";
 import { createSetup, getLogin } from "@olivercode/setup";
+import { createSpeech } from "@olivercode/speech";
 import { createTerminals, loginShell } from "@olivercode/terminal";
-import type { Script, Step } from "@olivercode/testing-agent";
+import { type Script, type Step, testingModes } from "@olivercode/testing-agent";
 import { createTools } from "@olivercode/tools";
 import { z } from "zod";
 import { adapterEnvironment, modePaths, type Runtime } from "./config.ts";
@@ -40,13 +43,25 @@ async function simulation({ adapter, dataDir }: Runtime): Promise<AgentFactory> 
     { op: "write", name: "模拟结果.txt", text: "模拟任务已完成。\r\n" },
     { op: "text", text: "写好了。" },
   ];
-  const script: Script = { turns: Array.from({ length: 100 }, () => steps) };
+  const script: Script = {
+    turns: Array.from({ length: 100 }, () => steps),
+    planTurn: [
+      { op: "tool" },
+      { op: "wait", ms: 600 },
+      { op: "exitPlan", text: "1. 新建「模拟结果.txt」\n2. 写一句话进去\n3. 打开看一遍" },
+    ],
+    readTurn: [
+      { op: "wait", ms: 400 },
+      { op: "text", text: "这是模拟的回答。旁边问只会看，不会改文件。" },
+    ],
+  };
   await atomic(join(dir, "script.json"), JSON.stringify(script));
   return acpFactory({
     id: adapter.id,
     command: adapter.executable,
     args: [adapter.script, dir],
     env: adapterEnvironment(dir),
+    modes: testingModes,
     stopMs: 350,
   });
 }
@@ -59,11 +74,13 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
   async function applySettings(next: AppSettings) {
     if (
       next.maxFileMegabytes !== current.maxFileMegabytes ||
-      next.keepBackupsDays !== current.keepBackupsDays
+      next.keepBackupsDays !== current.keepBackupsDays ||
+      JSON.stringify(next.copies) !== JSON.stringify(current.copies)
     ) {
       await engine.updateSettings({
         maxFileMegabytes: next.maxFileMegabytes,
         keepBackupsDays: next.keepBackupsDays,
+        copies: next.copies,
       });
     }
     current = next;
@@ -78,6 +95,7 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
   const tools = createTools({ dataDir: join(root, "tools"), builtinDir: config.builtinDir });
   const demo = config.ai.mode === "simulation";
   const paths = modePaths(root, config.ai.mode);
+  const scheduleDir = join(root, demo ? "schedules" : "schedules-real");
   const seeds = await modeSeeds(root, !demo, tools);
   if (signal.aborted) {
     await Promise.all([settings.close(), tools.close()]);
@@ -91,10 +109,17 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
     maxFileMegabytes: current.maxFileMegabytes,
     keepBackupsDays: current.keepBackupsDays,
+    copies: current.copies,
     autoResumeQuota: () => current.autoResumeQuota,
+    resumeAfterRestart: () => current.resumeAfterRestart,
     resolveSeed: seeds.resolveSeed,
     releaseSeed: seeds.releaseSeed,
-    listSeeds: seeds.listSeeds,
+    async listSeeds() {
+      const inventory = await seeds.listSeeds();
+      if (!inventory.length) return inventory;
+      const pending = await pendingSeeds(scheduleDir);
+      return inventory.filter((id) => !pending.has(id));
+    },
   });
 
   const index = paths.selected;
@@ -131,7 +156,10 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     return result;
   }
   async function isTrusted(dir: string) {
-    return known.has(dir) && (await realpath(dir)) === dir && (await project(dir)).trusted;
+    const owner = known.has(dir) ? dir : await engine.copyOwner(dir);
+    return (
+      !!owner && known.has(owner) && (await realpath(dir)) === dir && (await project(owner)).trusted
+    );
   }
 
   const projects = new Set([...known, ...tasks.flatMap((task) => [task.projectDir, task.workDir])]);
@@ -143,6 +171,18 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     config.ai.mode === "external"
       ? agentProvider(config.ai, config.adapter.executable, setup)
       : undefined;
+  const available = new Map<string, boolean | "login_required">();
+  if (demo) available.set("test", true);
+  function rememberAgent(status: AgentStatus) {
+    available.set(
+      status.agentId,
+      status.installed === false
+        ? false
+        : status.login === "unauthenticated"
+          ? "login_required"
+          : true,
+    );
+  }
   let updating = Promise.resolve();
   function refreshAgents() {
     if (!provider) return Promise.resolve();
@@ -151,6 +191,10 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
       .catch(() => {})
       .then(async () => {
         await engine.updateSettings({ agents: await sync() });
+        const result = await engine.request({ type: "agents" });
+        if (result.type !== "agents") throw new ServiceError("invalid_response");
+        available.clear();
+        for (const { status } of result.agents) rememberAgent(status);
       });
     return updating;
   }
@@ -161,10 +205,43 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     if (process.platform === "win32") shell.args.push("-NoProfile");
     else shell.args = [];
   }
+  const schedules = createSchedules({
+    dir: scheduleDir,
+    deferStart: true,
+    clock: systemClock,
+    agentAvailable: (id) => available.get(id) ?? false,
+    engine: {
+      subscribe: (listener) => engine.subscribe(listener),
+      async request(input) {
+        const result = await request(input, {});
+        // request has just rechecked the picked path and its real location.
+        // The engine clears a cached "missing" flag only when work begins.
+        if (input.type === "project" && result.type === "project" && result.missing)
+          return { ...result, missing: false };
+        return result;
+      },
+    },
+    tools: {
+      list: tools.handlers.list,
+      async prepare(input) {
+        const result = await tools.handlers.prepare(input);
+        await seeds.prepared(result.seedId);
+        return result;
+      },
+      releaseSeed: seeds.releaseSeed,
+    },
+  });
   const services = {
+    schedules,
     settings,
     tools,
     setup,
+    speech: createSpeech({
+      dataDir: join(root, "speech"),
+      executable: config.adapter.executable,
+      worker: join(dirname(config.adapter.script), "speech.mjs"),
+      dropFillers: () => current.voice.dropFillers,
+    }),
     files: createFiles({ scratchDir, isTrusted }),
     terminal: createTerminals({
       isTrusted,
@@ -175,6 +252,8 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
   };
   const unsubscribe = [
     engine.subscribe((event) => {
+      if (event.type === "agent") rememberAgent(event.status);
+      if (event.type === "agent_removed") available.delete(event.agentId);
       if (event.type === "project") projects.add(event.projectDir);
       if (event.type === "task") {
         projects.add(event.task.projectDir);
@@ -198,7 +277,12 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     if ("projectDir" in input && input.projectDir) {
       const dir = input.projectDir;
       const chosen = grants.folder === dir && (input.type === "project" || input.type === "trust");
-      if (!chosen && !known.has(dir)) throw new ServiceError("folder_not_selected");
+      if (
+        !chosen &&
+        !known.has(dir) &&
+        !((input.type === "project" || input.type === "recover") && (await isTrusted(dir)))
+      )
+        throw new ServiceError("folder_not_selected");
       if ((await realpath(dir)) !== dir) throw new ServiceError("folder_changed");
       if (input.type === "trust" && !chosen && !(await isTrusted(dir)))
         throw new ServiceError("folder_not_selected");
@@ -247,7 +331,11 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
   return {
     // Hand the worker close() before any version probes run. setup.close()
     // can then interrupt a pending probe and join its child at shutdown.
-    start: refreshAgents,
+    async start() {
+      await refreshAgents();
+      // A storage failure is surfaced on the page. Keep the engine usable.
+      if (!signal.aborted) await schedules.start().catch(() => {});
+    },
     current,
     tasks,
     seq: cursor.latestSeq,
@@ -298,8 +386,10 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     async close() {
       const results = await Promise.allSettled([
         saveIndex,
+        schedules.close(),
         settings.close(),
         services.files.close(),
+        services.speech.close(),
         services.terminal.close(),
         setup.close(),
       ]);

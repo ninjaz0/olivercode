@@ -68,7 +68,8 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
     }
   }
   function refresh() {
-    const all = [...tasks.values()];
+    // A side question is part of the task it asks about, not a row of its own.
+    const all = [...tasks.values()].filter((task) => !task.sideOf);
     const need = all.filter(waiting);
     const busy = all.filter(working);
     awake(prefs().keepAwake && busy.length > 0);

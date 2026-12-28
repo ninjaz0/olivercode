@@ -15,7 +15,17 @@ import { setImmediate as yieldIO } from "node:timers/promises";
 import { Skip, type SnapshotProgress } from "@olivercode/contracts";
 import ignore, { type Ignore } from "ignore";
 import { z } from "zod";
-import { fileMode, host, isGit, native, retry, validPath } from "./platform.ts";
+import {
+  canonical,
+  fileMode,
+  host,
+  isGit,
+  keyForRoot,
+  localLink,
+  native,
+  retry,
+  validPath,
+} from "./platform.ts";
 
 export const Item = z.object({
   path: z.string().refine(validPath),
@@ -27,12 +37,21 @@ export const Item = z.object({
   sampled: z.number().optional(),
 });
 export type Item = z.infer<typeof Item>;
-export const Snapshot = z.object({ id: z.uuid(), files: z.array(Item), skipped: z.array(Skip) });
+export const Snapshot = z.object({
+  id: z.uuid(),
+  files: z.array(Item),
+  skipped: z.array(Skip),
+  directories: z.array(z.string().refine(validPath)).optional(),
+});
 export type Snapshot = z.infer<typeof Snapshot>;
 export interface CaptureOptions {
   signal?: AbortSignal;
   onProgress?: (progress: SnapshotProgress) => void;
   phase?: SnapshotProgress["phase"];
+  include?: ReadonlySet<string>;
+  exclude?: string;
+  localLinksOnly?: boolean;
+  onDirectory?: (path: string) => void;
 }
 export type Payload = { oid: string; path: string; mode: string; data: Buffer };
 type Rule = { prefix: string; matcher: Ignore };
@@ -50,12 +69,16 @@ export function blobId(data: Buffer) {
   return createHash("sha1").update(`blob ${data.length}\0`).update(data).digest("hex");
 }
 export function same(a?: Item, b?: Item) {
-  return a?.oid === b?.oid && a?.mode === b?.mode;
+  return (
+    a?.oid === b?.oid &&
+    a?.mode === b?.mode &&
+    (!host.posixMode || a?.permissions === b?.permissions)
+  );
 }
 export function blocked(skips: Skip[], path: string) {
   return skips.some((s) => s.path === "." || s.path === path || path.startsWith(`${s.path}/`));
 }
-function fingerprint(s: BigIntStats) {
+export function fingerprint(s: BigIntStats) {
   return [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs, s.mode, s.nlink].join(":");
 }
 // A write in the same timestamp bucket as a prior read might leave identical
@@ -165,7 +188,13 @@ export async function* scan(
   options: CaptureOptions = {},
   base?: Snapshot,
   ntfsDevice?: bigint,
+  inventory?: (path: string, info: BigIntStats) => void,
 ) {
+  const forced = new Set(options.include);
+  for (const path of options.include ?? []) {
+    for (let i = path.indexOf("/"); i >= 0; i = path.indexOf("/", i + 1))
+      forced.add(path.slice(0, i));
+  }
   const progress: SnapshotProgress = {
     phase: options.phase ?? "before",
     files: 0,
@@ -186,6 +215,7 @@ export async function* scan(
     const dir = join(root, prefix);
     let names: string[];
     try {
+      if (keyForRoot(await canonical(dir)) !== keyForRoot(dir)) throw new Error("unsafe_path");
       names = await readdir(native(dir));
     } catch {
       skip(prefix.slice(0, -1) || ".", "unreadable");
@@ -213,7 +243,7 @@ export async function* scan(
       if (++visited % 128 === 0) await yieldIO();
       options.signal?.throwIfAborted();
       const path = prefix + name;
-      if (isGit(name) || defaults.has(name.toLowerCase())) {
+      if (isGit(name) || (!forced.has(path) && defaults.has(name.toLowerCase()))) {
         skip(path, "ignored");
         continue;
       }
@@ -242,7 +272,7 @@ export async function* scan(
           const test = rule.matcher.test(path.slice(rule.prefix.length) + (directory ? "/" : ""));
           if (test.ignored || test.unignored) ignored = test.ignored;
         }
-        if (ignored) {
+        if (ignored && !forced.has(path)) {
           skip(path, "ignored");
           continue;
         }
@@ -251,19 +281,35 @@ export async function* scan(
             skip(path, "too_large");
             continue;
           }
-          const prior = old.get(path);
-          if (prior && reusable(info, prior, Date.now(), process.platform, ntfsDevice)) {
-            snapshot.files.push(prior);
-            progress.cached++;
-          } else {
-            const file = await inspect(local, path, max, info);
-            if (!file) {
-              skip(path, "unreadable");
+          if (inventory) {
+            if ((!info.isFile() && !info.isSymbolicLink()) || info.nlink !== 1n) {
+              skip(path, "unsupported");
               continue;
             }
-            snapshot.files.push(file.item);
-            if (!known.has(file.item.oid))
-              payload = { oid: file.item.oid, path, mode: file.item.mode, data: file.data };
+            inventory(path, info);
+          } else {
+            const prior = old.get(path);
+            if (prior && reusable(info, prior, Date.now(), process.platform, ntfsDevice)) {
+              snapshot.files.push(prior);
+              progress.cached++;
+            } else {
+              const file = await inspect(local, path, max, info);
+              if (!file) {
+                skip(path, "unreadable");
+                continue;
+              }
+              if (
+                options.localLinksOnly &&
+                file.item.mode === "120000" &&
+                !localLink(root, local, file.data)
+              ) {
+                skip(path, "unsafe_path");
+                continue;
+              }
+              snapshot.files.push(file.item);
+              if (!known.has(file.item.oid))
+                payload = { oid: file.item.oid, path, mode: file.item.mode, data: file.data };
+            }
           }
           progress.bytes += Number(info.size);
           progress.files++;
@@ -275,7 +321,11 @@ export async function* scan(
         continue;
       }
       // Never translate cancellation, callback failures or Git errors into skipped files.
-      if (directory) yield* visit(`${path}/`, rules);
+      if (directory) {
+        snapshot.directories?.push(path);
+        options.onDirectory?.(path);
+        yield* visit(`${path}/`, rules);
+      }
       if (payload) yield payload;
       const now = Date.now();
       if (now - lastReport >= 100) {
@@ -285,7 +335,10 @@ export async function* scan(
     }
   }
   report();
-  yield* visit("", []);
+  const rules: Rule[] = options.exclude
+    ? [{ prefix: "", matcher: ignore({ ignorecase: host.ignoreCase }).add(options.exclude) }]
+    : [];
+  yield* visit("", rules);
   options.signal?.throwIfAborted();
   return progress;
 }

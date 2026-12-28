@@ -18,6 +18,12 @@ test("switch stops first, bounds history and never passes a session, permission 
           [
             { op: "plan" },
             { op: "write", name: "工作.md", text: "初稿" },
+            {
+              op: "tool",
+              toolId: "test-command",
+              status: "completed",
+              input: { command: "pnpm test 临时参数" },
+            },
             { op: "thought", text: "隐藏内容" },
             { op: "text", text: `${"字".repeat(20000)}最新记录` },
             { op: "question" },
@@ -80,6 +86,8 @@ test("switch stops first, bounds history and never passes a session, permission 
   for (const expected of ["历史记录", "最初要求", "工作.md", "核对文件", "最新记录", "新任务"])
     assert.ok(echo.text.includes(expected));
   assert.ok(!echo.text.includes("隐藏内容"));
+  assert.ok(echo.text.includes("pnpm completed"));
+  assert.ok(!echo.text.includes("临时参数"));
   assert.equal(
     trace(second).some((l) => l.startsWith("resume ")),
     false,

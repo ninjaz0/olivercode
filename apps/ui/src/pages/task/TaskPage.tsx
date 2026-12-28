@@ -90,6 +90,7 @@ function Workspace({ task }: { task: Task }) {
   const turn = useApp((s) =>
     s.details.get(taskId)?.turns.findLast((x) => x.turnId === task.turnId),
   );
+  const original = useApp((s) => (task.forkedFrom ? s.tasks.get(task.forkedFrom) : undefined));
   const summary = useChanges(task, turn);
   const count = task.summary?.files ?? summary.changes.length;
   const terminals = useTerminals(task);
@@ -162,12 +163,17 @@ function Workspace({ task }: { task: Task }) {
             <Icon name="folder" size="s" />
           </span>
           <span className="k2 hn el oc-folder" title={visible(task.workDir)}>
-            {visible(baseName(task.workDir))}
+            {visible(baseName(task.projectDir))}
           </span>
           <span className="k3 hn">/</span>
           <b className="el" title={visible(task.title)}>
             {visible(relativeLabel(task.workDir, task.title))}
           </b>
+          {task.workspace.kind === "copy" && (
+            <span className="tag R" title={t.copyHint}>
+              {t.copyTag}
+            </span>
+          )}
           <More task={task} save={actions.save} />
           <span className="sp" />
           {!panel && (
@@ -206,6 +212,18 @@ function Workspace({ task }: { task: Task }) {
             )
           )}
         </div>
+        {original && (
+          <button
+            className="f oc-source bl"
+            type="button"
+            onClick={() => go({ page: "task", taskId: original.taskId })}
+          >
+            <Icon name="fork" size="s" />
+            {t.branched}
+            <bdi className="el">{visible(original.title)}</bdi>
+            <Icon name="cr" size="xs" />
+          </button>
+        )}
         <Conversation {...{ task, turn, panel, count, web, actions }} />
         <div className="dock oc-dock">
           <Needs task={task} />

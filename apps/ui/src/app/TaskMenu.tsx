@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Button, Icon, Key, Spinner } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
 import { type Anchor, Popover, useToast } from "../kit/overlay.tsx";
+import { workspaceReady } from "../pages/task/side.ts";
 import { useClient } from "./client.tsx";
 import { batch, command, type Placement, type Preset, restoreBox, snooze } from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
@@ -11,6 +12,7 @@ import { useSettings } from "./settings.tsx";
 import { composing, MenuItems, useOperation, useSave } from "./shared.tsx";
 import { shortcutKeys } from "./shortcuts.ts";
 import { useApp, useStore } from "./store.ts";
+import { branch } from "./taskActions.ts";
 import { text } from "./text.ts";
 
 type Menu = "context" | "manage" | "open" | "later" | "bulk";
@@ -192,7 +194,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
     const inBoard = board.taskIds.includes(taskId);
     const openIn = (mode: "editor" | "folder") =>
       action(async () => {
-        await client.shell.openFile({ projectDir: task.projectDir, path: "", with: mode });
+        await client.shell.openFile({ projectDir: task.workDir, path: "", with: mode });
       }, text.noAccess);
     return (
       <Popover
@@ -255,6 +257,18 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                   action(() => onSaveTool(task), text.toolReadFailed),
                 )}
               <div className="sep" />
+              {workspaceReady(task) &&
+                task.box !== "archived" &&
+                store.get().agents.get(task.agentId)?.status.capabilities.readOnly &&
+                item("msg", text.askSide, () => {
+                  close();
+                  go({ page: "task", taskId, panel: "side" });
+                })}
+              {item(
+                "fork",
+                text.branch,
+                action(() => branch(engine, task), text.branchFailed),
+              )}
               {item("search", text.inside, () => {
                 close();
                 go({ page: "task", taskId, find: true });

@@ -55,6 +55,12 @@ export const ShellApi = {
       output: done,
     },
     quit: { input: none, output: done },
+    // `ask` may show the system's own question. "denied" can only be changed in system settings.
+    microphone: {
+      input: z.strictObject({ ask: z.boolean() }),
+      output: z.object({ state: z.enum(["granted", "denied", "undecided", "missing"]) }),
+    },
+    openMicrophoneSettings: { input: none, output: done },
     // The host asks the user itself, then restarts the engine and reloads the page.
     // Rejects with "cancelled" if they say no, and "unsupported" outside the installed app.
     setRealAI: { input: z.strictObject({ enabled: z.boolean() }), output: done },
@@ -75,7 +81,7 @@ export const ShellApi = {
     // From notifications, the tray and the menu bar.
     z.object({
       type: z.literal("go"),
-      to: z.enum(["task", "new", "board", "tools", "settings"]),
+      to: z.enum(["task", "new", "board", "tools", "settings", "auto", "usage"]),
       taskId: id.optional(),
     }),
     z.object({ type: z.literal("notice"), taskId: id, title: z.string(), body: z.string() }),

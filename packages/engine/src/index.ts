@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { AgentError, type AgentFactory, checkSettings, initialStatus } from "@olivercode/agents";
+import {
+  AgentError,
+  type AgentFactory,
+  checkSettings,
+  initialStatus,
+  reservedCommand,
+} from "@olivercode/agents";
 import {
   type AppSettings,
   type Command,
@@ -21,22 +27,35 @@ import {
   type Seed,
   Snapshots,
 } from "@olivercode/snapshots";
-import { changeContext, resetSession } from "./context.ts";
+import { branch } from "./branch.ts";
+import { changeContext, historyPrompt, resetSession } from "./context.ts";
+import { Copies, projectStatus } from "./copies.ts";
+import {
+  changeGoal,
+  type GoalCommand,
+  type GoalRun,
+  newGoal,
+  pauseGoal,
+  saveGoal,
+} from "./goals.ts";
 import { type ImportedConversation, saveHistory } from "./history.ts";
 import { answerEntry, entryBase, Ledger, requireValue, summarize } from "./ledger.ts";
 import { Outbox } from "./outbox.ts";
 import { missingPath, overlaps, pathKey } from "./paths.ts";
+import { requirePlan } from "./plans.ts";
 import { Reminders } from "./reminders.ts";
+import { Resumes } from "./resume.ts";
 import { finishRewind, range, selection as rewindSelection, truncate } from "./rewind.ts";
 import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
 import type { SeedHooks } from "./seeds.ts";
+import { archiveSides, stopSides } from "./sides.ts";
 import { active, transition } from "./state.ts";
 import { storage } from "./storage.ts";
 import { digest, firstSentence, type Plan, sqlite } from "./store.ts";
 
 export type { ImportedConversation, Seed };
 export interface EngineSettings
-  extends Partial<Pick<AppSettings, "keepBackupsDays" | "maxFileMegabytes">> {
+  extends Partial<Pick<AppSettings, "keepBackupsDays" | "maxFileMegabytes" | "copies">> {
   agents?: ReadonlyMap<string, AgentFactory>;
   maxFileBytes?: number;
   snapshotRetentionDays?: number;
@@ -51,9 +70,12 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   idleTimeoutMs?: number;
   eventLimit?: number;
   autoResumeQuota?: boolean | (() => boolean);
+  // Read when the engine opens and again when it closes.
+  resumeAfterRestart?: () => boolean;
 }
 export interface Engine extends EnginePort {
   updateSettings(settings: EngineSettings): Promise<void>;
+  copyOwner(workDir: string): Promise<string | undefined>;
   importConversation(conversation: ImportedConversation): Promise<"imported" | "duplicate">;
   close(): Promise<void>;
 }
@@ -114,7 +136,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   );
   const ledger = new Ledger(db, options);
   const stores = new Map<string, Promise<Snapshots>>();
-  function snapshots(root: string) {
+  function snapshots(root: string): Promise<Snapshots> {
     const key = pathKey(root);
     let store = stores.get(key);
     if (!store) {
@@ -123,6 +145,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         dataDir: join(data, "snapshots"),
         gitPath: options.gitPath,
         maxBytes: backups.bytes,
+        requireCanonical: true,
+        include: new Set(copies.record(root)?.include),
       });
       stores.set(key, store);
       store.catch(() => {
@@ -131,7 +155,17 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     }
     return store;
   }
+  const changing = new Set<string>();
+  const copies = new Copies(ledger, {
+    data,
+    git: options.gitPath,
+    max: () => backups.bytes,
+    snapshots,
+    changing,
+    settings: options.copies,
+  });
   const scheduler = new Scheduler(ledger, {
+    copies,
     agents: new Map(options.agents),
     resolveSeed: options.resolveSeed,
     snapshots,
@@ -140,6 +174,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     probeLimit,
     idleTimeoutMs,
     deliver: (id, step) => outbox.deliver(id, step),
+    completed: (id, turnId) => {
+      if (db.get("tasks", id)?.goal?.state === "active")
+        setImmediate(() => advanceGoal(id, turnId));
+    },
     quota: (id, quota) => reminders.observed(id, quota),
   });
   const outbox = new Outbox(ledger, scheduler, (message) =>
@@ -157,9 +195,11 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   const reminders = new Reminders(ledger, scheduler, options.autoResumeQuota, (taskId) =>
     enqueue({ type: "continue", taskId, commandId: randomUUID() }, { automatic: true }),
   );
+  const resumes = new Resumes(ledger, scheduler, (taskId) =>
+    enqueue({ type: "continue", taskId, commandId: randomUUID() }),
+  );
   let closed = false;
   const requests = new Set<Promise<unknown>>();
-  const changing = new Set<string>();
   const inFlight = new Map<
     string,
     {
@@ -188,6 +228,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         keep.add(undo.backup);
       }
     }
+    if (root) copies.references(root, keep);
     return keep;
   }
   // Called under the project reservation. A DB commit survives unplugged
@@ -213,6 +254,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   }
   async function cleanup(startup = false) {
     let failed = false;
+    await copies.cleanup(scheduler);
+    await copies.cleanStores(scheduler, (root) =>
+      cleanupStore(
+        root,
+        backups.days === 0 ? Number.NEGATIVE_INFINITY : Date.now() - backups.days * 86400000,
+      ),
+    );
     for (const project of db.all("projects")) {
       if (!project.trusted || project.recoveryPending) continue;
       let release: (() => void) | undefined;
@@ -235,8 +283,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   }
   try {
     ledger.interrupt();
+    db.transaction(() => ledger.cleanModes(scheduler.agents));
     for (const project of db.all("projects")) await scheduler.checkFolder(project.projectDir);
-    for (const project of db.all("projects")) {
+    await copies.startup();
+    for (const project of copies.roots()) {
       if (!project.trusted || !project.recoveryPending) continue;
       try {
         const root = await scheduler.trusted(project.projectDir);
@@ -267,6 +317,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     await ledger.seeds.recover();
     await cleanup(true);
     reminders.start();
+    resumes.open(options.resumeAfterRestart?.() === true);
   } catch (e) {
     closed = true;
     await reminders.close();
@@ -290,12 +341,18 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   }
   async function query(q: Query): Promise<Response> {
     switch (q.type) {
+      case "usage":
+        return { type: q.type, ...db.usage.report(q) };
+      case "put_back_preview":
+      case "copies":
+      case "copy_options":
+        return copies.query(q, scheduler);
       case "storage":
         return storage(data);
       case "groups":
         return { type: q.type, groups: db.all("groups") };
       case "projects":
-        return { type: q.type, projects: db.all("projects") };
+        return { type: q.type, projects: db.all("projects").map((p) => projectStatus(db, p)) };
       case "search":
         return { type: q.type, hits: db.search(q.text.trim(), q.limit ?? 50) };
       case "tasks":
@@ -332,12 +389,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "project":
         return {
           type: q.type,
-          ...ledger.project(await projectLocation(q.projectDir)),
+          ...(await copies.project(ledger.project(await projectLocation(q.projectDir)))),
         };
       case "task_changes":
       case "task_diff": {
         const task = ledger.task(q.taskId);
-        const store = await snapshots(await scheduler.trusted(task.workDir));
+        const store = await copies.history(task, scheduler);
         const changes = await store.taskRange(
           range(db.all("turns", q.taskId), false),
           q.type === "task_diff" ? q.path : undefined,
@@ -350,7 +407,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         const task = ledger.task(q.taskId);
         const { turn } = ledger.turn(q.taskId, q.turnId);
         if (!turn.before || !turn.after) throw new Error("snapshots_unavailable");
-        const store = await snapshots(await scheduler.trusted(task.workDir));
+        const store = await copies.history(task, scheduler, q.type === "undo_preview");
         if (q.type === "undo_preview") {
           const files = await store.preview(turn.before, turn.after, turn.undonePaths);
           return {
@@ -373,36 +430,98 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     }
   }
   function enqueue(
-    input: Enqueue | Extract<Command, { type: "compact" }>,
+    input: Enqueue | Extract<Command, { type: "compact" | "accept_plan" | "ask_side" }>,
     {
       root,
       queueId,
       automatic = false,
-    }: { root?: string; queueId?: string; automatic?: boolean } = {},
+      round,
+      origin,
+    }: {
+      root?: string;
+      queueId?: string;
+      automatic?: boolean;
+      round?: GoalRun;
+      origin?: GoalCommand;
+    } = {},
   ) {
-    const c: Enqueue =
-      input.type === "compact" ? { ...input, type: "send", text: "/compact" } : input;
     const receipt = db.transaction(() => {
-      if (changing.has(c.taskId)) throw new Error("task_busy");
-      const old = c.type === "create" ? undefined : ledger.task(c.taskId);
-      const id = c.type === "fork" ? c.newTaskId : c.taskId;
-      const fresh = c.type === "create" || c.type === "fork";
+      if (changing.has(input.taskId)) throw new Error("task_busy");
+      const old = input.type === "create" ? undefined : ledger.task(input.taskId);
+      const id = ("newTaskId" in input && input.newTaskId) || input.taskId;
+      const fresh = input.type === "create" || id !== input.taskId;
+      if ("newTaskId" in input && input.newTaskId === input.taskId)
+        throw new Error("duplicate_task");
+      const side = input.type === "ask_side" || !!old?.sideOf;
+      const accepting = input.type === "accept_plan";
+      const c: Enqueue =
+        input.type === "compact"
+          ? { ...input, type: "send", text: "/compact" }
+          : input.type === "ask_side"
+            ? { ...input, type: "send" }
+            : accepting
+              ? {
+                  ...input,
+                  type: "send",
+                  text: `请按以下已经同意的方案执行。\n\n${requirePlan(ledger, requireValue(old), input.entryId)}`,
+                }
+              : input;
       if (fresh && db.get("tasks", id)) throw new Error("duplicate_task");
       const projectDir = c.type === "create" ? requireValue(root) : requireValue(old).projectDir;
       const agentId = c.type === "create" ? c.agentId : requireValue(old).agentId;
       const modelId = c.type === "create" ? c.modelId : old?.modelId;
-      const permission = c.type === "create" ? c.permission : fresh ? "ask" : old?.permission;
+      const permission =
+        c.type === "create"
+          ? c.permission
+          : accepting && input.permission
+            ? input.permission
+            : fresh
+              ? "ask"
+              : old?.permission;
       if (permission === "auto" && !db.get("agents", agentId)?.status.capabilities.autoReview)
         throw new Error("unsupported");
-      scheduler.factory(agentId);
+      const factory = scheduler.factory(agentId);
       const project = ledger.project(projectDir);
       if (!project.trusted) throw new Error("untrusted_project");
       if (db.all("projects").some((p) => p.recoveryPending && overlaps(p.projectDir, projectDir)))
         throw new Error("recovery_pending");
-      if (old?.box === "archived" && !fresh) throw new Error("archived");
+      if (
+        (old?.box === "archived" && (!fresh || side)) ||
+        (old?.sideOf && (ledger.task(old.sideOf).box === "archived" || changing.has(old.sideOf)))
+      )
+        throw new Error("archived");
       if (c.type === "create" && c.groupId)
         requireValue(db.get("groups", c.groupId), "unknown_group");
       const prior = old && db.get("turns", old.turnId);
+      // A goal waiting for its folder has not sent anything yet. Replace it
+      // in this same transaction so no stale or duplicate round can escape.
+      if (input.type === "send" && old?.state === "queued" && prior?.plan.goalId) {
+        const goal = old.goal && { ...old.goal };
+        ledger.finish(old, "stopped", "superseded", undefined, true);
+        old.goal = goal;
+      }
+      const mode =
+        c.type === "continue" ? (prior?.turn.mode ?? "do") : "mode" in c ? (c.mode ?? "do") : "do";
+      const report =
+        c.type === "continue" ? prior?.plan.report : "report" in c ? c.report : undefined;
+      if (mode === "plan" && (side || (c.type === "create" && c.seedId)))
+        throw new Error("unsupported");
+      const capability = side ? "readOnly" : mode === "plan" ? "plan" : undefined;
+      if (capability) {
+        const caps = db.get("agents", agentId)?.status.capabilities;
+        if (
+          factory.modes?.[capability] === false ||
+          !(caps?.[capability] ?? factory.modes?.[capability])
+        )
+          throw new Error("unsupported");
+      }
+      if (accepting && old && prior) {
+        if (prior.plan.acceptedAs) throw new Error("stale_plan");
+        if (!fresh && (!old.sessionId || !db.get("agents", agentId)?.status.capabilities.resume))
+          throw new Error("unsupported");
+        prior.plan.acceptedAs = id;
+        db.put("turns", old.turnId, prior, old.taskId);
+      }
       // Only retry the original message when no session was ever established.
       // An undo also clears task.sessionId, but must never replay discarded work.
       const context = old && db.get("contexts", old.taskId);
@@ -417,10 +536,17 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           ? prior.plan
           : undefined;
       const text = c.text ?? retry?.text ?? "请从上次中断的地方继续，先检查已完成的工作。";
+      if (reservedCommand(text)) throw new Error("unsupported");
       let plan: Plan = { commandId: c.commandId, text };
       if (old) {
-        if (old.state === "queued" || active(old.state)) throw new Error("invalid_transition");
-        if (c.type === "fork") {
+        if (input.type !== "ask_side" && (old.state === "queued" || active(old.state)))
+          throw new Error("invalid_transition");
+        if (input.type === "ask_side") {
+          const question = input.quote
+            ? `用户选中的历史原文，仅供参考。\n${JSON.stringify(input.quote)}\n本次问题\n${text}`
+            : text;
+          plan.text = historyPrompt(ledger, old, question);
+        } else if (c.type === "fork") {
           const entries = db.all("entries", old.taskId);
           const floor = entries.findLastIndex(
             (e) => e.kind === "divider" && e.divider !== "context_compacted",
@@ -431,7 +557,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           if (cursor?.kind !== "cursor" || !cursor.cursor.canFork) throw new Error("unsupported");
           plan.cursor = cursor.cursor;
           plan.sessionId = requireValue(ledger.turn(old.taskId, cursor.turnId).turn.sessionId);
-        } else {
+        } else if (!fresh) {
           if (c.type === "continue" && old.state === "completed" && !context)
             throw new Error("invalid_transition");
           transition(old.state, "queued");
@@ -452,6 +578,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       else if (retry?.seedFolder) plan.seedFolder = retry.seedFolder;
       else if (retry?.seedId) plan.seedId = retry.seedId;
       if (automatic) plan.automatic = true;
+      plan.report = round?.tracker.report ?? report;
+      plan.goalId = round?.tracker.id;
       plan.attachments = "attachments" in c ? c.attachments : retry?.attachments;
       if (
         !fresh &&
@@ -467,9 +595,15 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         c.type === "create" && c.title ? c.title.trim() : fresh ? firstSentence(text) : old?.title;
       const now = Date.now(),
         turnId = randomUUID();
-      ledger.saveProject({ ...project, lastUsedAt: now });
+      if (!side) ledger.saveProject({ ...project, lastUsedAt: now });
       const task = Task.parse({
         ...(fresh ? {} : old),
+        sideOf: input.type === "ask_side" ? input.taskId : old?.sideOf,
+        batchId: c.type === "create" ? c.batchId : fresh ? undefined : old?.batchId,
+        scheduleId: c.type === "create" ? c.scheduleId : fresh ? undefined : old?.scheduleId,
+        forkedFrom: fresh && !side ? old?.taskId : fresh ? undefined : old?.forkedFrom,
+        planReady: undefined,
+        nothingToReport: undefined,
         commands: !fresh && plan.sessionId ? old?.commands : [],
         autoResume: automatic ? false : !fresh && old?.autoResume,
         box: "active",
@@ -487,7 +621,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         resetsAt: undefined,
         waitingFor: undefined,
         permission,
-        groupId: c.type === "create" ? c.groupId : old?.groupId,
+        groupId: side ? undefined : c.type === "create" ? c.groupId : old?.groupId,
         title,
         settings,
         pinned: fresh ? false : old?.pinned,
@@ -495,7 +629,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         taskId: id,
         turnId,
         projectDir,
-        workDir: fresh ? projectDir : requireValue(old).workDir,
+        workDir: fresh && !side ? projectDir : requireValue(old).workDir,
         agentId,
         modelId,
         createdAt: fresh ? now : requireValue(old).createdAt,
@@ -504,7 +638,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         quota: { kind: "unknown" },
         sessionId: fresh ? undefined : old?.sessionId,
       });
+      if (round) saveGoal(ledger, task, round);
+      if (c.type === "create" && c.goal)
+        saveGoal(ledger, task, newGoal(c.commandId, c.goal, c.report));
+      copies.start(task, input, old);
       const turn = Turn.parse({
+        mode,
+        goalRound: round ? round.goal.round + 1 : undefined,
         taskId: id,
         turnId,
         startedAt: now,
@@ -527,13 +667,75 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         text,
         attachments: plan.attachments,
       });
-      return ledger.receipt(input, "accepted");
+      return ledger.receipt(origin ?? input, "accepted");
     });
     scheduler.schedule();
     return receipt;
   }
+  function runGoal(taskId: string, round: GoalRun, origin?: GoalCommand) {
+    return enqueue(
+      {
+        type: "send",
+        taskId,
+        commandId: origin?.commandId ?? randomUUID(),
+        text: `请对照以下目标检查当前结果。没有达到就继续做，完成后再核实。\n\n${round.goal.text}`,
+      },
+      { round, origin },
+    );
+  }
+  function advanceGoal(taskId: string, turnId: string) {
+    if (closed) return;
+    const task = db.get("tasks", taskId);
+    if (
+      !task ||
+      task.turnId !== turnId ||
+      task.state !== "completed" ||
+      task.goal?.state !== "active"
+    )
+      return;
+    const tracker = db.get("goals", taskId);
+    if (
+      tracker &&
+      !changing.has(taskId) &&
+      !task.planReady &&
+      task.box === "active" &&
+      !task.folderMissing &&
+      !ledger.queue(taskId).length &&
+      task.goal.round < task.goal.maxRounds
+    ) {
+      try {
+        runGoal(taskId, { goal: task.goal, tracker });
+        return;
+      } catch {
+        // Trust, installed agents or project recovery can change between turns.
+      }
+    }
+    pauseGoal(task);
+    db.transaction(() => ledger.saveTask(task));
+  }
+  function goalCommand(c: GoalCommand) {
+    const task = ledger.task(c.taskId);
+    const next = changeGoal(ledger, task, c);
+    const running = active(task.state) || task.state === "queued";
+    if (next?.goal.state === "active" && (task.planReady || task.box === "archived"))
+      throw new Error(task.planReady ? "plan_pending" : "archived");
+    const waiting = task.state === "queued" && !!ledger.turn(task.taskId, task.turnId).plan.goalId;
+    if ((!running || (waiting && c.type === "set_goal")) && next?.goal.state === "active")
+      return runGoal(task.taskId, next, c);
+    const receipt = db.transaction(() => {
+      if (waiting && next?.goal.state !== "active") ledger.finish(task, "stopped", "stopped");
+      saveGoal(ledger, task, next);
+      ledger.saveTask(task);
+      return ledger.receipt(c, "done");
+    });
+    scheduler.schedule();
+    return receipt;
+  }
+
   function recordRestore(journal: Journal, direction: "finish" | "rollback") {
     const original = requireValue(db.get("commands", journal.operation)).command;
+    if (original.type === "put_back" || original.type === "undo_put_back")
+      return copies.recordRestore(original, journal, direction);
     if (original.type === "rewind") {
       const root = ledger.task(original.taskId).workDir;
       db.transaction(() =>
@@ -564,6 +766,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       ledger.saveTurn(row);
       const task = ledger.task(original.taskId);
       if (task.turnId === row.turn.turnId) task.summary = row.summary;
+      copies.changed(task);
       const history = db.all("turns", task.taskId);
       task.sessionId =
         db.get("contexts", task.taskId) ||
@@ -586,7 +789,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       }
     }
     const root =
-      c.type === "recover" ? await canonical(c.projectDir) : ledger.task(c.taskId).workDir;
+      c.type === "recover"
+        ? copies.recoveryRoot(await canonical(c.projectDir))
+        : ledger.task(c.taskId).workDir;
     await scheduler.trusted(root);
     const release = scheduler.reserve(root, c.type === "recover");
     let store: Snapshots | undefined;
@@ -680,31 +885,24 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     if (overlaps(data, root)) throw new Error("overlapping_data");
     await scheduler.trusted(root);
     const original = ledger.task(c.taskId);
-    const old = original.workDir;
+    const old = original.projectDir;
     const tasks =
       c.scope === "task"
-        ? [original]
+        ? [original, ...db.all("tasks").filter((t) => t.sideOf === original.taskId)]
         : db.all("tasks").filter((t) => pathKey(t.projectDir) === pathKey(original.projectDir));
-    if (
-      tasks.some(
-        (t) =>
-          changing.has(t.taskId) ||
-          active(t.state) ||
-          t.state === "queued" ||
-          pathKey(t.workDir) !== pathKey(old),
-      )
-    )
+    if (tasks.some((t) => changing.has(t.taskId) || active(t.state) || t.state === "queued"))
       throw new Error("task_busy");
     const release = scheduler.reserve(old, false, root);
     for (const task of tasks) changing.add(task.taskId);
     try {
       db.transaction(() => ledger.receipt(c, "accepted"));
-      await scheduler.discardProject(old);
+      await copies.discardProject(scheduler, old);
       await scheduler.discardProject(root);
-      const ids = new Set(tasks.flatMap((t) => [...references(t.taskId)]));
+      const ids = copies.relocation(tasks, root, references);
       const store = await snapshots(root);
       await store.importStored(old, ids);
       await scheduler.trusted(root);
+      await copies.relocateWorktrees(tasks, root);
       return db.transaction(() => {
         if (pathKey(old) !== pathKey(root)) {
           const key = pathKey(old);
@@ -714,9 +912,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         }
         for (const selected of tasks) {
           const task = ledger.task(selected.taskId);
-          task.projectDir = root;
-          task.workDir = root;
-          task.folderMissing = false;
+          copies.relocate(task, root);
           task.permission = "ask";
           resetSession(ledger, task, "history");
           ledger.saveTask(task);
@@ -733,7 +929,36 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   }
   async function execute(c: Command, loginSignal?: AbortSignal): Promise<Receipt> {
     if ("taskId" in c && changing.has(c.taskId)) throw new Error("task_busy");
+    if (
+      "taskId" in c &&
+      db.get("tasks", c.taskId)?.sideOf &&
+      !["send", "continue", "approve", "answer", "stop", "delete", "set_box"].includes(c.type)
+    )
+      throw new Error("unsupported");
+    if (
+      (c.type === "steer" || c.type === "enqueue" || c.type === "edit_queued") &&
+      reservedCommand(c.text)
+    )
+      throw new Error("unsupported");
     switch (c.type) {
+      case "put_back":
+      case "undo_put_back":
+      case "remove_copy":
+        return copies.command(c, scheduler);
+      case "set_goal":
+      case "pause_goal":
+        return goalCommand(c);
+      case "branch":
+        return branch(ledger, copies, c);
+      case "dismiss_plan": {
+        const task = ledger.task(c.taskId);
+        requirePlan(ledger, task, c.entryId);
+        return db.transaction(() => {
+          task.planReady = undefined;
+          ledger.saveTask(task);
+          return ledger.receipt(c, "done");
+        });
+      }
       case "relocate":
         return relocate(c);
       case "switch_agent":
@@ -748,6 +973,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "trust": {
         const projectDir = await canonical(c.projectDir);
         if (overlaps(data, projectDir)) throw new Error("overlapping_data");
+        copies.protectProject(projectDir);
         ledger.folder(projectDir, false);
         return db.transaction(() => {
           ledger.saveProject({ ...ledger.project(projectDir), trusted: true });
@@ -757,6 +983,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "create":
         if (c.seedId && !options.resolveSeed) throw new Error("seed_unavailable");
         return enqueue(c, { root: await canonical(c.projectDir) });
+      case "ask_side":
+      case "accept_plan":
       case "compact":
       case "send":
       case "continue":
@@ -777,6 +1005,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "edit_queued":
       case "remove_queued":
       case "send_queued":
+        if (c.type === "enqueue" || c.type === "send_queued")
+          copies.checkTask(ledger.task(c.taskId));
         return outbox.command(c);
       case "save_group":
       case "delete_group": {
@@ -804,13 +1034,18 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "save_project": {
         const dir = await projectLocation(c.projectDir);
         if (overlaps(data, dir)) throw new Error("overlapping_data");
+        copies.protectProject(dir);
         const project = ledger.project(dir);
         if (c.type === "untrust") {
           if (
-            project.recoveryPending ||
+            projectStatus(db, project).recoveryPending ||
             db
               .all("tasks")
-              .some((t) => overlaps(t.workDir, dir) && (active(t.state) || t.state === "queued"))
+              .some(
+                (t) =>
+                  overlaps(t.projectDir, dir) &&
+                  (active(t.state) || t.state === "queued" || changing.has(t.taskId)),
+              )
           )
             throw new Error("project_busy");
           project.trusted = false;
@@ -826,7 +1061,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           ledger.saveProject(project);
           return ledger.receipt(c, "done");
         });
-        if (c.type === "untrust") await scheduler.discardProject(dir);
+        if (c.type === "untrust") await copies.discardProject(scheduler, dir);
         return done;
       }
       case "set_permission": {
@@ -853,7 +1088,14 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         if (c.type === "set_box") {
           if (c.box === "archived" && (active(task.state) || task.state === "queued"))
             throw new Error("task_busy");
+          if (
+            task.sideOf &&
+            c.box !== "archived" &&
+            (c.box !== "active" || ledger.task(task.sideOf).box === "archived")
+          )
+            throw new Error("unsupported");
           task.box = c.box;
+          if (c.box !== "active") pauseGoal(task);
           task.wakeAt = c.box === "snoozed" ? c.wakeAt : undefined;
           task.wakeOnQuota = c.box === "snoozed" && !!c.wakeOnQuota;
         }
@@ -866,6 +1108,15 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         if (c.type === "pin") task.pinned = c.pinned;
         if (c.type === "mark_read") task.unread = c.unread;
         return db.transaction(() => {
+          if (c.type === "set_box") {
+            if (
+              task.box !== "active" &&
+              task.state === "queued" &&
+              ledger.turn(task.taskId, task.turnId).plan.goalId
+            )
+              ledger.finish(task, "stopped", "stopped");
+            archiveSides(ledger, task);
+          }
           if (c.type === "set_auto_resume" && task.state === "quota_exhausted") {
             const row = ledger.turn(task.taskId, task.turnId);
             row.plan.quotaCancelled = !c.enabled;
@@ -878,20 +1129,32 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "delete": {
         const task = ledger.task(c.taskId);
         if (active(task.state) || task.state === "queued") throw new Error("task_busy");
+        if (task.sideOf)
+          return db.transaction(() => {
+            db.deleteTask(c.taskId);
+            return ledger.receipt(c, "done");
+          });
+        copies.deleting(task);
         const release = scheduler.reserve(task.workDir);
+        const sides = db.all("tasks").filter((t) => t.sideOf === c.taskId);
+        changing.add(task.taskId);
+        for (const side of sides) changing.add(side.taskId);
         try {
+          if (sides.length) await stopSides(ledger, scheduler, sides);
           const key = pathKey(task.workDir);
           const done = db.transaction(() => {
             const ids = new Set(db.get("snapshotReleases", key));
             for (const id of references(task.taskId)) ids.add(id);
             db.put("snapshotReleases", key, [...ids]);
             ledger.seeds.assign(c.taskId);
+            for (const side of sides) db.deleteTask(side.taskId);
             db.deleteTask(c.taskId);
             return ledger.receipt(c, "done");
           });
           try {
             await scheduler.discardProject(task.workDir);
-            await scheduler.trusted(task.workDir);
+            await copies.deleted(task, scheduler);
+            await scheduler.trusted(task.projectDir);
             await cleanupStore(task.workDir, 0);
           } catch {
             // Deletion already committed. Startup or cleanup can reclaim these
@@ -899,6 +1162,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           }
           return done;
         } finally {
+          changing.delete(task.taskId);
+          for (const side of sides) changing.delete(side.taskId);
           release();
         }
       }
@@ -974,6 +1239,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       }
       case "stop": {
         const task = ledger.task(c.taskId);
+        if (task.state === "completed" && task.goal?.state === "active")
+          return db.transaction(() => {
+            pauseGoal(task);
+            ledger.pause(task.taskId);
+            ledger.saveTask(task);
+            return ledger.receipt(c, "done");
+          });
         if (task.state === "quota_exhausted") {
           const row = ledger.turn(task.taskId, task.turnId);
           return db.transaction(() => {
@@ -1069,11 +1341,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   async function updateSettings(patch: EngineSettings) {
     if (closed) throw new Error("engine_closed");
     const next = limits(patch, backups);
+    copies.configure(patch.copies);
     const replacing = patch.agents ? scheduler.replaceAgents(new Map(patch.agents)) : undefined;
     // A running turn keeps its store, so both captures use the same limit.
     if (next.bytes !== backups.bytes) stores.clear();
     backups = next;
     await replacing;
+    if (replacing && !closed) resumes.run();
   }
   function track<T>(result: Promise<T>) {
     requests.add(result);
@@ -1082,6 +1356,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     return result;
   }
   return {
+    copyOwner(root) {
+      return track(copies.owner(root));
+    },
     request(input) {
       return track(send(input));
     },
@@ -1099,12 +1376,15 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     async close() {
       if (closed) return;
       closed = true;
+      const cut = options.resumeAfterRestart?.() ? resumes.collect() : [];
+      copies.close();
       outbox.close();
       await Promise.all([reminders.close(), scheduler.close()]);
       await outbox.settled();
       await Promise.allSettled(requests);
       await ledger.seeds.settled();
       ledger.interrupt();
+      if (cut.length) resumes.save(cut);
       listeners.clear();
       db.close();
     },
