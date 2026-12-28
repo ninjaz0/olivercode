@@ -18,7 +18,17 @@ export async function fixture(t: TestContext) {
   const homeDir = join(root, "home");
   const task = join(root, "task");
   await mkdir(homeDir);
+  // Keep a fake system store for the lifetime of this isolated fixture, including restarts.
+  const secrets = new Map<string, string>();
   const options: SetupOptions = {
+    vault: async (request) => {
+      if (request.action === "put") secrets.set(request.name, request.value);
+      if (request.action === "delete") secrets.delete(request.name);
+      return {
+        storage: "encrypted",
+        value: request.action === "get" ? secrets.get(request.name) : undefined,
+      };
+    },
     system: { platform: "darwin", path: bin, homeDir, projectDirs: () => [task], systemBins: [] },
     dataDir,
     run: async () => {
@@ -34,5 +44,5 @@ export async function fixture(t: TestContext) {
     return service;
   }
   const adapters = { codex: join(bin, "codex-acp"), claude: join(bin, "claude-agent-acp") };
-  return { root, bin, dataDir, homeDir, task, options, start, adapters };
+  return { secrets, root, bin, dataDir, homeDir, task, options, start, adapters };
 }

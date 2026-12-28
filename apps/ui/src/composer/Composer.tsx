@@ -25,11 +25,15 @@ import { textAnswer } from "../pages/task/schema.ts";
 import { useAction } from "./actions.ts";
 import { droppedPart, imagePart, pathPart } from "./attachments.ts";
 import { AgentChoices, ContextChoices, PermissionChoices, usable } from "./Choices.tsx";
+import { deliveryLabel, intention } from "./delivery.ts";
+import type { Part } from "./draft.ts";
 import { draftFor, message } from "./draft.ts";
 import { copyOptions, copyReason, goalText, launchBatch } from "./launch.ts";
+import { imageLimit, materialize, pasted, problem, shouldAttach, tooLong } from "./limits.ts";
 import { agentIcon, baseName, isComposing, issue, once, selected, validSettings } from "./model.ts";
 import { useSuggestions } from "./Suggestions.tsx";
-import { permissions, placeholder, words } from "./text.ts";
+import { prepare } from "./save.ts";
+import { draftWarning, errorText, lostImage, permissions, placeholder, words } from "./text.ts";
 import { useVoice } from "./Voice.tsx";
 import "./composer.css";
 
@@ -149,7 +153,9 @@ function TaskComposer({
   const preferred = task?.agentId ?? requestedAgent ?? state.agentId ?? settings.newTask.agentId;
   const agent = task
     ? agents.get(task.agentId)
-    : (available.find((a) => a.status.agentId === preferred) ?? available[0]);
+    : preferred
+      ? available.find((a) => a.status.agentId === preferred)
+      : available[0];
   const agentId = task?.agentId ?? agent?.status.agentId;
   const options = task?.configOptions ?? agent?.status.configOptions ?? [];
   const config =
@@ -192,7 +198,15 @@ function TaskComposer({
     : task?.planReady
       ? words.planChange
       : placeholder(task?.state, approval?.detailsMissing);
-  const submitLabel = state.editing ? words.save : deny ? words.denyAndSend : words.send;
+  const when = (reverse: boolean) =>
+    task?.recording ? "next_turn" : intention(settings.followUp, reverse, !!caps?.steer);
+  const submitLabel = state.editing
+    ? words.save
+    : deny
+      ? words.denyAndSend
+      : running
+        ? deliveryLabel(when(false))
+        : words.send;
   const voice = useVoice({
     projectDir: dir,
     disabled: locked || pending,
@@ -277,12 +291,17 @@ function TaskComposer({
   }, [draft]);
   useLayoutEffect(() => {
     if (initialText) draft.seed(currentRoute(), initialText);
-    const el = input.current,
-      d = draft.get();
-    if (el) {
+    const el = input.current;
+    function restoreSelection() {
+      const d = draft.get();
+      if (!el || el !== input.current || el.value !== d.text || ime.current) return;
       el.setSelectionRange(d.start, d.end, d.direction);
       el.scrollTop = d.scroll;
     }
+    restoreSelection();
+    // A disk read can finish after layout or even after a task switch.
+    void draft.ready.then(() => requestAnimationFrame(restoreSelection));
+    const d = draft.get();
     if (d.startMenu === "suggest") {
       draft.patch({ startMenu: undefined });
       setSuggest(true);
@@ -333,31 +352,50 @@ function TaskComposer({
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
-  async function pick(kind: "file" | "folder") {
-    const paths =
-      kind === "file"
-        ? (await client.shell.pickFiles({ multiple: true })).paths
-        : [(await client.shell.pickFolder({})).path];
-    const parts = paths.flatMap((p) => (p ? [pathPart(p)] : []));
+  const inlinePaste = useRef(false);
+  function add(...parts: Part[]) {
+    const issue = problem([...draft.get().parts, ...parts]);
+    if (issue) {
+      toast(issue);
+      return;
+    }
     if (parts.length) draft.add(...parts);
+  }
+  async function pick(kind: "file" | "folder") {
+    if (kind === "folder") {
+      const { path } = await client.shell.pickFolder({});
+      if (path) add(pathPart(path));
+    } else {
+      const { paths, sizes } = await client.shell.pickFiles({ multiple: true });
+      add(...paths.map((p, i) => pathPart(p, sizes?.[i])));
+    }
+  }
+  async function originalImage(part: Part) {
+    if (!("file" in part) || !part.original) return;
+    if (part.original.size > imageLimit) return toast(words.bigImage);
+    const original = await imagePart(part.original, false);
+    const parts = draft.get().parts.map((p) => (p === part ? original : p));
+    const error = problem(parts);
+    if (error) return toast(error);
+    draft.patch({ parts });
   }
   async function receive(files: File[], source: "paste" | "drop") {
     setReading((n) => n + 1);
     try {
-      let problem: string | undefined;
+      let failure: string | undefined;
       for (const file of files) {
         try {
           const part =
             source === "drop"
               ? await droppedPart(file, client.shell, settings.shrinkImages)
               : await imagePart(file, settings.shrinkImages);
-          if (part) draft.add(part);
-          else problem = words.chooseAgain;
-        } catch {
-          problem = words.attachmentError;
+          if (part) add(part);
+          else failure = words.chooseAgain;
+        } catch (e) {
+          failure = errorText(e, words.attachmentError);
         }
       }
-      if (problem) toast(problem);
+      if (failure) toast(failure);
     } finally {
       setReading((n) => n - 1);
     }
@@ -365,7 +403,8 @@ function TaskComposer({
   function dropped(e: DragEvent) {
     e.preventDefault();
     setDrag(false);
-    if (e.dataTransfer.files.length) void receive([...e.dataTransfer.files], "drop");
+    if (e.dataTransfer.files.length)
+      void prepare(client.engine, receive([...e.dataTransfer.files], "drop"));
     else toast(words.chooseAgain);
   }
   function chooseAgent(id: string) {
@@ -396,7 +435,7 @@ function TaskComposer({
     if (taskId) void run(() => issue(engine, { type: "set_permission", taskId, permission: next }));
     else draft.patch({ permission: next });
   }
-  async function send(background: boolean, trustedDir?: string) {
+  async function send(background: boolean, trustedDir?: string, reverse = false) {
     if (locked || reading || ime.current || pending) return;
     if (voice.active) return voice.finishAndSend(background);
     if (!ready) return;
@@ -413,16 +452,19 @@ function TaskComposer({
     if (goal === "") return toast(words.goalEmpty);
     if (goal && planning) return toast(words.planGoal);
     if (goal && taskId && original.parts.length) return toast(words.goalFiles);
-    const { text, attachments } = message(goal ? { ...original, text: goal } : original);
+    const { text, attachments: files } = message(goal ? { ...original, text: goal } : original);
+    const limit = problem(original.parts);
+    if (limit || tooLong(text)) return toast(limit ?? words.tooLong);
     const turnMode = planning ? ("plan" as const) : undefined;
     if (!text) return;
-    if (!multi && caps && attachments.some((a) => a.type === "image") && !caps.image)
+    if (!multi && caps && files.some((a) => a.type === "image") && !caps.image)
       return toast(words.unsupportedImage);
-    if (!multi && caps && attachments.some((a) => a.type === "file") && !caps.file)
+    if (!multi && caps && files.some((a) => a.type === "file") && !caps.file)
       return toast(words.unsupportedFile);
     const source = currentRoute();
     setSuggest(false);
     await run(async () => {
+      const attachments = await materialize(client.shell, original.parts);
       if (taskId && task) {
         if (goal) {
           await issue(engine, { type: "set_goal", taskId, goal: { text: goal } });
@@ -441,8 +483,21 @@ function TaskComposer({
             return;
           }
           await once(engine, JSON.stringify([taskId, requestId]), async () => {
-            const answer = question && !attachments.length ? textAnswer(question, text) : undefined;
-            if (answer) await issue(engine, { type: "answer", taskId, requestId, answer });
+            const answer =
+              question &&
+              attachments.every((a) =>
+                a.type === "file" ? question.accepts?.files : question.accepts?.images,
+              )
+                ? textAnswer(question, text)
+                : undefined;
+            if (answer)
+              await issue(engine, {
+                type: "answer",
+                taskId,
+                requestId,
+                answer,
+                attachments: attachments.length ? attachments : undefined,
+              });
             else {
               if (approval && deny)
                 await issue(engine, {
@@ -473,7 +528,8 @@ function TaskComposer({
             type: "enqueue",
             taskId,
             queueId: crypto.randomUUID(),
-            when: task.state === "running" ? settings.followUp : "next_step",
+            when: running ? when(reverse) : "next_turn",
+            targetTurnId: task.turnId,
             text,
             attachments,
           });
@@ -576,6 +632,7 @@ function TaskComposer({
     }, words.failed);
   }
   function key(e: KeyboardEvent<HTMLTextAreaElement>) {
+    inlinePaste.current = (e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "v";
     if (ime.current || isComposing(e.nativeEvent)) {
       e.stopPropagation();
       return;
@@ -587,12 +644,12 @@ function TaskComposer({
       draft.cancelEdit();
       return;
     }
-    if (e.key !== "Enter" || e.shiftKey || e.altKey) return;
+    if (e.key !== "Enter" || e.shiftKey || (e.altKey && !running)) return;
     const mod = e.metaKey || e.ctrlKey;
     if (!mod && settings.sendKey !== "enter") return;
     e.preventDefault();
     e.stopPropagation();
-    void send(isNew && mod && settings.sendKey === "enter");
+    void send(isNew && mod && settings.sendKey === "enter", undefined, e.altKey);
   }
   function insert(symbol: string) {
     close();
@@ -600,7 +657,7 @@ function TaskComposer({
     draft.insert(prefix + symbol);
     setSuggest(true);
   }
-  const showStop = running && !ready;
+  const showStop = running && !task.recording && !ready;
   return (
     <>
       <fieldset
@@ -642,6 +699,11 @@ function TaskComposer({
             )}
           </div>
         )}
+        {(draft.failed || draft.missing) && (
+          <div role="alert" className="t12 rd">
+            {draft.failed ? draftWarning : lostImage}
+          </div>
+        )}
         {state.editing && (
           <div className="f oc-editing">
             <Icon name="pen" size="s" />
@@ -660,10 +722,30 @@ function TaskComposer({
                   size="s"
                   name={"reference" in p ? "msg" : p.file.type === "image" ? "img" : "file"}
                 />
-                {"file" in p && p.file.type === "file" ? (
+                {"file" in p && p.file.type === "file" && p.paste === undefined ? (
                   <PathLabel path={p.file.path} cwd={task?.workDir ?? dir ?? undefined} />
                 ) : (
                   <span className="el">{p.label}</span>
+                )}
+                {"file" in p && p.paste !== undefined && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      const d = draft.get();
+                      draft.patch({ parts: d.parts.filter((x) => x !== p) });
+                      draft.insert(p.paste ?? "");
+                    }}
+                  >
+                    {words.backToText}
+                  </Button>
+                )}
+                {"file" in p && p.original && (
+                  <Button
+                    size="sm"
+                    onClick={() => void run(() => originalImage(p), words.attachmentError)}
+                  >
+                    {words.keepImage}
+                  </Button>
                 )}
                 <IconButton
                   icon="x"
@@ -700,12 +782,31 @@ function TaskComposer({
             setSuggest(true);
           }}
           onPaste={(e) => {
+            const plain = e.clipboardData.getData("text/plain");
+            const force = inlinePaste.current;
+            inlinePaste.current = false;
+            if (
+              plain &&
+              shouldAttach(
+                state.text,
+                e.currentTarget.selectionStart,
+                e.currentTarget.selectionEnd,
+                plain,
+                force,
+              ) &&
+              participants.every((id) => agents.get(id)?.status.capabilities.file)
+            ) {
+              e.preventDefault();
+              add(pasted(plain));
+              return;
+            }
+            if (plain && force) return;
             const images = Array.from(e.clipboardData.files).filter((f) =>
               f.type.startsWith("image/"),
             );
             if (images.length) {
               e.preventDefault();
-              void receive(images, "paste");
+              void prepare(client.engine, receive(images, "paste"));
             }
           }}
         />
@@ -809,8 +910,12 @@ function TaskComposer({
                 className="send"
                 disabled={locked || !ready || pending || !!reading || composing || !agentId}
                 aria-label={submitLabel}
-                title={submitLabel}
-                onClick={() => void send(false)}
+                title={
+                  running && !state.editing && when(false) !== when(true)
+                    ? words.reverse(submitLabel, deliveryLabel(when(true)))
+                    : submitLabel
+                }
+                onClick={(e) => void send(false, undefined, e.altKey)}
               >
                 {pending ? <Spinner /> : <Icon name={state.editing ? "check" : "up"} />}
               </button>

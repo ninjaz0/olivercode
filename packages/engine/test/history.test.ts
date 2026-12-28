@@ -87,3 +87,33 @@ test("offline folders need no adapter or disk writes to import, and invalid hist
   assert.equal((await f.conversation(tasks.tasks[0].taskId)).task.folderMissing, false);
   assert.deepEqual(trace(f.agentDir), []);
 });
+
+test("导入长对话重开后带上最早要求和最近五轮，只在第一条续问重建上下文", async (t) => {
+  const f = await fixture(t, { turns: [[{ op: "echo" }], [{ op: "echo" }]] });
+  const rows = Array.from({ length: 12 }, (_, i) => [
+    { role: "user" as const, text: `要求[${i}]`, at: 2 * i + 1 },
+    { role: "assistant" as const, text: `回复[${i}]`, at: 2 * i + 2 },
+  ]).flat();
+  await f.engine.importConversation({
+    projectDir: f.projectDir,
+    agentId: "test",
+    sourceId: "many",
+    messages: rows,
+  });
+  await f.trust();
+  await f.reopen();
+  const result = await f.send({ type: "tasks" });
+  assert.ok(result.type === "tasks" && result.tasks[0]);
+  const { taskId } = result.tasks[0];
+  const send = async (text: string) => {
+    await f.send({ type: "send", commandId: crypto.randomUUID(), text, taskId });
+    const answer = (await f.wait("completed", taskId)).entries.at(-1);
+    assert.ok(answer?.kind === "message" && answer.role === "assistant");
+    return answer.text;
+  };
+  const answer = await send("接着核对");
+  for (const text of ["要求[0]", "要求[7]", "回复[11]", "接着核对"])
+    assert.ok(answer.includes(text));
+  assert.ok(!answer.includes("回复[6]"));
+  assert.equal(await send("再来一次"), "再来一次");
+});

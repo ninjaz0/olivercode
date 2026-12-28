@@ -1,14 +1,17 @@
 import type {
   AppClient,
   Attachment,
+  DraftBody,
+  DraftResult,
   PermissionMode,
   QueuedMessage,
   Settings,
 } from "@olivercode/contracts";
+import { Autosave } from "./save.ts";
 import { words } from "./text.ts";
 
 export type Part =
-  | { id: string; label: string; file: Attachment }
+  | { id: string; label: string; file: Attachment; bytes?: number; paste?: string; original?: File }
   | { id: string; label: string; reference: string };
 export function attachment(file: Attachment, label?: string): Part {
   return {
@@ -61,8 +64,113 @@ const present = (d: Content) => !!(d.text || d.parts.length);
 function snapshot({ text, parts, start, end, direction, scroll }: Content) {
   return { text, parts, start, end, direction, scroll };
 }
-// Keep drafts in memory per client. Files, clipboard images and text never enter localStorage.
+type Saved = Extract<DraftBody, { kind: "composer" }>;
+function serialize(value: Draft, before?: Content) {
+  const images = new Map<string, string>();
+  function pack(d: Content) {
+    return {
+      ...snapshot(d),
+      parts: d.parts.map((p) => {
+        if ("reference" in p) return p;
+        const { id, label, file, bytes, paste } = p;
+        if (file.type === "file") return { id, label, path: file.path, bytes, paste };
+        images.set(id, file.data);
+        return { id, label, mimeType: file.mimeType };
+      }),
+    };
+  }
+  // A setup command is approved for one launch only. Popup state belongs to the current window.
+  const { setup: _setup, startMenu: _menu, ...saved } = value;
+  const body: Saved = {
+    ...saved,
+    ...pack(value),
+    kind: "composer",
+    stack: value.stack.map(pack),
+    beforeEdit: before && pack(before),
+  };
+  return { body, images: [...images].map(([id, data]) => ({ id, data })) };
+}
+function deserialize(result: DraftResult) {
+  if (result.body?.kind !== "composer") throw new Error("draft");
+  const images = new Map(result.images?.map((i) => [i.id, i.data]));
+  let missing = false;
+  function unpack(d: Saved["stack"][number]): Content {
+    const { start, end, direction, scroll, text } = d;
+    const parts: Part[] = [];
+    for (const p of d.parts) {
+      const { id, label } = p;
+      if ("reference" in p) parts.push(p);
+      else if ("path" in p)
+        parts.push({
+          id,
+          label,
+          file: { type: "file", path: p.path },
+          bytes: p.bytes,
+          paste: p.paste,
+        });
+      else {
+        const data = images.get(id);
+        if (data) parts.push({ id, label, file: { type: "image", mimeType: p.mimeType, data } });
+        else missing = true;
+      }
+    }
+    return { start, end, direction, scroll, text, parts };
+  }
+  const { kind: _kind, beforeEdit, stack, ...value } = result.body;
+  const state: Draft = { ...value, ...unpack(value), stack: stack.map(unpack) };
+  return { state, before: beforeEdit && unpack(beforeEdit), missing };
+}
 export class DraftStore {
+  private save?: Autosave;
+  failed = false;
+  missing = false;
+  constructor(client?: AppClient, slot?: string, side = false) {
+    if (!client) return;
+    const taskId = side && slot ? JSON.parse(slot)[0] : slot;
+    this.save = new Autosave(
+      client.engine,
+      taskId,
+      side ? `side${slot}` : "main",
+      () => serialize(this.state, this.beforeEdit),
+      (r, edited) => {
+        const { state, before, missing } = deserialize(r);
+        this.missing = missing;
+        if (edited) {
+          const d = this.state;
+          this.state = {
+            ...state,
+            ...d,
+            stack: [
+              ...state.stack,
+              ...(before ? [before] : []),
+              ...(present(state) ? [snapshot(state)] : []),
+              ...d.stack,
+            ],
+          };
+        } else {
+          this.beforeEdit = before;
+          this.state = state;
+        }
+        this.emit();
+      },
+      (failed) => {
+        if (this.failed !== failed) {
+          this.failed = failed;
+          this.state = { ...this.state };
+          this.emit();
+        }
+      },
+    );
+  }
+  get ready() {
+    return this.save?.ready ?? Promise.resolve();
+  }
+  flush() {
+    return this.save?.flush() ?? Promise.resolve(true);
+  }
+  private emit() {
+    for (const fn of this.listeners) fn();
+  }
   private state: Draft = { ...content(), stack: [], settings: {} };
   private readonly listeners = new Set<() => void>();
   private initial?: object;
@@ -82,6 +190,7 @@ export class DraftStore {
     }
     return () => {
       if (this.focus === fn) this.focus = undefined;
+      void this.flush();
     };
   }
   requestFocus(onMount = false) {
@@ -92,7 +201,8 @@ export class DraftStore {
     if ("place" in value || "base" in value || "multi" in value || "plan" in value)
       this.state = { ...this.state, setup: undefined };
     this.state = { ...this.state, ...value };
-    for (const fn of this.listeners) fn();
+    this.save?.change();
+    this.emit();
   }
   select({
     selectionStart: start,
@@ -180,12 +290,25 @@ export class DraftStore {
     });
     this.beforeEdit = undefined;
   }
+  discard() {
+    const original = this.state;
+    if (!present(original) || original.editing) return;
+    this.patch(content());
+    const cleared = this.state;
+    return async () => {
+      const latest = this.state;
+      if (latest === cleared) this.patch(snapshot(original));
+      else this.patch({ stack: [...latest.stack, snapshot(original)] });
+      if (!(await this.flush())) throw new Error("changed");
+    };
+  }
   sent(original: Draft) {
     const d = this.state;
     if (d.text !== original.text || d.parts !== original.parts || d.editing !== original.editing)
       return;
     if (d.editing) this.cancelEdit();
     else this.patch({ ...content(), plan: undefined, setup: undefined });
+    void this.flush();
   }
 }
 const clients = new WeakMap<AppClient, Map<string | undefined, DraftStore>>();
@@ -205,7 +328,7 @@ function getDraft(
   }
   let draft = drafts.get(taskId);
   if (!draft) {
-    draft = new DraftStore();
+    draft = new DraftStore(client, taskId, clients === sideClients);
     drafts.set(taskId, draft);
   }
   return draft;

@@ -66,7 +66,7 @@ export async function editRelative(
   if (pathKey(actual, platform) !== pathKey(root, platform)) return;
   return editTarget(root, parts.slice(depth).join("\\"), platform);
 }
-async function inside(root: string, path: string) {
+export async function inside(root: string, path: string, requireExisting = false) {
   const rel = await editRelative(root, path);
   if (!rel || protectedPath(rel)) return false;
   let current = root;
@@ -76,7 +76,7 @@ async function inside(root: string, path: string) {
     const info = await lstat(current).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (!info) return true;
+    if (!info) return !requireExisting;
     if (info.isSymbolicLink()) return false;
     const actual = await physicalPath(current);
     if (protectedPath(actual) || !editTarget(root, actual)) return false;

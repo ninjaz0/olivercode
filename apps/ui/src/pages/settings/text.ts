@@ -46,6 +46,17 @@ export const sections = {
 };
 export type Section = keyof typeof sections;
 export const words = {
+  keepSteps: "旧步骤保留多久",
+  stepsEstimate: "正在估算能省多少空间…",
+  stepsTitle: (days: number) => `只保留最近 ${days} 天的步骤输出？`,
+  stepsBody: "清掉的命令、参数和改动正文无法找回。步骤标题、文件名、行数、对话和撤回备份会保留。",
+  stepsSize: (count: number, size: string) =>
+    `会清理 ${count.toLocaleString()} 条旧步骤，预计能省 ${size}。`,
+  stepsSave: "保存并清理",
+  stepsError: "没能估算空间，设置没有改。请稍后再试。",
+  compactRestart: "重开后先精简对话，再发排队消息",
+  compactHint: "对话快满时先精简，精简失败会暂停排队，等你点发送。",
+  noCompact: "当前任务的 AI 不支持精简，这项设置对它不起作用。",
   daily: "日常",
   work: "做任务",
   agents: "AI 和工具",
@@ -100,8 +111,14 @@ export const words = {
   systemNotify: "系统通知",
   inApp: "软件里也弹出",
   sound: "声音",
+  localTime: "跟随系统",
+  noNotice: "不提醒",
+  showOnly: "只弹",
+  soundOnly: "只响",
+  both: "又弹又响",
   followUp: "正在做时，你说的话",
-  next: "做完这一步再看",
+  next: "做完这一步就告诉它",
+  nextTurn: "等这一轮做完再发",
   now: "马上打断",
   sendKey: "发送键",
   enter: "回车",

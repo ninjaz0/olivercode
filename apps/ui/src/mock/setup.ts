@@ -4,7 +4,13 @@ import {
   ServiceError,
   SetupAgent,
   type SetupApi,
+  type SetupModel,
+  type UpdatePreferences,
 } from "@olivercode/contracts";
+
+import { directory } from "../../../../packages/setup/src/directory.ts";
+import { validateArgs, validateVariables } from "../../../../packages/setup/src/policy.ts";
+import type { MockEngine } from "./engine.ts";
 
 const presets = [
   ["codex", "Codex", "0.180.0", "https://chatgpt.com/codex/install"],
@@ -24,12 +30,25 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 type SetupClient = Client<typeof SetupApi>;
 
 // The browser demo retains variable names only, even while editing a fake install.
-export function setupMock(): SetupClient {
+export function setupMock(engine?: MockEngine): SetupClient {
   const query = new URLSearchParams(globalThis.location?.search);
   const mac = query.get("os") === "mac";
   const welcome = query.get("scene") === "welcome";
   const file = (id: string) =>
     mac ? `/usr/local/bin/${id}` : `C:\\Users\\你\\AppData\\Local\\OliverCode\\ai\\${id}.exe`;
+  const platform = mac ? "darwin-aarch64" : "windows-x86_64";
+  const fromRegistry = (id: string) =>
+    directory(platform, "registry").items.find((i) => i.sourceId === id && i.action === "install");
+  const plans = new Map<string, string>();
+  let updates: UpdatePreferences = { notify: false, minutes: 30 };
+  const models = (names: readonly string[]): SetupModel[] =>
+    names.map((name) => ({
+      id: name.toLowerCase().replaceAll(" ", "-"),
+      name,
+      source: "local",
+      verification: "reported",
+      checkedAt: Date.now(),
+    }));
   const agents = new Map<string, SetupAgent>();
   const listeners = new Set<Parameters<SetupClient["subscribe"]>[0]>();
   const runs = new Map<string, InstallProgress>();
@@ -42,6 +61,21 @@ export function setupMock(): SetupClient {
         name,
         source: "builtin",
         enabled: true,
+        driverId: agentId,
+        canIsolate: i < 2,
+        loginScope: "shared",
+        loginGroupId: agentId,
+        argumentTarget: i < 2 ? "adapter" : "cli",
+        configDir: i < 2 ? (mac ? `~/.${agentId}` : `C:\\Users\\你\\.${agentId}`) : undefined,
+        models: ready
+          ? models(
+              i === 0
+                ? ["GPT-6.3 Astra", "GPT-6.1 Sol"]
+                : i === 1
+                  ? ["Opus 5.6", "Sonnet 5.5", "Haiku 5.5"]
+                  : ["Gemini 4 Neon"],
+            )
+          : [],
         terminalLogin: agentId === "claude",
         state: ready ? "ready" : "missing",
         version: ready ? version : undefined,
@@ -77,11 +111,12 @@ export function setupMock(): SetupClient {
   };
   const save = (agent: SetupAgent) => {
     agents.set(agent.agentId, agent);
+    engine?.setupAgent(agent);
     emit({ type: "agent", agent });
     return structuredClone(agent);
   };
   const status = async () =>
-    structuredClone({ agents: [...agents.values()], installs: [...runs.values()] });
+    structuredClone({ agents: [...agents.values()], installs: [...runs.values()], updates });
   return {
     status,
     refresh: status,
@@ -91,19 +126,149 @@ export function setupMock(): SetupClient {
         listeners.delete(listener);
       };
     },
+    async catalog({ source, query }) {
+      return directory(platform, source, query);
+    },
+    async addAccount({ driverId, name, shareWith }) {
+      const vendor = directory(platform, "vendors").items.find((i) => i.sourceId === driverId);
+      const base = [...agents.values()].find((a) => a.driverId === driverId);
+      if (!base && !vendor?.command) throw new ServiceError("unknown_agent");
+      if (base && !shareWith && !base.canIsolate) throw new ServiceError("shared_login");
+      const shared = shareWith ? get(shareWith) : undefined;
+      if (shared && shared.driverId !== driverId) throw new ServiceError("login_mismatch");
+      const agentId = `instance-${crypto.randomUUID()}`;
+      const group = shared?.loginGroupId ?? (base ? agentId : driverId);
+      return save(
+        SetupAgent.parse({
+          agentId,
+          driverId,
+          name,
+          source: "builtin",
+          enabled: true,
+          state: "ready",
+          version: base?.version ?? "1.0.0",
+          path: base?.path ?? file(driverId),
+          args: base?.args ?? vendor?.command?.split(" ").slice(1),
+          argumentTarget: base?.argumentTarget ?? "cli",
+          removable: true,
+          loginGroupId: group,
+          loginScope: group === driverId ? "shared" : "separate",
+          canIsolate: !!base?.canIsolate,
+          configDir: shared?.configDir ?? (base?.canIsolate ? `profiles/${group}` : undefined),
+          terminalLogin: base?.terminalLogin ?? true,
+          models: [],
+        }),
+      );
+    },
+    async loginImpact({ agentId }) {
+      const current = get(agentId);
+      const agentIds = [...agents.values()]
+        .filter(
+          (a) =>
+            a.loginGroupId === current.loginGroupId ||
+            a.loginScope === "unknown" ||
+            current.loginScope === "unknown",
+        )
+        .map((a) => a.agentId);
+      const reply = await engine?.request({ type: "tasks" });
+      const tasks =
+        reply?.type === "tasks"
+          ? reply.tasks
+              .filter((t) => agentIds.includes(t.agentId))
+              .map((t) => ({
+                title: t.title,
+                taskId: t.taskId,
+                busy: ["running", "queued", "awaiting_approval", "awaiting_answer"].includes(
+                  t.state,
+                ),
+              }))
+          : [];
+      return { agentIds, tasks };
+    },
+    async testModel({ agentId, modelId }) {
+      const a = get(agentId);
+      if (!a.models?.some((m) => m.id === modelId) || modelId === "invalid")
+        throw new ServiceError("unverified_model");
+      return save({
+        ...a,
+        models: a.models?.map((m) =>
+          m.id === modelId ? { ...m, verification: "selected", checkedAt: Date.now() } : m,
+        ),
+      });
+    },
+    async checkUpdates({ agentId }) {
+      for (const a of agents.values()) {
+        if ((agentId && a.agentId !== agentId) || !a.enabled || !a.version) continue;
+        const own = a.driverId === "codex" && !a.pathChosen;
+        const latestVersion = own ? "0.181.0" : a.version;
+        const available = latestVersion !== a.version;
+        save({
+          ...a,
+          latestVersion,
+          update: {
+            checkedAt: Date.now(),
+            owner: own ? "vendor" : "unknown",
+            state: available ? "available" : "current",
+            canUpdate: own && available,
+            command: own
+              ? mac
+                ? "/bin/sh ./install.sh"
+                : "powershell.exe -NoProfile -File .\\install.ps1"
+              : undefined,
+          },
+        });
+      }
+      return status();
+    },
+    async updatePreferences(input) {
+      updates = { ...input };
+      return { ...updates };
+    },
     async installPlan({ agentId }) {
-      const item = presets.find((p) => p[0] === agentId);
+      const planId = crypto.randomUUID();
+      plans.set(planId, agentId);
+      const pin = fromRegistry(agentId);
+      if (pin?.source)
+        return {
+          planId,
+          name: pin.name,
+          source: pin.source,
+          integrity: pin.integrity,
+          version: pin.version,
+          platform: pin.platform,
+          command: "下载并核对 SHA-256",
+          launch: pin.command,
+        };
+      const item = presets.find((p) => p[0] === get(agentId).driverId);
       if (!item) throw new ServiceError("no_installer");
       const shell = agentId === "codex" || agentId === "trae" ? "sh" : "bash";
       return {
+        planId,
+        name: get(agentId).name,
+        version: get(agentId).latestVersion,
         source: item[3] + (mac ? ".sh" : ".ps1"),
         command: mac
           ? `/bin/${shell} ./install.sh`
           : 'powershell.exe -NoProfile -NonInteractive -Command "Get-Content -LiteralPath .\\install.ps1 -Encoding UTF8 -Raw | Invoke-Expression"',
       };
     },
-    async install({ agentId, runId }) {
-      const agent = get(agentId);
+    async install({ agentId, runId, planId }) {
+      if (!planId || plans.get(planId) !== agentId) throw new ServiceError("plan_expired");
+      plans.delete(planId);
+      const pin = fromRegistry(agentId);
+      const agent = pin
+        ? SetupAgent.parse({
+            agentId,
+            name: pin.name,
+            source: "custom",
+            loginScope: "unknown",
+            version: pin.version,
+            args: pin.command?.split(" ").slice(1),
+            state: "missing",
+            pathChosen: true,
+            enabled: true,
+          })
+        : get(agentId);
       if ([...runs.values()].some((r) => r.agentId === agentId))
         throw new ServiceError("install_busy");
       const progress = (phase: InstallProgress["phase"], percent?: number) => {
@@ -124,7 +289,10 @@ export function setupMock(): SetupClient {
         ...agent,
         state: "ready",
         path: file(agentId),
-        version: presets.find((p) => p[0] === agentId)?.[2],
+        version:
+          pin?.version ?? agent.latestVersion ?? presets.find((p) => p[0] === agent.driverId)?.[2],
+        update: undefined,
+        latestVersion: undefined,
       });
       progress("done", 100);
       return ok;
@@ -137,15 +305,46 @@ export function setupMock(): SetupClient {
       }
       return ok;
     },
-    async configure({ agentId, enabled, path, args, env }) {
+    async configure({ agentId, enabled, path, args, env, name, models, defaultModelId }) {
       const agent = get(agentId);
+      if (args) validateArgs(args);
       const names = new Set(agent.envNames);
+      const order =
+        models?.map((choice): SetupModel => {
+          const old = agent.models?.find((m) => m.id === choice.id);
+          return {
+            ...old,
+            ...choice,
+            name: choice.label ?? (old?.label ? choice.id : old?.name) ?? choice.id,
+            source: old?.source ?? "manual",
+            verification: old?.verification ?? "pending",
+          };
+        }) ?? agent.models;
+      if (order && new Set(order.map((m) => m.id)).size !== order.length)
+        throw new ServiceError("invalid_model");
+      if (
+        defaultModelId &&
+        !order?.some(
+          (m) =>
+            m.id === defaultModelId &&
+            !m.hidden &&
+            ["selected", "reported"].includes(m.verification),
+        )
+      )
+        throw new ServiceError("unverified_model");
+
       for (const [key, val] of Object.entries(env ?? {})) {
         if (val === null) names.delete(key);
         else names.add(key);
       }
+      validateVariables(Object.fromEntries([...names].map((k) => [k, ""])));
       return save({
         ...agent,
+        name: name ?? agent.name,
+        storage: names.size ? "memory" : undefined,
+        models: order,
+        defaultModelId:
+          defaultModelId === null ? undefined : (defaultModelId ?? agent.defaultModelId),
         enabled: enabled ?? agent.enabled,
         args: args ?? agent.args,
         envNames: [...names],
@@ -157,11 +356,15 @@ export function setupMock(): SetupClient {
       });
     },
     async addCustom({ name, command, args, env }) {
+      validateArgs(args ?? []);
+      validateVariables(env ?? {});
       return save(
         SetupAgent.parse({
           agentId: `custom-${crypto.randomUUID()}`,
           name,
           source: "custom",
+          loginScope: "unknown",
+          storage: Object.keys(env ?? {}).length ? "memory" : undefined,
           state: "ready",
           enabled: true,
           path: command,
@@ -172,11 +375,14 @@ export function setupMock(): SetupClient {
       );
     },
     async removeCustom({ agentId }) {
-      if (get(agentId).source !== "custom") throw new ServiceError("builtin");
+      if (!get(agentId).removable && get(agentId).source !== "custom")
+        throw new ServiceError("builtin");
+      engine?.setupAgent({ ...get(agentId), enabled: false });
       agents.delete(agentId);
       return ok;
     },
-    async test({ agentId, command }) {
+    async test({ agentId, command, args }) {
+      validateArgs(args ?? [], true);
       await wait(200);
       return { ok: command ? true : get(agentId).state === "ready" };
     },

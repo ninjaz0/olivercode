@@ -1,8 +1,8 @@
 import {
   type AppClient,
   EngineEvent,
+  EngineRequest,
   type Method,
-  Request,
   Response,
   ServiceError,
   services,
@@ -26,7 +26,7 @@ export type Layer = z.infer<typeof Layer>;
 export const FilePath = z.string().min(1).max(32767);
 export const endpoints = {
   ...services,
-  engine: { methods: { request: { input: Request, output: Response } }, events: EngineEvent },
+  engine: { methods: { request: { input: EngineRequest, output: Response } }, events: EngineEvent },
 } as const satisfies Record<keyof AppClient, unknown>;
 const endpoint = z.enum(Object.keys(endpoints) as (keyof AppClient)[]);
 export const Call = z.strictObject({ service: endpoint, method: z.string(), input: z.unknown() });
@@ -63,7 +63,7 @@ export function parseResult(call: Call, raw: unknown): unknown {
   if (!reply.ok) throw new ServiceError(reply.code);
   const result = method(call).output.parse(reply.value);
   if (call.service === "engine") {
-    const request = call.input as Request;
+    const request = call.input as EngineRequest;
     const response = result as Response;
     if (
       "commandId" in request

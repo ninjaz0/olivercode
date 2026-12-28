@@ -37,7 +37,9 @@ const configOptions: SessionConfigOption[] = [
     category: "model",
     name: "模型",
     currentValue: "default",
-    options: [{ value: "default", name: "测试" }],
+    options: script.modelIds?.map((value) => ({ value, name: value })) ?? [
+      { value: "default", name: "测试" },
+    ],
   },
   {
     id: "effort",
@@ -115,7 +117,8 @@ function hangs(method: NonNullable<Script["hangOn"]>[number], signal: AbortSigna
 }
 const resumeOnly = script.resumeOnly;
 const app = new AgentApp()
-  .onRequest("initialize", ({ signal }) => {
+  .onRequest("initialize", ({ signal, params }) => {
+    if (params.clientCapabilities?.session?.promptSuggestions) log("suggestions enabled");
     if (hangs("initialize", signal)) return forever();
     return {
       protocolVersion: 1,
@@ -182,6 +185,7 @@ const app = new AgentApp()
   .onRequest("session/new", async ({ params, client, signal }) => {
     if (hangs("session/new", signal)) return forever();
     configure(params.configOptions);
+    if (params._meta?.testing) log(`text-only ${JSON.stringify(params._meta.testing)}`);
     const sessionId = randomUUID();
     log(`new ${sessionId}`);
     if (script.compact)
@@ -242,6 +246,7 @@ const app = new AgentApp()
     }),
     ({ params }) => {
       log(`steer ${params.prompt[0]?.text}`);
+      if (script.uncertainSteer) throw new Error("no_acknowledgement");
       if (script.reviewAfter === "steer") reviewGate.resolve();
       if (params.prompt.length > 1) log(`steer-files ${JSON.stringify(params.prompt)}`);
       return { outcome: "injected" };
@@ -276,6 +281,12 @@ const app = new AgentApp()
             sessionUpdate: step.op === "text" ? "agent_message_chunk" : "agent_thought_chunk",
             content: { type: "text", text: step.text },
             messageId: step.messageId ?? "m1",
+          });
+          break;
+        case "suggestion":
+          await update({
+            sessionUpdate: "prompt_suggestions_update",
+            suggestions: step.text ? [{ prompt: [{ type: "text", text: step.text }] }] : [],
           });
           break;
         case "modeDrift":
@@ -442,6 +453,9 @@ const app = new AgentApp()
             mode: "form",
             sessionId,
             message: "文件叫什么？",
+            ...(script.answerFiles
+              ? { _meta: { "olivercode/attachments": { files: true, images: true } } }
+              : {}),
             requestedSchema: {
               type: "object",
               properties: { name: { type: "string" } },

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { Button, Empty, Icon } from "../../kit/basic.tsx";
@@ -29,7 +29,12 @@ export default function WelcomePage() {
         !view.errors.get(a.agentId) &&
         usable(a, view.engineAgents.get(a.agentId)?.status, view.completed.has(a.agentId)),
     ) ?? [];
-  const chosen = ready.find((a) => a.agentId === settings.newTask.agentId) ?? ready[0];
+  const [selection, setSelection] = useState(settings.newTask.agentId);
+  const initial = ready[0]?.agentId;
+  useEffect(() => {
+    if (!selection && initial) setSelection(initial);
+  }, [selection, initial]);
+  const chosen = ready.find((a) => a.agentId === selection);
   async function start() {
     if (!chosen || saving) return;
     setSaving(true);
@@ -84,7 +89,7 @@ export default function WelcomePage() {
                 const progress = view.installs.get(id);
                 return (
                   <div className="sr welcome-row" key={id}>
-                    <Avatar icon={iconOf(id)} />
+                    <Avatar icon={iconOf(a.driverId ?? id)} />
                     <span className="sp">
                       <b>{a.name}</b>
                       <small className="n">
@@ -101,7 +106,17 @@ export default function WelcomePage() {
                       )}
                     </span>
                     <span className="v">
-                      <AccountButtons view={view} agent={a} />
+                      {ready.includes(a) && chosen !== a ? (
+                        <Button
+                          size="sm"
+                          aria-label={copy.use(a.name)}
+                          onClick={() => setSelection(id)}
+                        >
+                          {copy.select}
+                        </Button>
+                      ) : (
+                        <AccountButtons view={view} agent={a} />
+                      )}
                     </span>
                   </div>
                 );

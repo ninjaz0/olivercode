@@ -1,11 +1,15 @@
 import type { AgentStatus, AppSettings, PermissionMode } from "@olivercode/contracts";
+import { type NoticeKind, type NoticeMode, noticeMode } from "@olivercode/contracts";
 import { agentName } from "../../app/agents.ts";
+import { taskBeforeSettings } from "../../app/route.ts";
 import { shortcutKeys, shortcuts } from "../../app/shortcuts.ts";
+import { useApp } from "../../app/store.ts";
 import { Icon, Key } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import type { Confirmation } from "./Confirm.tsx";
 import { choice, group, item, row, Select, toggle } from "./Controls.tsx";
 import { type Catalog, type Group, type SettingRow, shorter } from "./catalog.ts";
+import { useStepRetention } from "./StepRetention.tsx";
 import { permissionLabels, shared, words as w } from "./text.ts";
 import type { usePreferences } from "./useAction.ts";
 
@@ -14,6 +18,7 @@ type Preferences = ReturnType<typeof usePreferences>;
 type Days = AppSettings["keepBackupsDays"];
 interface Props extends Preferences {
   mac: boolean;
+  showSteps: boolean;
   agents: AgentStatus[];
   space: SettingRow;
   trusted: Group;
@@ -58,9 +63,25 @@ export function usePreferenceGroups(
 ): Omit<Catalog, "proj" | "ai" | "wt" | "voice" | "arc" | "mnt" | "about"> {
   const { settings: s, save, agents, mac, ask, space, trusted } = props;
   const toast = useToast();
+  const steps = useStepRetention(props, props.showSteps);
+  const previous = taskBeforeSettings();
+  const previousAgent = useApp((s) => (previous ? s.tasks.get(previous)?.agentId : undefined));
+  const compact = agents.find((a) => a.agentId === previousAgent)?.capabilities.compact;
   const { notify: n, diff: d, newTask } = s;
-  const notify = (key: keyof typeof n, label: string) =>
+  const notify = (key: "system" | "inApp", label: string) =>
     toggle(label, n[key], (value) => void save({ notify: { ...n, [key]: value } }));
+  const eventMode = (key: NoticeKind, label: string) =>
+    choice<NoticeMode>(
+      label,
+      noticeMode(n, key),
+      [
+        ["off", w.noNotice],
+        ["show", w.showOnly],
+        ["sound", w.soundOnly],
+        ["both", w.both],
+      ],
+      (v) => void save({ notify: { ...n, modes: { ...n.modes, [key]: v } } }),
+    );
   const setPermission = (permission: PermissionMode) => {
     if (permission === newTask.permission) return;
     if (
@@ -245,6 +266,7 @@ export function usePreferenceGroups(
           w.time,
           s.clock,
           [
+            ["local", w.localTime],
             ["24", w.hour24],
             ["12", w.hour12],
           ],
@@ -264,17 +286,12 @@ export function usePreferenceGroups(
     noti: [
       group(
         "",
-        notify("waiting", w.waiting),
-        notify("finished", w.finished),
-        notify("failed", w.failed),
-        notify("quota", w.quotaBack),
+        eventMode("waiting", w.waiting),
+        eventMode("finished", w.finished),
+        eventMode("failed", w.failed),
+        eventMode("quota", w.quotaBack),
       ),
-      group(
-        w.how,
-        notify("system", w.systemNotify),
-        notify("inApp", w.inApp),
-        notify("sound", w.sound),
-      ),
+      group(w.how, notify("system", w.systemNotify), notify("inApp", w.inApp)),
     ],
     keys,
     chat: [
@@ -285,6 +302,7 @@ export function usePreferenceGroups(
           s.followUp,
           [
             ["next_step", w.next],
+            ["next_turn", w.nextTurn],
             ["now", w.now],
           ],
           (v) => void save({ followUp: v }),
@@ -297,6 +315,12 @@ export function usePreferenceGroups(
             ["mod_enter", w.modEnter(mac ? w.mac : w.windows)],
           ],
           (v) => void save({ sendKey: v }),
+        ),
+        toggle(
+          w.compactRestart,
+          s.compactQueueOnRestart,
+          (v) => void save({ compactQueueOnRestart: v }),
+          previousAgent && !compact ? w.noCompact : w.compactHint,
         ),
         toggle(w.shrink, s.shrinkImages, (v) => void save({ shrinkImages: v })),
       ),
@@ -350,6 +374,7 @@ export function usePreferenceGroups(
           ],
           retain,
         ),
+        ...steps,
         space,
       ),
       group(

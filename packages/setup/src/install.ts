@@ -12,7 +12,7 @@ import {
 
 function plan(agentId: string, system: SystemInfo) {
   const item = builtin(agentId);
-  if (!item) throw new ServiceError("no_installer");
+  if (!item?.script) throw new ServiceError("no_installer");
   const windows = system.platform === "win32";
   const file = windows ? "install.ps1" : "install.sh";
   const source = item.script + (windows ? ".ps1" : ".sh");
@@ -51,6 +51,7 @@ export async function installProgram(
   options: Probe & { download: Downloader },
   signal: AbortSignal,
   progress: (phase: InstallProgress["phase"], percent?: number) => void,
+  recheck?: () => Promise<void>,
 ) {
   const { file, source, executable, args } = plan(agentId, options.system);
   const search = await searchPath(options.system, options.dataDir);
@@ -90,6 +91,8 @@ export async function installProgram(
     )
       throw new ServiceError("download_failed");
     await writeFile(join(cwd, file), bytes, { flag: "wx", mode: 0o600, signal });
+    await recheck?.();
+    signal.throwIfAborted();
     progress("installing");
     const result = await runWithSignal(options.run, {
       command: executable,
@@ -116,7 +119,11 @@ export async function downloadScript(
   { url, signal, progress }: Parameters<Downloader>[0],
   request = fetch,
 ) {
-  if (!builtins.some((item) => url === `${item.script}.ps1` || url === `${item.script}.sh`))
+  if (
+    !builtins.some(
+      (item) => item.script && (url === `${item.script}.ps1` || url === `${item.script}.sh`),
+    )
+  )
     throw new ServiceError("download_failed");
   const init = { signal, redirect: "manual", credentials: "omit" } as const;
   let response = await request(url, init);

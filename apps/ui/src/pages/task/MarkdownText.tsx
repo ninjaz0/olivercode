@@ -4,11 +4,14 @@ import rehypeSanitize from "rehype-sanitize";
 import remarkGfm from "remark-gfm";
 import { useClient } from "../../app/client.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { CopyTable } from "./CopyAnswer.tsx";
+import { LongText } from "./LongText.tsx";
 import { t } from "./text.ts";
 import { safeUrl } from "./timeline.ts";
 export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
   const { shell } = useClient();
   const toast = useToast();
+  if (text.length > 32768) return <LongText text={text} />;
   return (
     <div className="say oc-say">
       <Markdown
@@ -17,6 +20,7 @@ export const MarkdownText = memo(function MarkdownText({ text }: { text: string 
         skipHtml
         urlTransform={(url) => safeUrl(url) ?? ""}
         components={{
+          table: ({ children }) => <CopyTable>{children}</CopyTable>,
           a: ({ href, children }) => {
             const url = href && safeUrl(href);
             return url ? (

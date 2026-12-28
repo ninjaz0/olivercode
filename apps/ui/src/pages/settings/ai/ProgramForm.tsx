@@ -27,10 +27,11 @@ function parseCommand(input: string) {
   return { command, args: parts };
 }
 
-type Field = { id: string; name?: string };
+type Field = { id: string; name?: string; suggested?: string };
 export function ProgramForm({
   view,
   agent,
+  keyLogin,
   onSaved,
   formId,
   pending,
@@ -38,6 +39,7 @@ export function ProgramForm({
 }: {
   view: View;
   agent?: SetupAgent;
+  keyLogin?: boolean;
   onSaved: () => void;
   formId: string;
   pending: string;
@@ -46,10 +48,22 @@ export function ProgramForm({
   const { setup, shell } = useClient();
   const [command, setCommand] = useState("");
   const [extra, setExtra] = useState(agent?.args.join("\n") ?? "");
-  const [name, setName] = useState("");
-  const [fields, setFields] = useState<Field[]>(
-    () => agent?.envNames.map((name) => ({ id: crypto.randomUUID(), name })) ?? [],
-  );
+  const [name, setName] = useState(agent?.name ?? "");
+  const [fields, setFields] = useState<Field[]>(() => {
+    const initial: Field[] =
+      agent?.envNames.map((name) => ({ id: crypto.randomUUID(), name })) ?? [];
+    if (keyLogin) {
+      const known = new Map([
+        ["codex", "OPENAI_API_KEY"],
+        ["claude", "ANTHROPIC_API_KEY"],
+        ["grok", "XAI_API_KEY"],
+      ]);
+      const suggested = known.get(agent?.driverId ?? "");
+      if (!suggested || !agent?.envNames.includes(suggested))
+        initial.push({ id: crypto.randomUUID(), suggested });
+    }
+    return initial;
+  });
   const formRef = useRef<HTMLFormElement>(null);
   const [error, showError] = useState("");
   function setError(message: string) {
@@ -103,7 +117,7 @@ export function ProgramForm({
     for (const field of fields) {
       const key = field.name ?? String(data.get(`key-${field.id}`) ?? "").trim();
       const value = String(data.get(`value-${field.id}`) ?? "");
-      if (!key && !value) continue;
+      if (!value && !field.name && (!key || field.suggested === key)) continue;
       if (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(key) || seen.has(key.toUpperCase())) {
         setError(copy.invalidEnv);
         return;
@@ -119,6 +133,7 @@ export function ProgramForm({
           if (!fields.some((f) => f.name === key) && !env.has(key)) changes.set(key, null);
         const result = await setup.configure({
           agentId: agent.agentId,
+          name: agent.removable ? name.trim() : undefined,
           args: args(),
           env: Object.fromEntries(changes),
         });
@@ -169,41 +184,50 @@ export function ProgramForm({
       }}
     >
       <fieldset disabled={!!pending}>
+        <label className="fg">
+          <span>{copy.name}</span>
+          <input
+            className="fld"
+            readOnly={!!agent && !agent.removable}
+            required
+            maxLength={80}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </label>
         {!agent && (
-          <>
-            <label className="fg">
-              <span>{copy.name}</span>
-              <input className="fld" value={name} onChange={(e) => setName(e.target.value)} />
-            </label>
-            <div className="fg">
-              <span>{copy.custom}</span>
-              <div className="f ai-gap">
-                <input
-                  className="fld m"
-                  aria-label={copy.custom}
-                  placeholder={copy.example}
-                  value={command}
-                  onChange={(e) => {
-                    setTested(false);
-                    setCommand(e.target.value);
-                  }}
-                />
-                <IconButton icon="folder" label={copy.chooseProgram} onClick={() => void pick()} />
-                <Button size="sm" disabled={!command.trim()} onClick={() => void test()}>
-                  {pending === copy.testing ? pending : copy.test}
-                </Button>
-              </div>
-              {tested && (
-                <span className="gr" role="status">
-                  {copy.works}
-                </span>
-              )}
+          <div className="fg">
+            <span>{copy.custom}</span>
+            <div className="f ai-gap">
+              <input
+                className="fld m"
+                aria-label={copy.custom}
+                placeholder={copy.example}
+                value={command}
+                onChange={(e) => {
+                  setTested(false);
+                  setCommand(e.target.value);
+                }}
+              />
+              <IconButton icon="folder" label={copy.chooseProgram} onClick={() => void pick()} />
+              <Button size="sm" disabled={!command.trim()} onClick={() => void test()}>
+                {pending === copy.testing ? pending : copy.test}
+              </Button>
             </div>
-          </>
+            {tested && (
+              <span className="gr" role="status">
+                {copy.works}
+              </span>
+            )}
+          </div>
         )}
         <label className="fg">
-          <span>{copy.args}</span>
+          <span>{agent?.argumentTarget === "adapter" ? copy.adapter : copy.cli}</span>
+          <small className="k3">
+            {agent?.agentId.startsWith("custom-registry-") ? copy.editLocked : copy.argumentHelp}
+          </small>
           <textarea
+            readOnly={agent?.agentId.startsWith("custom-registry-")}
             aria-label={copy.args}
             className="fld m"
             placeholder={copy.argumentsHint}
@@ -215,8 +239,13 @@ export function ProgramForm({
             }}
           />
         </label>
+        <div className="fg">
+          <span>{copy.fixed}</span>
+          <small className="k3">{copy.fixedHint}</small>
+        </div>
         <fieldset className="fg">
           <legend>{copy.environment}</legend>
+          <small className="k3">{keyLogin ? copy.keyHelp : copy.private}</small>
           {fields.map((field) => (
             <div className="f ai-gap" key={field.id}>
               {field.name ? (
@@ -226,6 +255,7 @@ export function ProgramForm({
               ) : (
                 <input
                   className="fld sm m"
+                  defaultValue={field.suggested}
                   name={`key-${field.id}`}
                   aria-label={copy.key}
                   placeholder={copy.key}

@@ -160,7 +160,7 @@ export function useSuggestions({
       });
     for (const c of task?.commands ?? []) {
       const name = `/${c.name.replace(/^\//, "")}`;
-      if (/^\/(?:goal|目标)$/i.test(name)) continue;
+      if (/^\/(?:goal|目标|clear)$/i.test(name)) continue;
       if (match(name + c.description))
         extra.push({
           id: `command-${name}`,
@@ -178,7 +178,7 @@ export function useSuggestions({
         icon: "box",
         choose: () => context("compact"),
       });
-    if (task && clear && match(words.clear))
+    if (task && clear && (match(words.clear) || match("/clear")))
       extra.push({
         id: "reset",
         name: words.clear,
@@ -191,6 +191,10 @@ export function useSuggestions({
     ...first.slice(0, extra.length && !query ? Math.max(4, 8 - extra.length) : 8),
     ...extra,
   ].slice(0, 24);
+  if (symbol === "/" && query.toLowerCase() === "clear" && clear) {
+    const reset = extra.find((item) => item.id === "reset");
+    if (reset) items.splice(0, items.length, reset);
+  }
   const index = Math.min(active, items.length - 1);
   const open = !!trigger;
   useLayoutEffect(() => {

@@ -18,16 +18,20 @@ const ProjectDialogs = lazy(() =>
 
 function Backup({ id }: { id: string }) {
   const { settings } = useSettings();
-  const turnId = useApp((s) => s.tasks.get(id)?.turnId);
+  const task = useApp((s) => s.tasks.get(id));
+  const turnId = task?.turnId;
   const turn = useApp((s) => s.details.get(id)?.turns.findLast((t) => t.turnId === turnId));
-  const phase = useApp((s) => s.details.get(id)?.progress?.phase);
-  if (phase === "before")
+  const progress = useApp((s) => s.details.get(id)?.progress);
+  const copying =
+    progress?.copying || (task?.workspace.kind === "copy" && task.workspace.state === "preparing");
+  if (copying || task?.recording || task?.backingUp)
     return (
       <span className="g">
         <Spinner />
-        {text.backing}
+        {copying ? text.copying : task?.recording ? text.recording : text.backing}
       </span>
     );
+  if (turn?.noBackup || task?.backupSkipped) return <span className="g am el">{text.noUndo}</span>;
   const value = turn?.undone
     ? text.undone
     : turn?.backedUpAt !== undefined
@@ -44,7 +48,7 @@ function Backup({ id }: { id: string }) {
     )
   );
 }
-export function resetTime(time: string, mode: "12" | "24") {
+export function resetTime(time: string, mode: "12" | "24" | "local") {
   const date = new Date(time);
   return text.reset(
     date.toDateString() === new Date().toDateString() ? clock(+date, mode) : text.monthDay(date),

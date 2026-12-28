@@ -15,10 +15,13 @@ export async function openTaskAsTool(store: Pick<AppStore, "open" | "get">, task
   const entry = details
     .get(task.taskId)
     ?.entries.find((e) => e.taskId === task.taskId && e.kind === "message" && e.role === "user");
-  if (entry?.kind !== "message") throw new Error("missing_request");
+  const text =
+    details.get(task.taskId)?.page?.firstPrompt ??
+    (entry?.kind === "message" ? entry.text : undefined);
+  if (text === undefined) throw new Error("missing_request");
   openAsTool({
     title: current.title,
-    text: entry.text,
+    text,
     agentId: current.agentId,
     permission: current.permission,
   });

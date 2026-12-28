@@ -13,6 +13,7 @@ import { useAction } from "../../composer/actions.ts";
 import { type Action, baseName, isComposing, issue, once } from "../../composer/model.ts";
 import { Button, Icon, Key, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
+import { useAnswerFiles } from "./AnswerFiles.tsx";
 import { PathLabel } from "./PathLabel.tsx";
 import { relativeLabel } from "./path.ts";
 import { type Field, fields, initialValues, primaryOption, validate, visible } from "./schema.ts";
@@ -292,7 +293,9 @@ function QuestionField({
 }
 export function QuestionCard({ task, question: q }: { task: Task; question: Question }) {
   const client = useClient();
-  const { submit, pending } = useRespond(task.taskId, q.requestId);
+  const { submit, pending: responding } = useRespond(task.taskId, q.requestId);
+  const { parts, reading, paste, controls } = useAnswerFiles(q.accepts);
+  const pending = responding || reading;
   const inputs = useMemo(() => fields(q.schema), [q.schema]);
   const key = JSON.stringify([task.taskId, task.turnId, q.requestId]);
   const [values, setValues] = useState(
@@ -316,7 +319,15 @@ export function QuestionCard({ task, question: q }: { task: Task; question: Ques
     saved.set(client, drafts);
   }
   function answer(data: Answer | null) {
-    submit({ type: "answer", taskId: task.taskId, requestId: q.requestId, answer: data });
+    if (!pending)
+      submit({
+        type: "answer",
+        taskId: task.taskId,
+        requestId: q.requestId,
+        answer: data,
+        attachments:
+          data && parts.length ? parts.flatMap((p) => ("file" in p ? [p.file] : [])) : undefined,
+      });
   }
   function send(data: Answer) {
     if (!inputs) return;
@@ -359,6 +370,7 @@ export function QuestionCard({ task, question: q }: { task: Task; question: Ques
   return (
     <form
       className="need oc-request"
+      onPaste={inputs && !pending ? paste : undefined}
       aria-busy={pending}
       onKeyDown={(e) => {
         if (e.key === "Enter" && isComposing(e.nativeEvent)) e.preventDefault();
@@ -380,6 +392,7 @@ export function QuestionCard({ task, question: q }: { task: Task; question: Ques
         </Button>
       </div>
       <fieldset className="oc-request-body oc-question-options" disabled={pending}>
+        {inputs && controls}
         {typeof q.schema.description === "string" && (
           <div className="k2">{q.schema.description}</div>
         )}

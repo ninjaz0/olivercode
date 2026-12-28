@@ -31,6 +31,26 @@ export function failure(error: unknown, fallback: string = text.rejected) {
       return fallback;
   }
 }
+type Reversible = Extract<
+  Action,
+  { type: "set_box" | "pin" | "set_group" | "mark_read" | "rename" }
+>;
+const restored = new WeakMap<EnginePort, Map<string, { logical: number; actual: number }>>();
+// An inverse also advances the engine revision. Only our own immediately preceding
+// successful inverse can bridge the two revisions when undoing twice on one task.
+export async function inverse(engine: EnginePort, old: Task, ...actions: Reversible[]) {
+  const map = restored.get(engine) ?? new Map<string, { logical: number; actual: number }>();
+  restored.set(engine, map);
+  const previous = map.get(old.taskId);
+  const logical = old.sidebarRevision ?? 0;
+  let expectedRevision = previous?.logical === logical + 1 ? previous.actual : logical + 1;
+  for (const action of actions) {
+    await command(engine, { ...action, expectedRevision });
+    expectedRevision++;
+  }
+  map.set(old.taskId, { actual: expectedRevision, logical });
+}
+
 export type Placement = { box: TaskBox; wakeAt?: number; wakeOnQuota?: boolean };
 export function placement(task: Task): Placement {
   return {
@@ -52,9 +72,17 @@ export async function restoreBox(
     current.wakeOnQuota !== !!applied.wakeOnQuota
   )
     throw new Error("changed");
-  await command(engine, { type: "set_box", taskId: old.taskId, ...placement(old) });
+  const prior: Placement =
+    old.wakeAt !== undefined && old.wakeAt <= Date.now() ? { box: "active" } : placement(old);
+  const actions: Reversible[] = [{ type: "set_box", taskId: old.taskId, ...prior }];
   if (old.pinned && !current.pinned)
-    await command(engine, { type: "pin", taskId: old.taskId, pinned: true });
+    actions.push({
+      type: "pin",
+      taskId: old.taskId,
+      pinned: true,
+      pinnedAt: old.pinnedAt ?? old.updatedAt,
+    });
+  await inverse(engine, old, ...actions);
 }
 // Dispatch before showing undo. Closing the window must not cancel a pending timer.
 export async function batch(tasks: Task[], apply: (task: Task) => Promise<void>) {

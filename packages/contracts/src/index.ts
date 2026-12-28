@@ -2,7 +2,10 @@
 // Sequence numbers belong to one engine database, across all tasks.
 import { z } from "zod";
 
+import { DraftExchange, DraftResult } from "./drafts.ts";
+
 export * from "./app.ts";
+export * from "./drafts.ts";
 export * from "./files.ts";
 export * from "./git.ts";
 export * from "./schedules.ts";
@@ -14,7 +17,7 @@ export * from "./speech.ts";
 export * from "./terminal.ts";
 export * from "./tools.ts";
 
-import { PermissionMode } from "./settings.ts";
+import { PermissionMode, TextPurpose } from "./settings.ts";
 
 const id = z.string().min(1);
 const text = z.string().refine((s) => s.trim().length > 0);
@@ -104,6 +107,8 @@ export const Capabilities = z.object({
   plan: z.boolean().default(false),
   // The adapter can hold a whole session to reading. Side questions need it.
   readOnly: z.boolean().default(false),
+  textOnly: z.boolean().optional(),
+  suggestions: z.boolean().optional(),
 });
 export type Capabilities = z.infer<typeof Capabilities>;
 export const LoginState = z.enum(["unknown", "authenticated", "unauthenticated", "not_required"]);
@@ -192,6 +197,8 @@ export const Question = z.object({
   message: z.string(),
   schema: z.record(z.string(), z.json()),
   answer: Answer.optional(),
+  accepts: z.object({ files: z.boolean(), images: z.boolean() }).optional(),
+  attachments,
 });
 export type Question = z.infer<typeof Question>;
 export const Cursor = z.object({
@@ -264,6 +271,7 @@ export const Change = z.object({
   binary: z.boolean(),
   additions: time.optional(),
   deletions: time.optional(),
+  fingerprint: id.optional(),
   beforeMode: z.string().optional(),
   afterMode: z.string().optional(),
 });
@@ -347,12 +355,19 @@ export const QueuedMessage = z.object({
   at: time,
   text,
   attachments,
-  when: z.enum(["next_step", "now"]),
+  when: z.enum(["next_step", "next_turn", "now", "interrupt"]),
+  targetTurnId: id.optional(),
   // Set after a stop, failure or restart. Nothing is sent until the user acts.
   paused: z.boolean().default(false),
+  uncertain: z.boolean().optional(),
 });
 export type QueuedMessage = z.infer<typeof QueuedMessage>;
-export const Group = z.object({ groupId: id, name: text, createdAt: time });
+export const Group = z.object({
+  groupId: id,
+  name: text,
+  createdAt: time,
+  manualOrder: time.optional(),
+});
 export type Group = z.infer<typeof Group>;
 export const ProjectAction = z.strictObject({
   actionId: id,
@@ -394,6 +409,9 @@ export const Task = z.object({
   taskId: id,
   projectDir: id,
   title: z.string().default(""),
+  sidebarRevision: time.optional(),
+  pinnedAt: time.optional(),
+  titleEdited: z.boolean().optional(),
   pinned: z.boolean().default(false),
   unread: z.boolean().default(false),
   configOptions: z.array(ConfigOption).default([]),
@@ -411,6 +429,11 @@ export const Task = z.object({
   reason: z.string().optional(),
   permission: PermissionMode.default("ask"),
   box: TaskBox.default("active"),
+  manualOrder: time.optional(),
+  neverSettle: z.boolean().optional(),
+  // Identifies the automatic batch until the task is moved manually or reopened.
+  settledBy: id.optional(),
+  settledAt: time.optional(),
   wakeAt: time.optional(),
   wakeOnQuota: z.boolean().default(false),
   // What most recently moved the task out of "snoozed". Cleared by set_box.
@@ -466,6 +489,15 @@ export const Conversation = z.object({
   turns: z.array(Turn),
   entries: z.array(Entry),
   queue: z.array(QueuedMessage).default([]),
+  page: z
+    .object({
+      older: z.boolean(),
+      newer: z.boolean(),
+      target: id.optional(),
+      firstPrompt: z.string().optional(),
+      pinned: z.array(Entry).optional(),
+    })
+    .optional(),
 });
 export type Conversation = z.infer<typeof Conversation>;
 
@@ -474,6 +506,7 @@ export const Report = z.enum(["always", "if_needed"]);
 export type Report = z.infer<typeof Report>;
 const command = { commandId: id };
 const taskCommand = { ...command, taskId: id };
+const sidebarCommand = { ...taskCommand, expectedRevision: time.optional() };
 const agentCommand = { ...command, projectDir: id.optional(), agentId: id };
 export const Command = z.discriminatedUnion("type", [
   z.strictObject({ ...command, type: z.literal("trust"), projectDir: id }),
@@ -487,6 +520,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...agentCommand,
     type: z.literal("create"),
+    suggest: z.boolean().optional(),
     projectDir: id,
     attachments,
     settings: Settings.optional(),
@@ -511,6 +545,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("send"),
+    suggest: z.boolean().optional(),
     attachments,
     settings: Settings.optional(),
     text,
@@ -527,6 +562,7 @@ export const Command = z.discriminatedUnion("type", [
     type: z.literal("answer"),
     requestId: id,
     answer: Answer.nullable(),
+    attachments,
   }),
   z.strictObject({ ...taskCommand, type: z.literal("fork"), cursorId: id, newTaskId: id, text }),
   // Another task with this conversation up to and including `entryId`, or all of it. Nothing
@@ -581,9 +617,14 @@ export const Command = z.discriminatedUnion("type", [
   // Fails with "unsaved_copy" while it holds changes that were not put back, unless `force`.
   z.strictObject({ ...taskCommand, type: z.literal("remove_copy"), force: z.boolean().optional() }),
   z.strictObject({ ...taskCommand, type: z.literal("set_config"), settings: Settings }),
-  z.strictObject({ ...taskCommand, type: z.literal("rename"), title: text }),
-  z.strictObject({ ...taskCommand, type: z.literal("pin"), pinned: z.boolean() }),
-  z.strictObject({ ...taskCommand, type: z.literal("mark_read"), unread: z.boolean() }),
+  z.strictObject({ ...sidebarCommand, type: z.literal("rename"), title: text }),
+  z.strictObject({
+    ...sidebarCommand,
+    type: z.literal("pin"),
+    pinned: z.boolean(),
+    pinnedAt: time.optional(),
+  }),
+  z.strictObject({ ...sidebarCommand, type: z.literal("mark_read"), unread: z.boolean() }),
   z.strictObject({ ...taskCommand, type: z.literal("delete") }),
   z.strictObject({
     ...taskCommand,
@@ -591,7 +632,8 @@ export const Command = z.discriminatedUnion("type", [
     queueId: id,
     text,
     attachments,
-    when: z.enum(["next_step", "now"]),
+    when: z.enum(["next_step", "next_turn", "now", "interrupt"]),
+    targetTurnId: id.optional(),
   }),
   z.strictObject({
     ...taskCommand,
@@ -627,14 +669,15 @@ export const Command = z.discriminatedUnion("type", [
     permission: PermissionMode,
   }),
   z.strictObject({
-    ...taskCommand,
+    ...sidebarCommand,
     type: z.literal("set_box"),
     box: TaskBox,
+    presetId: id.optional(),
     wakeAt: time.optional(),
     wakeOnQuota: z.boolean().optional(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("set_auto_resume"), enabled: z.boolean() }),
-  z.strictObject({ ...taskCommand, type: z.literal("set_group"), groupId: id.nullable() }),
+  z.strictObject({ ...sidebarCommand, type: z.literal("set_group"), groupId: id.nullable() }),
   // scope "folder" moves every task that used the old path.
   z.strictObject({
     ...taskCommand,
@@ -685,6 +728,7 @@ export const SearchHit = z.object({
 });
 export type SearchHit = z.infer<typeof SearchHit>;
 export const Query = z.discriminatedUnion("type", [
+  z.strictObject({ type: z.literal("reply"), taskId: id, entryId: id }),
   z.strictObject({ type: z.literal("tasks") }),
   z.strictObject({
     type: z.literal("search"),
@@ -709,7 +753,29 @@ export const Query = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("copies") }),
   // Whether a folder can be copied, and the Git branches a copy can start from.
   z.strictObject({ type: z.literal("copy_options"), projectDir: id }),
-  z.strictObject({ type: z.literal("conversation"), taskId: id }),
+  z.strictObject({
+    type: z.literal("conversation"),
+    taskId: id,
+    page: z
+      .strictObject({
+        limit: z.int().min(1).max(200),
+        byteLimit: z
+          .int()
+          .min(1024)
+          .max(4 * 1024 * 1024)
+          .optional(),
+        cursor: id.optional(),
+        direction: z.enum(["before", "after", "around", "previous", "next", "last"]).optional(),
+      })
+      .optional(),
+  }),
+  z.strictObject({
+    type: z.literal("output"),
+    ...identity,
+    toolCallId: id,
+    revision: time.optional(),
+  }),
+  z.strictObject({ type: z.literal("find"), taskId: id, text: id }),
   z.strictObject({ type: z.literal("changes"), ...identity }),
   z.strictObject({ type: z.literal("undo_preview"), ...identity }),
   z.strictObject({ type: z.literal("diff"), ...identity, path: id }),
@@ -722,13 +788,85 @@ export const Query = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("agents") }),
 ]);
 export type Query = z.infer<typeof Query>;
-export const Request = z.union([Command, Query]);
+export const Request = z.union([Command, Query, DraftExchange]);
 export type Request = z.infer<typeof Request>;
+// Keep the browser fixture's command set separate from native-only workflows.
+const anchor = z.strictObject({ id, side: z.enum(["before", "after"]) }).optional();
+export const WorkflowCommand = z.discriminatedUnion("type", [
+  // Continue the conversation in a different trusted folder. History and undo
+  // stay with the archived original, whose latest turn must still match.
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("move_task"),
+    turnId: id,
+    newTaskId: id,
+    projectDir: id,
+  }),
+  z.strictObject({ ...command, type: z.literal("move_group"), groupId: id, anchor }),
+  z.strictObject({
+    ...command,
+    type: z.literal("move_tasks"),
+    taskIds: z
+      .array(id)
+      .min(1)
+      .max(1000)
+      .refine((ids) => new Set(ids).size === ids.length),
+    groupId: id.nullable(),
+    anchor,
+  }),
+  z.strictObject({ ...taskCommand, type: z.literal("set_auto_settle"), enabled: z.boolean() }),
+  z.strictObject({ ...command, type: z.literal("confirm_settlement"), previewId: id }),
+  z.strictObject({ ...command, type: z.literal("undo_settlement"), batchId: id }),
+]);
+export const WorkflowQuery = z.discriminatedUnion("type", [
+  // An omitted days value uses keepStepsDays, including 0 (disabled). Cancel
+  // with the same requestId when the dialog closes or its selection changes.
+  z.strictObject({
+    type: z.literal("step_estimate"),
+    requestId: id,
+    days: z.union([z.literal(30), z.literal(90)]).optional(),
+  }),
+  z.strictObject({ type: z.literal("cancel_step_estimate"), requestId: id }),
+  z.strictObject({
+    type: z.literal("prompt_history"),
+    taskId: id.optional(),
+    beforeEntryId: id.optional(),
+    limit: z.int().min(1).max(100).optional(),
+  }),
+  z.strictObject({
+    type: z.literal("suggest_prompt"),
+    ...identity,
+    revision: time,
+    empty: z.boolean(),
+    dismiss: z.boolean().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("generate_text"),
+    requestId: id,
+    purpose: TextPurpose.exclude(["suggestion"]),
+    // Desktop requires a trusted project for the relative names in paths.
+    projectDir: id.optional(),
+    input: text,
+    paths: z.array(id).max(1000).optional(),
+  }),
+  z.strictObject({ type: z.literal("snooze_times") }),
+  z.strictObject({ type: z.literal("settlement_preview"), days: z.int().min(1).max(3650) }),
+  z.strictObject({ type: z.literal("settlement_batches") }),
+]);
+export const EngineCommand = z.union([Command, WorkflowCommand]);
+export type EngineCommand = z.infer<typeof EngineCommand>;
+export const EngineQuery = z.union([Query, WorkflowQuery]);
+export type EngineQuery = z.infer<typeof EngineQuery>;
+export const EngineRequest = z.union([EngineCommand, EngineQuery, DraftExchange]);
+export type EngineRequest = z.infer<typeof EngineRequest>;
 export const Receipt = z.object({
   type: z.literal("receipt"),
   commandId: id,
   status: z.enum(["accepted", "done", "conflict", "failed", "interrupted"]),
   conflicts: z.array(id).optional(),
+  results: z.array(z.object({ taskId: id, error: id.optional() })).optional(),
+  settlementId: id.optional(),
+  affected: z.array(id).optional(),
   error: z.string().optional(),
   taskId: id.optional(),
 });
@@ -750,7 +888,19 @@ export const UsageAmount = z.object({
   incomplete: z.boolean().optional(),
 });
 export type UsageAmount = z.infer<typeof UsageAmount>;
+export const SmallUsage = z.object({
+  purpose: TextPurpose,
+  agentId: id,
+  modelId: id,
+  calls: time,
+  totalTokens: time,
+  unknownCalls: time,
+  costUsd: z.number().nonnegative().optional(),
+});
+export type SmallUsage = z.infer<typeof SmallUsage>;
 export const UsageReport = z.object({
+  // Separate from coding task totals. Unknown counts are not free calls.
+  smallJobs: z.array(SmallUsage).optional(),
   total: UsageAmount,
   // What the cached part would have cost extra at the full input price.
   cacheSaved: z.number().nonnegative().optional(),
@@ -844,7 +994,77 @@ export const EngineEvent = z.discriminatedUnion("type", [
 ]);
 export type EngineEvent = z.infer<typeof EngineEvent>;
 export const Response = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("reply"), text: z.string() }),
   Receipt,
+  DraftResult,
+  z.object({
+    type: z.literal("output"),
+    revision: time,
+    tail: z.string().optional(),
+    truncated: z.boolean().optional(),
+  }),
+  z.object({ type: z.literal("find"), matches: z.array(z.object({ entryId: id, count: time })) }),
+  z.object({
+    type: z.literal("step_estimate"),
+    requestId: id,
+    days: z.union([z.literal(0), z.literal(30), z.literal(90)]),
+    // Count unique tool steps, not versions of the same step in the event log.
+    count: time,
+    bytes: time,
+    oldestAt: time.optional(),
+    cancelled: z.boolean(),
+  }),
+  z.object({ type: z.literal("cancel_step_estimate"), requestId: id, cancelled: z.boolean() }),
+  z.object({
+    type: z.literal("prompt_history"),
+    items: z.array(
+      z.object({
+        taskId: id,
+        entryId: id,
+        at: time,
+        text: z.string(),
+        attachments: z.array(Attachment),
+        unavailable: time,
+      }),
+    ),
+    nextBeforeEntryId: id.optional(),
+  }),
+  z.object({
+    type: z.literal("suggest_prompt"),
+    ...identity,
+    revision: time,
+    text: z.string().optional(),
+    source: z.enum(["native", "model"]).optional(),
+    extraUsage: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("generate_text"),
+    requestId: id,
+    text: z.string(),
+    source: z.enum(["local", "model"]),
+  }),
+  z.object({
+    type: z.literal("snooze_times"),
+    times: z.array(z.object({ presetId: id, label: text, wakeAt: time })),
+  }),
+  z.object({
+    type: z.literal("settlement_preview"),
+    previewId: id,
+    days: time,
+    candidates: z.array(
+      z.object({
+        taskId: id,
+        title: z.string(),
+        lastActivityAt: time,
+        reason: z.literal("idle_completed"),
+      }),
+    ),
+  }),
+  z.object({
+    type: z.literal("settlement_batches"),
+    confirmedDays: time,
+    batches: z.array(z.object({ batchId: id, at: time, taskIds: z.array(id) })),
+  }),
   z.object({ type: z.literal("tasks"), tasks: z.array(Task) }),
   z.object({ type: z.literal("conversation"), ...Conversation.shape }),
   z.object({ type: z.literal("changes"), ...Changes.shape }),
@@ -893,4 +1113,7 @@ export type Response = z.infer<typeof Response>;
 export interface EnginePort {
   request(message: Request): Promise<Response>;
   subscribe(listener: (event: EngineEvent) => void): () => void;
+}
+export interface NativeEnginePort extends EnginePort {
+  request(message: EngineRequest): Promise<Response>;
 }

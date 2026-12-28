@@ -82,7 +82,7 @@ export function spawnProgram(command: string, args: string[], cwd: string, env: 
 }
 export function startChild(config: Launch, cwd: string) {
   const child = spawnProgram(config.command, config.args ?? [], cwd, {
-    ...process.env,
+    ...(config.isolatedEnv ? {} : process.env),
     ...config.env,
   });
   child.stderr.resume();

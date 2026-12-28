@@ -1,12 +1,21 @@
 import type { Task } from "@olivercode/contracts";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
+import { draftFor } from "../composer/draft.ts";
 import { Button, Icon, Key, Spinner } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
 import { type Anchor, Popover, useToast } from "../kit/overlay.tsx";
 import { viewSchedule } from "../pages/auto/shared/text.ts";
 import { workspaceReady } from "../pages/task/side.ts";
 import { useClient } from "./client.tsx";
-import { batch, command, type Placement, type Preset, restoreBox, snooze } from "./commands.ts";
+import {
+  batch,
+  command,
+  inverse,
+  type Placement,
+  type Preset,
+  restoreBox,
+  snooze,
+} from "./commands.ts";
 import { Dialog } from "./Dialog.tsx";
 import { currentRoute, go } from "./route.ts";
 import { useSettings } from "./settings.tsx";
@@ -15,12 +24,13 @@ import { shortcutKeys } from "./shortcuts.ts";
 import { useApp, useStore } from "./store.ts";
 import { branch } from "./taskActions.ts";
 import { text } from "./text.ts";
+import { order } from "./undo.ts";
 
 type Menu = "context" | "manage" | "open" | "later" | "bulk";
 type Form = "rename" | "group" | "delete" | "date";
 type Layer = { kind: Menu | Form; ids: string[]; anchor: Anchor };
 export type SaveTool = (task: Task) => void | Promise<void>;
-export type OfferUndo = (message: string, undo: () => Promise<void>) => void;
+export type OfferUndo = (message: string, undo: () => Promise<void>, id?: number) => void;
 type Callbacks = {
   offerUndo: OfferUndo;
   onSaveTool?: SaveTool;
@@ -33,6 +43,15 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
   const { busy, run } = useOperation();
   const { settings } = useSettings();
   const client = useClient();
+  const oldest = useApp((s) =>
+    layer?.kind === "context" ? s.details.get(layer.ids[0] ?? "")?.queue[0] : undefined,
+  );
+  const currentDraft =
+    layer?.kind === "context" && layer.ids[0] ? draftFor(client, layer.ids[0]) : undefined;
+  const writing = useSyncExternalStore(
+    currentDraft?.subscribe ?? (() => () => {}),
+    currentDraft?.get ?? (() => undefined),
+  );
   const store = useStore();
   const toast = useToast();
   const save = useSave();
@@ -52,11 +71,17 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
     if (route.page === "task" && ids.includes(route.taskId)) go({ page: "new" });
   }
   function move(ids: string[], placement: Placement) {
+    const id = order();
     void run(async () => {
       if (placement.wakeAt !== undefined && placement.wakeAt <= Date.now())
         throw new Error("changed");
       const { done, failed, error } = await batch(resolve(ids), (task) =>
-        command(engine, { type: "set_box", taskId: task.taskId, ...placement }),
+        command(engine, {
+          type: "set_box",
+          taskId: task.taskId,
+          ...placement,
+          expectedRevision: task.sidebarRevision ?? 0,
+        }),
       );
       if (!done.length) {
         toast(error ?? text.rejected);
@@ -79,6 +104,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
           );
           toast(result.error ?? text.undoneBox);
         },
+        id,
       );
     });
   }
@@ -96,6 +122,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
   }
   function open(kind: Menu | Form, ids: string[], anchor: Anchor) {
     if (busy) return;
+    if (kind === "context" && ids[0]) void store.open(ids[0]).catch(() => {});
     if (kind === "delete" && !settings.confirmDelete) remove(ids);
     else setLayer({ kind, ids, anchor });
   }
@@ -106,16 +133,38 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
     const { taskId } = task;
     const group = (groupId: string | null, name?: string, create = false) => {
       void run(async () => {
+        const id = order();
         const tasks = resolve(ids);
         if (create && groupId && name) await command(engine, { type: "save_group", groupId, name });
         const { done, failed, error } = await batch(tasks, (t) =>
-          command(engine, { type: "set_group", taskId: t.taskId, groupId }),
+          command(engine, {
+            type: "set_group",
+            taskId: t.taskId,
+            groupId,
+            expectedRevision: t.sidebarRevision ?? 0,
+          }),
         );
         if (done.length) complete(failed.map((t) => t.taskId));
+        const notice = error ?? (name ? text.moved(name) : text.removedGroup);
+        if (done.length)
+          offerUndo(
+            notice,
+            async () => {
+              const restored = await batch(done, (t) =>
+                inverse(engine, t, {
+                  type: "set_group",
+                  taskId: t.taskId,
+                  groupId: t.groupId ?? null,
+                }),
+              );
+              toast(restored.error ?? text.undoneBox);
+            },
+            id,
+          );
+        else toast(notice);
         if (!error && groupId && settings.sidebar.group !== "group") {
           if (!(await save({ sidebar: { ...settings.sidebar, group: "group" } }))) return;
         }
-        toast(error ?? (name ? text.moved(name) : text.removedGroup));
       });
     };
     if (kind === "group") return <GroupDialog busy={busy} ids={ids} close={close} group={group} />;
@@ -152,7 +201,19 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
           close={close}
           confirm={(title) =>
             void run(async () => {
-              await command(engine, { type: "rename", taskId, title });
+              const id = order();
+              await command(engine, {
+                type: "rename",
+                taskId,
+                title,
+                expectedRevision: task.sidebarRevision ?? 0,
+              });
+              if (task.title)
+                offerUndo(
+                  text.renamed,
+                  () => inverse(engine, task, { type: "rename", taskId, title: task.title }),
+                  id,
+                );
               close();
             })
           }
@@ -182,7 +243,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
     );
     const back = (name: string) => (
       <>
-        {item("cl", name, next("context"))}
+        {item("cl", name, next(ids.length > 1 ? "bulk" : "context"))}
         <div className="sep" />
       </>
     );
@@ -215,18 +276,39 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
           )}
           {kind === "bulk" && (
             <>
-              {item("clock", text.tomorrow, () => move(ids, snooze("tomorrow")))}
+              {item("clock", text.remind, next("later"), true)}
               {item("list", text.moveGroup, next("group"))}
               {item(
                 "eye",
                 text.read,
                 () =>
                   void run(async () => {
+                    const id = order();
                     const { done, failed, error } = await batch(resolve(ids), (t) =>
-                      command(engine, { type: "mark_read", taskId: t.taskId, unread: false }),
+                      command(engine, {
+                        type: "mark_read",
+                        taskId: t.taskId,
+                        unread: false,
+                        expectedRevision: t.sidebarRevision ?? 0,
+                      }),
                     );
                     if (done.length) complete(failed.map((t) => t.taskId));
-                    if (error) toast(error);
+                    if (done.length)
+                      offerUndo(
+                        error ?? text.marked,
+                        async () => {
+                          const result = await batch(done, (t) =>
+                            inverse(engine, t, {
+                              type: "mark_read",
+                              taskId: t.taskId,
+                              unread: t.unread,
+                            }),
+                          );
+                          toast(result.error ?? text.undoneBox);
+                        },
+                        id,
+                      );
+                    else if (error) toast(error);
                   }),
               )}
               <div className="sep" />
@@ -238,7 +320,26 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
               {item(
                 "pin",
                 task.pinned ? text.unpin : text.pinned,
-                action(() => command(engine, { type: "pin", taskId, pinned: !task.pinned })),
+                action(async () => {
+                  const id = order();
+                  await command(engine, {
+                    type: "pin",
+                    taskId,
+                    pinned: !task.pinned,
+                    expectedRevision: task.sidebarRevision ?? 0,
+                  });
+                  offerUndo(
+                    task.pinned ? text.unpinned : text.didPin,
+                    () =>
+                      inverse(engine, task, {
+                        type: "pin",
+                        taskId,
+                        pinned: task.pinned,
+                        pinnedAt: task.pinned ? (task.pinnedAt ?? task.updatedAt) : undefined,
+                      }),
+                    id,
+                  );
+                }),
               )}
               {task.box !== "active" ? (
                 item("undo", text.restore, () => move(ids, { box: "active" }))
@@ -248,6 +349,31 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
                   {item("clock", text.remind, next("later"), true)}
                 </>
               )}
+              {oldest &&
+                task.box !== "archived" &&
+                item(
+                  "msg",
+                  oldest.uncertain ? text.confirmQueue : text.firstQueued,
+                  action(async () => {
+                    if (oldest.uncertain) {
+                      go({ page: "task", taskId });
+                      return;
+                    }
+                    await command(engine, { type: "send_queued", taskId, queueId: oldest.queueId });
+                  }),
+                )}
+              {currentDraft &&
+                writing &&
+                !writing.editing &&
+                !!(writing.text || writing.parts.length) &&
+                item(
+                  "x",
+                  text.discardDraft,
+                  action(() => {
+                    const undo = currentDraft.discard();
+                    if (undo) offerUndo(text.discarded, undo);
+                  }),
+                )}
               {item("list", text.manage, next("manage"), true)}
               {item("ext", text.openFolder, next("open"), true)}
               {task.scheduleId &&
@@ -302,7 +428,20 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac }: Callback
               {item(
                 "msg",
                 task.unread ? text.read : text.unread,
-                action(() => command(engine, { type: "mark_read", taskId, unread: !task.unread })),
+                action(async () => {
+                  const id = order();
+                  await command(engine, {
+                    type: "mark_read",
+                    taskId,
+                    unread: !task.unread,
+                    expectedRevision: task.sidebarRevision ?? 0,
+                  });
+                  offerUndo(
+                    text.marked,
+                    () => inverse(engine, task, { type: "mark_read", taskId, unread: task.unread }),
+                    id,
+                  );
+                }),
               )}
               {item("box", text.archive, () => move(ids, { box: "archived" }))}
             </>

@@ -279,3 +279,29 @@
 .oc-task .oc-goal {
   white-space: normal;
 }
+.oc-output {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 16em;
+  unicode-bidi: isolate;
+  user-select: text;
+}
+
+.oc-turn-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 5px 16px;
+  border-bottom: 1px solid var(--line);
+}
+.oc-trimmed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.oc-trimmed .n {
+  flex: none;
+}

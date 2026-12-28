@@ -34,6 +34,9 @@ async function simulated(
       session.setPermissionCheckHandler(() => false);
       session.setPermissionRequestHandler((_wc, _permission, answer) => answer(false));
       await win.loadFile(index, { query });
+      // A window that was never shown gets no frames on Windows and Linux, and
+      // each Playwright click would wait seconds for a stable layout.
+      win.showInactive();
       return win.id;
     },
     { index: join(code, "ui", "index.html"), query },
@@ -115,7 +118,7 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
     });
     test("首次下载可以中断再继续，下载中能打字、发送、换任务，结束不录音", async () => {
       const app = await fixture().launch();
-      await simulated(app, code, { scene: "micget" }, async (page) => {
+      await simulated(app, code, { scene: "micget", speechMs: "4000" }, async (page) => {
         await expect(page.getByRole("dialog")).toContainText("声音只在这台电脑上识别");
         await button(page, "不用了").click();
         await button(page, "说话输入").click();
@@ -131,7 +134,9 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
         await expect(input(page)).toHaveValue("");
         await page.locator('[data-task="form"]').click();
         await expect(progress).toBeVisible();
-        await expect(page.getByText("可以说话了", { exact: true })).toBeVisible();
+        await expect(page.getByText("可以说话了", { exact: true })).toBeVisible({
+          timeout: 15_000,
+        });
         await expect(page.locator(".oc-listen")).toHaveCount(0);
         await expect(button(page, "说话输入")).toBeVisible();
       });
@@ -184,7 +189,7 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
     test("录音中点发送或按回车，等识别结束后只发一次最新草稿", async () => {
       const app = await fixture().launch();
       for (const key of [true, false])
-        await simulated(app, code, { scene: "done", slow: "1" }, async (page) => {
+        await simulated(app, code, { scene: "done", speechMs: "4000" }, async (page) => {
           const draft = input(page);
           await record(page);
           if (key) await draft.press("Enter");
@@ -198,7 +203,7 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
     });
     test("点发送后切任务或开始选字，都不能用迟到的结果自动发送", async () => {
       const app = await fixture().launch();
-      await simulated(app, code, { scene: "done", slow: "1" }, async (page) => {
+      await simulated(app, code, { scene: "done", speechMs: "4000" }, async (page) => {
         const draft = input(page);
         await draft.fill("要保留");
         await record(page);
@@ -217,7 +222,7 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
         await expect(page.locator(".oc-listen")).toHaveCount(0);
         await expect(draft).toHaveValue("要保留");
         await draft.dispatchEvent("compositionend");
-        await expect(draft).toHaveValue(`要保留${spoken}`);
+        await expect(draft).toHaveValue(`要保留${spoken}`, { timeout: 15_000 });
         await expect(page.locator(".me").filter({ hasText: "要保留" })).toHaveCount(0);
       });
     });
@@ -231,7 +236,7 @@ export function speechTests(code: string, executable: string, fixture: () => Fix
           await expect(page.locator(".oc-listen")).toHaveCount(0);
           await expect(input(page)).toHaveValue("我的草稿");
         });
-      await simulated(app, code, { scene: "done", slow: "1" }, async (page) => {
+      await simulated(app, code, { scene: "done", speechMs: "4000" }, async (page) => {
         await input(page).fill("不能发到另一项任务");
         await record(page);
         await input(page).press("Enter");

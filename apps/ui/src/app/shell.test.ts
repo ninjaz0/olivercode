@@ -105,7 +105,7 @@ test("Shift 选择按屏幕顺序，能跨越虚拟列表并在锚点消失时�
 });
 test("发送整理命令不依赖撤销计时器，部分失败只撤销成功项，恢复稍后时间与置顶", async () => {
   const { calls, engine } = makeEngine("bad");
-  const previous: Task = { ...base, box: "snoozed", wakeAt: 456, pinned: true };
+  const previous: Task = { ...base, box: "snoozed", wakeAt: Date.now() + 3600000, pinned: true };
   const next = { box: "settled" } as const;
   const op = batch([previous, { ...base, taskId: "bad" }], (t) =>
     command(engine, { type: "set_box", taskId: t.taskId, ...next }),
@@ -121,7 +121,9 @@ test("发送整理命令不依赖撤销计时器，部分失败只撤销成功�
     ["set_box", "pin"],
   );
   const restore = calls[2];
-  assert.ok(restore?.type === "set_box" && restore.wakeAt === 456 && restore.box === "snoozed");
+  assert.ok(
+    restore?.type === "set_box" && restore.wakeAt === previous.wakeAt && restore.box === "snoozed",
+  );
   await assert.rejects(restoreBox(engine, previous, next, base), /changed/);
   assert.equal(calls.length, 4);
 });
@@ -218,5 +220,53 @@ test("快捷键显示和匹配使用同一份清单，区分 Windows 和 Mac 及
   assert.ok(!matchesShortcut(event, "scratch", true));
   assert.ok(
     matchesShortcut({ ...event, ctrlKey: false, metaKey: true, key: "~" }, "scratch", true),
+  );
+});
+
+test("撤销不恢复过期提醒，较晚完成的旧操作不占据栈顶", async () => {
+  const { calls, engine } = makeEngine("bad");
+  await restoreBox(
+    engine,
+    { ...base, box: "snoozed", wakeAt: 1 },
+    { box: "settled" },
+    { ...base, box: "settled" },
+  );
+  const restore = calls[0];
+  assert.ok(
+    restore?.type === "set_box" && restore.box === "active" && restore.wakeAt === undefined,
+  );
+  const { addUndo } = await import("./undo.ts");
+  const item = (order: number) => ({
+    order,
+    message: String(order),
+    expires: order + 5000,
+    run: async () => {},
+  });
+  const queue = addUndo(addUndo([item(2)], item(3), 4), item(1), 5);
+  assert.deepEqual(
+    queue.map((i) => i.order),
+    [1, 2, 3],
+  );
+  assert.deepEqual(
+    addUndo(queue, item(10), 5002).map((i) => i.order),
+    [3, 10],
+  );
+});
+
+test("连续撤销置顶和收好时，恢复位置与重新置顶都计入下次版本校验", async () => {
+  const { engine, calls } = makeEngine();
+  const { inverse } = await import("./commands.ts");
+  const original = { ...base, sidebarRevision: 8 };
+  const pinned = { ...original, pinned: true, pinnedAt: 100, sidebarRevision: 9 };
+  await restoreBox(
+    engine,
+    pinned,
+    { box: "settled" },
+    { ...original, box: "settled", sidebarRevision: 10 },
+  );
+  await inverse(engine, original, { type: "pin", taskId: original.taskId, pinned: false });
+  assert.deepEqual(
+    calls.map((c) => ("expectedRevision" in c ? c.expectedRevision : undefined)),
+    [10, 11, 12],
   );
 });

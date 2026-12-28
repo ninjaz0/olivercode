@@ -76,12 +76,17 @@ test("四档工具展示、进行中的改动统计和折叠里的定位", () =>
   );
   const folded = timeline(entries, [], "folded");
   assert.ok(folded[0]?.kind === "tools" && folded[0].folded);
-  assert.equal(locate(folded, entries, "b"), 0);
+  assert.equal(locate(folded, entries, "b"), 1);
   assert.deepEqual(
     timeline(entries, [], "failed").map((r) => r.key),
     ["b"],
   );
-  assert.equal(timeline(entries, [], "result").length, 0);
+  for (const mode of ["failed", "folded", "result"] as const) {
+    const tools = timeline(entries, [], mode).flatMap((r) =>
+      r.kind === "tools" && !r.folded ? r.tools.map((t) => t.entryId) : [],
+    );
+    assert.deepEqual(tools, ["b", "c"]);
+  }
   assert.deepEqual(liveChanges(entries, "t"), [
     { path: "目录/名.txt", kind: "modified", binary: false, additions: 1, deletions: 1 },
   ]);
@@ -256,4 +261,58 @@ test("同意、拒绝和未知答复只认转接器提供的选项，等待中�
   );
   const wait = { ...e, approval: { ...a, status: "pending" as const, selected: undefined } };
   assert.deepEqual(timeline([writeEntry(), wait], [], "all", false, cwd), []);
+});
+test("只看结果保留插话前回答和最后回答，折叠绝不包住失败或等待中的步骤", () => {
+  const entries: Entry[] = [
+    { ...text(1, "中间"), messageId: "first" },
+    call("ok"),
+    text(2, "答"),
+    text(3, "复"),
+    { ...text(4, "再问"), role: "steering" },
+    call("pending", "pending"),
+    text(5, "后来"),
+  ];
+  assert.deepEqual(
+    timeline(entries, [], "result")
+      .filter((r) => r.kind === "message")
+      .map((r) => r.text),
+    ["答复", "再问", "后来"],
+  );
+  for (const mode of ["all", "failed", "folded", "result"] as const) {
+    const rows = timeline(
+      [
+        ...Array.from({ length: 90 }, (_, i) => call(String(i))),
+        call("err", "failed"),
+        call("wait", "pending"),
+        call("ok"),
+      ],
+      [],
+      mode,
+    );
+    assert.deepEqual(
+      rows.flatMap((r) =>
+        r.kind === "tools" && !r.folded
+          ? r.tools.filter((t) => t.status !== "completed").map((t) => t.entryId)
+          : [],
+      ),
+      ["err", "wait"],
+    );
+  }
+});
+
+test("同一行的多个片段按实际出现次数跳转，旧页不在场时只定位到目标", async () => {
+  const { visibleMatch } = await import("./find.ts");
+  const entries = [text(1, "处处"), text(2, "此处")];
+  const matches = [
+    { entryId: "1", count: 2 },
+    { entryId: "2", count: 1 },
+  ];
+  assert.deepEqual(visibleMatch(matches, 2, timeline(entries, [], "all"), entries), {
+    match: { row: 0, occurrence: 2 },
+  });
+  const tail = entries.slice(1);
+  assert.deepEqual(visibleMatch(matches, 2, timeline(tail, [], "all"), tail), {
+    match: { row: 0, occurrence: 0 },
+  });
+  assert.deepEqual(visibleMatch(matches, 0, timeline(tail, [], "all"), tail), { target: "1" });
 });

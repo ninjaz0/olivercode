@@ -1,9 +1,18 @@
 import { constants } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { access, mkdir, realpath, stat } from "node:fs/promises";
 import { delimiter, isAbsolute, join, normalize, relative, sep, win32 } from "node:path";
-import { ServiceError, type SetupAgent } from "@olivercode/contracts";
+import {
+  type ModelChoice,
+  ServiceError,
+  type SetupAgent,
+  type SetupModel,
+  type UpdatePreferences,
+} from "@olivercode/contracts";
 import { claude, codex, type Launch } from "../../agents/src/config.ts";
 import { launchPlan } from "../../agents/src/process.ts";
+import { vendors } from "../../agents/src/vendors/index.ts";
+import { registryPath, registryPlan, verifyFile } from "./catalog.ts";
+import { mergeEnvironment, validateArgs, validateVariables } from "./policy.ts";
 import { type Runner, runWithSignal } from "./runtime.ts";
 
 export interface SystemInfo {
@@ -48,23 +57,7 @@ export const builtins = [
     args: ["acp"],
     script: "https://antigravity.google/cli/install",
   },
-  {
-    id: "buddy",
-    name: "WorkBuddy",
-    command: "codebuddy",
-    // With no subcommand the TUI guides a first-time user through sign-in.
-    login: { terminal: true, args: [] },
-    args: ["--acp"],
-    script: "https://www.codebuddy.cn/cli/install",
-  },
-  {
-    id: "trae",
-    name: "Trae",
-    command: "traecli",
-    login: { terminal: true, args: ["login"] },
-    args: ["acp", "serve"],
-    script: "https://trae.cn/trae-cli/install",
-  },
+  ...vendors.map((v) => ({ ...v, adapter: undefined })),
 ];
 
 export interface Program {
@@ -73,13 +66,24 @@ export interface Program {
   enabled: boolean;
   path?: string;
   args: string[];
+  // Legacy values only until the vault commit, or a short-lived launch copy.
   env: Record<string, string>;
+  envRefs?: Record<string, string>;
+  driverId?: string;
+  profile?: string;
+  revision?: string;
+  models?: ModelChoice[];
+  defaultModelId?: string;
+  registryId?: string;
+  receipt?: string;
+  updates?: UpdatePreferences;
+  lastModels?: SetupModel[];
 }
 
 export const builtin = (id: string) => builtins.find((b) => b.id === id);
 
 export function defaults(): Program[] {
-  return builtins.map(({ id, name, args }) => ({
+  return builtins.slice(0, 5).map(({ id, name, args }) => ({
     agentId: id,
     name,
     enabled: true,
@@ -88,28 +92,64 @@ export function defaults(): Program[] {
   }));
 }
 
-export function validateProgram(program: Program, system: SystemInfo) {
+export const driverOf = (p: Program) => p.driverId ?? p.agentId;
+export const groupOf = (p: Program) =>
+  p.profile ?? (builtin(driverOf(p)) ? driverOf(p) : "unknown");
+export function profileKey(driver: string) {
+  if (driver === "codex") return "CODEX_HOME";
+  if (driver === "claude") return "CLAUDE_CONFIG_DIR";
+}
+export async function profileEnv(p: Program, dir: string): Promise<Record<string, string>> {
+  const key = profileKey(driverOf(p));
+  if (!p.profile || !key) return {};
+  const root = await realpath(dir);
+  const profiles = join(root, "profiles");
+  const target = join(profiles, p.profile);
+  for (const path of [profiles, target]) {
+    await mkdir(path, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => {
+      if (e.code !== "EEXIST") throw new ServiceError("unsafe_path");
+    });
+    if ((await realpath(path)) !== path || !(await stat(path)).isDirectory())
+      throw new ServiceError("unsafe_path");
+  }
+  return { [key]: target };
+}
+export function validateProgram(
+  program: Program,
+  system: SystemInfo,
+  legacy = false,
+  managed = false,
+) {
   const { path, env, args } = program;
   if (
     path !== undefined &&
     (!path.trim() || /["\r\n\0]/.test(path) || (!isAbsolute(path) && /[/\\:]/.test(path)))
   )
     throw new ServiceError("invalid_path");
-  if (args.some((s) => s.includes("\0"))) throw new ServiceError("invalid_argument");
-  const names = new Set<string>();
-  for (const [key, value] of Object.entries(env)) {
-    const k = key.toUpperCase();
+  if (
+    !/^[a-z0-9_-]{1,128}$/i.test(program.agentId) ||
+    !program.name.trim() ||
+    /[\p{Cc}\p{Bidi_Control}]/u.test(program.name)
+  )
+    throw new ServiceError("invalid_argument");
+  if (legacy) return;
+  validateArgs(args, program.agentId === "draft");
+  const driver = builtin(driverOf(program));
+  // These switches override persistent auto-approval or self-update settings.
+  if (
+    driver?.args.some((a) => ["--ask", "--approval-mode", "--no-auto-update"].includes(a)) &&
+    !driver.args.every((value, i) => args[i] === value)
+  )
+    throw new ServiceError("unsafe_argument");
+  if (driver && managed && !program.registryId) {
+    const extra = args.slice(driver.args.length);
     if (
-      !/^[A-Za-z_][A-Za-z_0-9]*$/.test(key) ||
-      value.includes("\0") ||
-      ["__PROTO__", "CONSTRUCTOR", "PROTOTYPE", "CODEX_PATH", "CLAUDE_CODE_EXECUTABLE"].includes(
-        k,
-      ) ||
-      names.has(k)
+      !driver.args.every((value, i) => args[i] === value) ||
+      extra.some((a) => !["--no-color", "--stdio"].includes(a))
     )
-      throw new ServiceError("invalid_environment");
-    names.add(k);
+      throw new ServiceError("unsafe_argument");
   }
+  validateVariables({ ...program.envRefs, ...env });
   if (path) checkBatch(path, args, system);
 }
 
@@ -154,6 +194,14 @@ function inTree(root: string, path: string, win: boolean) {
   );
 }
 
+export async function safeRoot(system: SystemInfo, dataDir: string) {
+  const working = await realpath(dataDir);
+  for (const project of system.projectDirs()) {
+    if (inTree(await realpath(project).catch(() => project), working, system.platform === "win32"))
+      throw new ServiceError("unsafe_path");
+  }
+  return working;
+}
 export async function searchPath(system: SystemInfo, dataDir: string) {
   const win = system.platform === "win32";
   const forbidden = [dataDir, ...system.projectDirs()].filter(isAbsolute);
@@ -219,6 +267,7 @@ export interface Probe {
   dataDir: string;
   run: Runner;
   probeTimeoutMs?: number;
+  managed?: boolean;
 }
 
 export async function inspectProgram(
@@ -228,25 +277,65 @@ export async function inspectProgram(
   cancel: AbortSignal,
 ): Promise<SetupAgent> {
   const { agentId, name, enabled, args, env } = program;
-  const item = builtin(agentId);
-  const minimumVersion = item?.adapter?.("").minimumCliVersion;
-  const path = await findProgram(program.path ?? item?.command ?? "", options.system, search);
+  const driver = driverOf(program);
+  const item = builtin(driver);
+  const minimumVersion =
+    item?.adapter?.("").minimumCliVersion ??
+    (item && "minimum" in item
+      ? (options.system.platform === "win32" && item.minimumWindows) || item.minimum
+      : undefined);
+  const path = program.registryId
+    ? program.path
+    : await findProgram(program.path ?? item?.command ?? "", options.system, search);
   const info: SetupAgent = {
     agentId,
     name,
     enabled,
     source: item ? "builtin" : "custom",
     args: [...args],
-    envNames: Object.keys(env),
+    envNames: [...new Set([...Object.keys(program.envRefs ?? {}), ...Object.keys(env)])],
+    driverId: driver,
+    loginGroupId: groupOf(program),
+    loginScope: program.profile ? "separate" : item ? "shared" : "unknown",
+    canIsolate: !!profileKey(driver),
+    configDir: program.profile
+      ? join(await realpath(options.dataDir), "profiles", program.profile)
+      : profileKey(driver)
+        ? join(options.system.homeDir, driver === "codex" ? ".codex" : ".claude")
+        : undefined,
+    removable: !!program.driverId || !builtin(agentId),
+    argumentTarget: item?.adapter ? "adapter" : "cli",
+    defaultModelId: program.defaultModelId,
     path: path ?? program.path,
     terminalLogin: false,
     pathChosen: !!program.path,
     minimumVersion,
     state: path ? "broken" : "missing",
   };
+  try {
+    validateProgram(program, options.system, false, options.managed);
+    if (path) checkBatch(path, args, options.system);
+  } catch (error) {
+    return {
+      ...info,
+      args: [],
+      state: "broken",
+      argumentIssue: error instanceof ServiceError ? error.code : "invalid_argument",
+    };
+  }
   if (!path) return info;
-  checkBatch(path, args, options.system);
   if (!enabled) return { ...info, state: "checking" };
+  if (!(await safeRoot(options.system, options.dataDir).catch(() => undefined))) return info;
+  if (program.registryId) {
+    try {
+      const plan = registryPlan(options.system, agentId);
+      if (path !== (await registryPath(options.dataDir, plan))) return info;
+      await verifyFile(path, plan);
+      return { ...info, state: "ready", version: plan.version };
+    } catch {
+      return info;
+    }
+  }
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(options.probeTimeoutMs ?? 5000)]);
   try {
     const result = await runWithSignal(options.run, {
@@ -255,6 +344,7 @@ export async function inspectProgram(
       cwd: options.dataDir,
       homeDir: options.system.homeDir,
       path: search.path,
+      profile: await profileEnv(program, options.dataDir),
       signal,
     });
     if (signal.aborted) throw new ServiceError("timeout");
@@ -289,7 +379,7 @@ export async function loginOf(
   { system, dataDir }: Probe,
   baseEnv: Record<string, string> = {},
 ): Promise<LoginCommand | undefined> {
-  const login = builtin(program.agentId)?.login;
+  const login = builtin(driverOf(program))?.login;
   if (
     !login?.terminal ||
     !info.terminalLogin ||
@@ -303,20 +393,18 @@ export async function loginOf(
   const file = await findProgram(info.path, system, search);
   if (!file) return;
   const win = system.platform === "win32";
-  const cwdParent = await realpath(dataDir);
-  for (const project of system.projectDirs()) {
-    if (inTree(await realpath(project).catch(() => project), cwdParent, win))
-      throw new ServiceError("unsafe_path");
-  }
+  const cwdParent = await safeRoot(system, dataDir);
   const args = [...login.args];
   checkBatch(file, args, system);
-  const env: Record<string, string> = {
-    HOME: system.homeDir,
-    USERPROFILE: system.homeDir,
-    XDG_CONFIG_HOME: join(system.homeDir, ".config"),
-    ...baseEnv,
-    ...program.env,
-  };
+  const env = mergeEnvironment(
+    {
+      HOME: system.homeDir,
+      USERPROFILE: system.homeDir,
+      XDG_CONFIG_HOME: join(system.homeDir, ".config"),
+    },
+    baseEnv,
+    program.env,
+  );
   if (win) {
     // Windows compares names without regard to case. Avoid two different PATHs.
     for (const key of Object.keys(env)) {
@@ -343,12 +431,12 @@ export function launchOf(
   search: Awaited<ReturnType<typeof searchPath>>,
 ): Launch | undefined {
   if (!info.enabled || info.state !== "ready" || !info.path) return;
-  const id = info.agentId;
+  const id = driverOf(program);
   const base: Launch =
     id === "codex" || id === "claude"
       ? (id === "codex" ? codex : claude)(info.path, adapters[id])
       : { id, name: program.name, command: info.path };
-  if (!isAbsolute(base.command) || !search.safe(base.command))
+  if (!isAbsolute(base.command) || (!program.registryId && !search.safe(base.command)))
     throw new ServiceError("invalid_adapter");
   checkBatch(base.command, program.args, system);
   const env: Record<string, string> = { ...program.env, ...base.env };
@@ -357,5 +445,5 @@ export function launchOf(
     env.NoDefaultCurrentDirectoryInExePath = "1";
     if (!Object.keys(env).some((key) => key.toUpperCase() === "PATH")) env.PATH = search.path;
   }
-  return { ...base, args: [...program.args], env };
+  return { ...base, id: program.agentId, name: program.name, args: [...program.args], env };
 }

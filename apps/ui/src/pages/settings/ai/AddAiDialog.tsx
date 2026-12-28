@@ -1,14 +1,21 @@
 import { useId, useRef, useState } from "react";
-import { useClient } from "../../../app/client.tsx";
-import { Button, Done, Icon } from "../../../kit/basic.tsx";
+import { Button, Icon } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
-import { AccountButtons, Avatar, ErrorLine, iconOf, Loading } from "./controls.tsx";
+import { Catalog } from "./Catalog.tsx";
+import { Avatar, ErrorLine, Loading } from "./controls.tsx";
 import { ProgramForm } from "./ProgramForm.tsx";
 import { copy } from "./text.ts";
 import { useSetup, type View } from "./useSetup.ts";
 
-export function AddDialog({ view, onClose }: { view: View; onClose: () => void }) {
-  const { shell } = useClient();
+export function AddDialog({
+  view,
+  onClose,
+  select,
+}: {
+  view: View;
+  onClose: () => void;
+  select?: (id: string) => void;
+}) {
   const formId = useId();
   const [pending, setPending] = useState("");
   const close = () => {
@@ -16,47 +23,33 @@ export function AddDialog({ view, onClose }: { view: View; onClose: () => void }
   };
   const [custom, setCustom] = useState<boolean>();
   const form = useRef<HTMLDivElement>(null);
-  const [picking, setPicking] = useState(false);
-  const [error, setError] = useState("");
-  async function browse() {
-    setError("");
-    setPicking(true);
-    try {
-      await shell.openUrl({ url: "https://agentclientprotocol.com/get-started/registry" });
-    } catch {
-      setError(copy.failedRegistry);
-    } finally {
-      setPicking(false);
-    }
-  }
+  const [browsing, setBrowsing] = useState(false);
+  const choose = select
+    ? (id: string) => {
+        onClose();
+        select(id);
+      }
+    : undefined;
+  if (browsing)
+    return (
+      <Sheet label={copy.more} width={500} onClose={close} className="ai-sheet">
+        <Catalog view={view} back={() => setBrowsing(false)} select={choose} />
+        <div className="bs">
+          <Button size="lg" kind="primary" onClick={close}>
+            {copy.done}
+          </Button>
+        </div>
+      </Sheet>
+    );
   return (
-    <Sheet label={copy.addAi} width={460} onClose={close} className="ai-sheet">
+    <Sheet label={copy.addAi} width={460} onClose={close} className="ai-sheet ai-add">
       <h3>{copy.addAi}</h3>
       <div className="ai-rows">
         {view.loading && !view.agents && <Loading>{copy.loading}</Loading>}
         <ErrorLine message={view.loadError} retry={() => void view.load(true)} />
-        {view.agents
-          ?.filter((a) => a.agentId === "buddy" || a.agentId === "trae")
-          .map((a) => (
-            <div key={a.agentId}>
-              <div className="pk">
-                <Avatar icon={iconOf(a.agentId)} />
-                <b>{a.name}</b>
-                <span className="sp" />
-                {a.state === "ready" && a.enabled && !view.installs.has(a.agentId) ? (
-                  <span className="f gr ai-gap">
-                    <Done />
-                    {copy.ok}
-                  </span>
-                ) : (
-                  <AccountButtons view={view} agent={a} />
-                )}
-              </div>
-              <ErrorLine message={view.errors.get(a.agentId)} />
-            </div>
-          ))}
+        {view.agents && <Catalog view={view} select={choose} />}
         <div className="sep" />
-        <button className="pk" type="button" disabled={picking} onClick={() => void browse()}>
+        <button className="pk" type="button" disabled={!!pending} onClick={() => setBrowsing(true)}>
           <Avatar icon="search" />
           <b>{copy.more}</b>
           <span className="sp" />
@@ -64,7 +57,7 @@ export function AddDialog({ view, onClose }: { view: View; onClose: () => void }
             <Icon name="cr" size="s" />
           </span>
         </button>
-        <ErrorLine message={error} />
+
         <button
           className="pk"
           type="button"

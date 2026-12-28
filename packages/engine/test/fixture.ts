@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
-import type { Request, TaskState } from "@olivercode/contracts";
+import type { EngineRequest as Request, TaskState } from "@olivercode/contracts";
 import { type Script, testingAgent } from "@olivercode/testing-agent";
 import { type EngineOptions, openEngine } from "../src/index.ts";
 

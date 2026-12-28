@@ -2,6 +2,7 @@ import type { Attachment, Change, FileContent, Task } from "@olivercode/contract
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
 import { useSettings } from "../app/settings.tsx";
+import { words as composerText } from "../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, Popover, useToast } from "../kit/overlay.tsx";
@@ -15,7 +16,7 @@ import "./FilesPanel/style.css";
 export interface FilesPanelProps {
   task: Task;
   path?: string;
-  onAttach?: (attachment: Attachment) => void | Promise<void>;
+  onAttach?: (attachment: Attachment, size?: number) => void | boolean | Promise<void>;
 }
 export function FilesPanel(props: FilesPanelProps) {
   return (
@@ -174,7 +175,11 @@ function Files({ task, path, onAttach }: FilesPanelProps) {
         toast(t.missing);
         return;
       }
-      await onAttach({ type: "file", path: selected });
+      if (current.size > 50 * 1024 * 1024) {
+        toast(composerText.bigFile);
+        return;
+      }
+      if ((await onAttach({ type: "file", path: selected }, current.size)) === false) return;
       toast(t.attached);
     } catch {
       toast(t.attachError);

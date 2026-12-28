@@ -222,3 +222,53 @@ test("侧栏进度和待同意标题去掉项目路径，项目外的长路径�
     "第 2 步，Edit src/首页.html",
   );
 });
+
+test("跳过轮前备份先发布进度结束和标记，再完成回执，过期或重复点击不误跳下一轮", async (ctx) => {
+  ctx.mock.timers.enable({ apis: ["setTimeout"] });
+  const { engine, kinds, read } = model("backup");
+  const cmd = { type: "skip_backup", taskId: "form" } as const;
+  await read("form");
+  kinds();
+  const first = await issue(engine, cmd, "skip-1");
+  assert.equal(first.status, "done");
+  assert.deepEqual(kinds(), ["snapshot_progress", "task", "turn", "done"]);
+  assert.deepEqual(await issue(engine, cmd, "skip-1"), first);
+  await assert.rejects(issue(engine, cmd), /backup_not_running/);
+  assert.deepEqual(kinds(), []);
+  for (let i = 0; i < 8; i++) ctx.mock.timers.tick(1000);
+  const c = await read("form");
+  assert.equal(c.task.backupSkipped, "user");
+  assert.equal(c.turns[0]?.noBackup, true);
+  assert.equal(c.turns[0]?.before, undefined);
+  assert.equal(c.turns[0]?.after, undefined);
+  await assert.rejects(
+    engine.request({ type: "task_changes", taskId: "form" }),
+    /snapshots_unavailable/,
+  );
+});
+test("准备副本和记录改动都不能跳过，计时在 AI 结束时停止", async () => {
+  for (const scene of ["copying", "recording"]) {
+    const { engine, read } = model(scene);
+    const events: EngineEvent[] = [];
+    engine.subscribe((e) => events.push(EngineEvent.parse(e)));
+    const c = await read("form");
+    const event = events.find((e) => e.type === "snapshot_progress");
+    assert.ok(event && event.progress.bytes > 0 && event.progress.files > 0);
+    assert.equal(!!event.progress.copying, scene === "copying");
+    if (scene === "recording") assert.equal(c.turns[0]?.agentEndedAt, c.task.endedAt);
+    await assert.rejects(
+      issue(engine, { type: "skip_backup", taskId: "form" }),
+      /backup_not_running/,
+    );
+  }
+});
+test("旧步骤估算能被中止，仅取消相同编号", async () => {
+  const { engine } = model("done");
+  const first = engine.request({ type: "step_estimate", requestId: "a", days: 30 });
+  const second = engine.request({ type: "step_estimate", requestId: "b", days: 90 });
+  await engine.request({ type: "cancel_step_estimate", requestId: "a" });
+  const a = Response.parse(await first),
+    b = Response.parse(await second);
+  assert.ok(a.type === "step_estimate" && a.cancelled);
+  assert.ok(b.type === "step_estimate" && !b.cancelled && b.bytes > 0 && b.days === 90);
+});

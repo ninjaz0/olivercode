@@ -9,13 +9,13 @@ import {
   reservedCommand,
 } from "@olivercode/agents";
 import {
-  type AppSettings,
-  type Command,
+  AppSettings,
+  type EngineCommand as Command,
   type EngineEvent,
   type EnginePort,
-  type Query,
+  type EngineQuery as Query,
   type Receipt,
-  Request,
+  EngineRequest as Request,
   Response,
   Task,
   Turn,
@@ -32,6 +32,7 @@ import { Backups } from "./backups.ts";
 import { branch } from "./branch.ts";
 import { changeContext, historyPrompt, resetSession } from "./context.ts";
 import { Copies, projectStatus } from "./copies.ts";
+import { draftStorage } from "./drafts.ts";
 import {
   changeGoal,
   type GoalCommand,
@@ -43,24 +44,38 @@ import {
 import { type ImportedConversation, saveHistory } from "./history.ts";
 import { checkMessage } from "./input.ts";
 import { answerEntry, entryBase, Ledger, outstanding, requireValue, summarize } from "./ledger.ts";
+import { reorder } from "./order.ts";
 import { Outbox } from "./outbox.ts";
 import { missingPath, overlaps, pathKey } from "./paths.ts";
 import { requirePlan } from "./plans.ts";
-import { Reminders } from "./reminders.ts";
+import { promptHistory } from "./prompts.ts";
+import { Reminders, snoozeTimes } from "./reminders.ts";
 import { Resumes } from "./resume.ts";
 import { finishRewind, range, selection as rewindSelection, truncate } from "./rewind.ts";
 import { continuation, reasonOf, Scheduler } from "./scheduler.ts";
 import type { SeedHooks } from "./seeds.ts";
+import { Settlements } from "./settlements.ts";
 import { archiveSides, stopSides } from "./sides.ts";
 import { active, transition } from "./state.ts";
 import { StepRetention } from "./steps.ts";
 import { storage } from "./storage.ts";
 import { digest, firstSentence, type Plan, sqlite } from "./store.ts";
+import { Suggestions } from "./suggestions.ts";
+import { TextJobs } from "./text-jobs.ts";
 
 export type { ImportedConversation, Seed };
 export interface EngineSettings
   extends Partial<
-    Pick<AppSettings, "keepBackupsDays" | "keepStepsDays" | "maxFileMegabytes" | "copies">
+    Pick<
+      AppSettings,
+      | "textModels"
+      | "snoozePresets"
+      | "autoSettleDays"
+      | "keepBackupsDays"
+      | "keepStepsDays"
+      | "maxFileMegabytes"
+      | "copies"
+    >
   > {
   agents?: ReadonlyMap<string, AgentFactory>;
   maxFileBytes?: number;
@@ -76,12 +91,14 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   probeConcurrency?: number;
   idleTimeoutMs?: number;
   backupTimeoutMs?: number;
+  smallJobTimeoutMs?: number;
   eventLimit?: number;
   autoResumeQuota?: boolean | (() => boolean);
   // Read when the engine opens and again when it closes.
   resumeAfterRestart?: () => boolean;
 }
 export interface Engine extends EnginePort {
+  request(message: Request): Promise<Response>;
   git: {
     exclusive<T>(root: string, work: () => Promise<T>, creating?: boolean): Promise<T>;
     snapshots(
@@ -103,6 +120,7 @@ function limits(patch: EngineSettings, current = { bytes: 16 * 1024 * 1024, days
   const days = patch.keepBackupsDays ?? patch.snapshotRetentionDays ?? current.days;
   const bytes = mb !== undefined ? mb * 1024 * 1024 : (patch.maxFileBytes ?? current.bytes);
   if (
+    !AppSettings.shape.autoSettleDays.safeParse(patch.autoSettleDays).success ||
     (patch.keepStepsDays !== undefined && ![0, 30, 90].includes(patch.keepStepsDays)) ||
     !Number.isSafeInteger(bytes) ||
     bytes < 1 ||
@@ -121,7 +139,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   const idleTimeoutMs = options.idleTimeoutMs ?? 0;
   const eventLimit = options.eventLimit ?? 10000;
   let backups = limits(options);
+  const textModels = AppSettings.shape.textModels.parse(options.textModels);
+  let presets = AppSettings.shape.snoozePresets.parse(options.snoozePresets);
   if (
+    (options.smallJobTimeoutMs !== undefined &&
+      (!Number.isSafeInteger(options.smallJobTimeoutMs) ||
+        options.smallJobTimeoutMs < 1 ||
+        options.smallJobTimeoutMs > 15000)) ||
     (options.backupTimeoutMs !== undefined &&
       (!Number.isSafeInteger(options.backupTimeoutMs) ||
         options.backupTimeoutMs < 1 ||
@@ -157,6 +181,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   );
   const ledger = new Ledger(db, options);
   const steps = new StepRetention(ledger, options.keepStepsDays);
+  const drafts = draftStorage(db, data);
   const stores = new Map<string, Promise<Snapshots>>();
   function snapshots(root: string): Promise<Snapshots> {
     const key = pathKey(root);
@@ -187,7 +212,16 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     settings: options.copies,
   });
   const initialBackup = new Backups(ledger, () => backups.bytes, options.backupTimeoutMs);
-  const scheduler = new Scheduler(ledger, {
+  const jobs: TextJobs = new TextJobs(
+    ledger,
+    data,
+    () => scheduler.agents,
+    textModels,
+    options.smallJobTimeoutMs,
+  );
+  const suggestions = new Suggestions(ledger, jobs);
+  const scheduler: Scheduler = new Scheduler(ledger, {
+    suggestions,
     copies,
     initialBackup,
     agents: new Map(options.agents),
@@ -205,6 +239,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     },
     quota: (id, quota) => reminders.observed(id, quota),
   });
+  const settlements = new Settlements(ledger, changing, () =>
+    copies.query({ type: "copies" }, scheduler),
+  );
   const outbox = new Outbox(ledger, scheduler, (message) =>
     enqueue(
       {
@@ -281,6 +318,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     if (!startup) await steps.clean();
     let failed = false;
     await copies.cleanup(scheduler);
+    await drafts.cleanup().catch(() => {});
     await copies.cleanStores(scheduler, (root) =>
       cleanupStore(
         root,
@@ -340,6 +378,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     reminders.start();
     resumes.open(options.resumeAfterRestart?.() === true);
     steps.start();
+    settlements.start(options.autoSettleDays ?? 0);
   } catch (e) {
     closed = true;
     steps.close();
@@ -364,8 +403,40 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   }
   async function query(q: Query): Promise<Response> {
     switch (q.type) {
-      case "usage":
-        return { type: q.type, ...db.usage.report(q) };
+      case "step_estimate":
+      case "cancel_step_estimate":
+        throw new Error("not_implemented");
+      case "reply":
+        return { type: q.type, text: db.reply(q.taskId, q.entryId) };
+      case "find":
+        return { type: q.type, matches: db.find(q.taskId, q.text) };
+      case "output":
+        ledger.task(q.taskId);
+        return ledger.output.read(q);
+      case "snooze_times":
+        return { type: q.type, times: snoozeTimes(presets) };
+      case "settlement_preview":
+        return settlements.preview(q.days);
+      case "settlement_batches":
+        return settlements.batches();
+      case "prompt_history":
+        return promptHistory(ledger, q);
+      case "suggest_prompt":
+        return suggestions.query(q);
+      case "generate_text": {
+        checkMessage({ text: q.input });
+        const result = await jobs.run({
+          id: `manual/${q.requestId}`,
+          purpose: q.purpose,
+          input: q.input,
+          paths: q.paths,
+        });
+        return { type: q.type, requestId: q.requestId, ...result };
+      }
+      case "usage": {
+        const smallJobs = jobs.usage(q.from, q.to);
+        return { type: q.type, ...db.usage.report(q), ...(smallJobs.length ? { smallJobs } : {}) };
+      }
       case "put_back_preview":
       case "copies":
       case "copy_options":
@@ -381,6 +452,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "tasks":
         return { type: "tasks", tasks: db.all("tasks") };
       case "conversation":
+        if (q.page) {
+          const task = ledger.task(q.taskId);
+          return { type: q.type, task, queue: ledger.queue(q.taskId), ...db.pages(task, q.page) };
+        }
         return {
           type: q.type,
           task: ledger.task(q.taskId),
@@ -641,6 +716,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         commands: !fresh && plan.sessionId ? old?.commands : [],
         autoResume: automatic ? false : !fresh && old?.autoResume,
         box: "active",
+        settledBy: undefined,
+        settledAt: undefined,
         wakeAt: undefined,
         wakeOnQuota: false,
         wakeReason: fresh
@@ -684,6 +761,21 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (round) saveGoal(ledger, task, round);
       if (c.type === "create" && c.goal)
         saveGoal(ledger, task, newGoal(c.commandId, c.goal, c.report));
+      if (
+        (input.type === "create" || input.type === "send") &&
+        input.suggest &&
+        jobs.enabled("suggestion") &&
+        mode === "do" &&
+        !side &&
+        !round &&
+        !automatic &&
+        !queueId &&
+        !plan.seedId &&
+        !plan.attachments?.length &&
+        !task.scheduleId &&
+        !task.goal
+      )
+        plan.suggest = true;
       copies.start(task, input, old);
       const turn = Turn.parse({
         mode,
@@ -988,6 +1080,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     )
       throw new Error("unsupported");
     switch (c.type) {
+      case "move_task":
+        throw new Error("not_implemented");
+      case "confirm_settlement":
+        return settlements.confirm(c);
+      case "undo_settlement":
+        return settlements.undo(c);
       case "put_back":
       case "undo_put_back":
       case "remove_copy":
@@ -1027,9 +1125,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           return ledger.receipt(c, "done");
         });
       }
-      case "create":
+      case "create": {
         if (c.seedId && !options.resolveSeed) throw new Error("seed_unavailable");
-        return enqueue(c, { root: await canonical(c.projectDir) });
+        const receipt = enqueue(c, { root: await canonical(c.projectDir) });
+        if (!c.title && !c.scheduleId && !c.seedId && jobs.enabled("title"))
+          jobs.title(c.taskId, ledger.task(c.taskId).turnId, c.text);
+        return receipt;
+      }
       case "ask_side":
       case "accept_plan":
       case "compact":
@@ -1055,12 +1157,16 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         if (c.type === "enqueue" || c.type === "send_queued")
           copies.checkTask(ledger.task(c.taskId));
         return outbox.command(c);
+      case "move_group":
+      case "move_tasks":
+        return reorder(ledger, changing, c);
       case "save_group":
       case "delete_group": {
         const { groupId } = c;
         return db.transaction(() => {
           if (c.type === "save_group") {
             const group = {
+              ...db.get("groups", groupId),
               groupId,
               name: c.name.trim(),
               createdAt: db.get("groups", groupId)?.createdAt ?? Date.now(),
@@ -1071,7 +1177,11 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             requireValue(db.get("groups", groupId), "unknown_group");
             db.remove("groups", groupId);
             for (const task of db.all("tasks"))
-              if (task.groupId === groupId) ledger.saveTask({ ...task, groupId: undefined });
+              if (task.groupId === groupId)
+                ledger.saveTask(
+                  { ...task, groupId: undefined, manualOrder: undefined },
+                  task.updatedAt,
+                );
             db.publish({ type: "group_deleted", groupId });
           }
           return ledger.receipt(c, "done");
@@ -1127,6 +1237,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         return done;
       }
       case "set_box":
+      case "set_auto_settle":
       case "set_auto_resume":
       case "set_group":
       case "rename":
@@ -1143,20 +1254,45 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           )
             throw new Error("unsupported");
           task.box = c.box;
+          task.settledBy = undefined;
+          task.settledAt = undefined;
           task.wakeReason = undefined;
           if (c.box !== "active") pauseGoal(task);
           task.wakeAt = c.box === "snoozed" ? c.wakeAt : undefined;
           task.wakeOnQuota = c.box === "snoozed" && !!c.wakeOnQuota;
+          if (c.presetId) {
+            if (c.box !== "snoozed" || c.wakeAt !== undefined)
+              throw new Error("invalid_snooze_time");
+            task.wakeAt = requireValue(
+              snoozeTimes(presets).find((p) => p.presetId === c.presetId),
+              "unknown_preset",
+            ).wakeAt;
+          }
         }
+        if (c.type === "set_auto_settle") task.neverSettle = !c.enabled;
         if (c.type === "set_auto_resume") task.autoResume = c.enabled;
+        if (c.type === "set_group" && (c.groupId ?? undefined) !== task.groupId)
+          task.manualOrder = undefined;
         if (c.type === "set_group")
           task.groupId = c.groupId
             ? requireValue(db.get("groups", c.groupId), "unknown_group").groupId
             : undefined;
-        if (c.type === "rename") task.title = c.title.trim();
-        if (c.type === "pin") task.pinned = c.pinned;
+        if (c.type === "rename") {
+          task.title = c.title.trim();
+          task.titleEdited = true;
+        }
+        if (c.type === "pin") {
+          task.pinned = c.pinned;
+          task.pinnedAt = c.pinned ? (c.pinnedAt ?? Date.now()) : undefined;
+        }
         if (c.type === "mark_read") task.unread = c.unread;
         return db.transaction(() => {
+          if (c.type !== "set_auto_resume" && c.type !== "set_auto_settle") {
+            const revision = ledger.task(task.taskId).sidebarRevision ?? 0;
+            if (c.expectedRevision !== undefined && c.expectedRevision !== revision)
+              throw new Error("changed");
+            task.sidebarRevision = revision + 1;
+          }
           if (c.type === "set_box") {
             if (
               task.box === "snoozed" &&
@@ -1214,6 +1350,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             await scheduler.discardProject(task.workDir);
             await copies.deleted(task, scheduler);
             await scheduler.trusted(task.projectDir);
+            await drafts.cleanup();
             await cleanupStore(task.workDir, 0);
           } catch {
             // Deletion already committed. Startup or cleanup can reclaim these
@@ -1352,7 +1489,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         });
         try {
           if (c.type === "approve") agent.approve(c.requestId, c.optionId);
-          else if (c.type === "answer") agent.answer(c.requestId, c.answer);
+          else if (c.type === "answer") agent.answer(c.requestId, c.answer, c.attachments);
           else {
             await agent.steer(c.text, c.attachments);
             db.transaction(() =>
@@ -1365,6 +1502,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
               }),
             );
           }
+          if (entry) outbox.deliver(c.taskId);
           return db.transaction(() => ledger.receipt(c, "done"));
         } catch (e) {
           return db.transaction(() => ledger.receipt(c, "failed", { error: reasonOf(e) }));
@@ -1379,9 +1517,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if ("text" in parsed) checkMessage(parsed);
       if ("goal" in parsed && parsed.goal) checkMessage(parsed.goal);
     }
+    if (parsed.type === "draft") return Response.parse(await drafts.request(parsed));
     // Preserve the wire representation for idempotency after a restart.
     // Optional undefined fields do not survive transport or SQLite JSON.
-    const message: Request = JSON.parse(JSON.stringify(parsed));
+    const message: typeof parsed = JSON.parse(JSON.stringify(parsed));
     if (!("commandId" in message)) return Response.parse(await query(message));
     const id = message.commandId;
     const retired = db.get("retired", id);
@@ -1406,7 +1545,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   async function updateSettings(patch: EngineSettings) {
     if (closed) throw new Error("engine_closed");
     const next = limits(patch, backups);
+    if (patch.agents || patch.textModels) suggestions.clear();
+    jobs.configure(patch.textModels, !!patch.agents);
+    if (patch.snoozePresets !== undefined)
+      presets = AppSettings.shape.snoozePresets.parse(patch.snoozePresets);
     copies.configure(patch.copies);
+    if (patch.autoSettleDays !== undefined) settlements.configure(patch.autoSettleDays);
     const replacing = patch.agents ? scheduler.replaceAgents(new Map(patch.agents)) : undefined;
     // A running turn keeps its store, so both captures use the same limit.
     if (next.bytes !== backups.bytes) stores.clear();
@@ -1498,6 +1642,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       closed = true;
       const cut = options.resumeAfterRestart?.() ? resumes.collect() : [];
       steps.close();
+      suggestions.clear();
+      await Promise.all([settlements.close(), jobs.close()]);
       copies.close();
       outbox.close();
       await Promise.all([reminders.close(), scheduler.close()]);

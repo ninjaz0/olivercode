@@ -5,14 +5,21 @@ import type { Panel } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp, useStore } from "../../app/store.ts";
 import { branch } from "../../app/taskActions.ts";
+import { text as appText } from "../../app/text.ts";
 import { useAction } from "../../composer/actions.ts";
 import { DiffView } from "../../diff/DiffView.tsx";
 import { Button, Done, Icon, IconButton, LineCount, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import { bytes } from "../settings/catalog.ts";
+import { backupWarning } from "./Backup.tsx";
 import { CopyControl, canPut } from "./CopyActions.tsx";
+import { CopyAnswer } from "./CopyAnswer.tsx";
+import { copySelection } from "./clipboard.ts";
 import { openPanel } from "./integrations.tsx";
+import { LongText } from "./LongText.tsx";
 import { responseLabel, stepLabel } from "./label.ts";
 import { MarkdownText, useCopy } from "./MarkdownText.tsx";
+import { Output } from "./Output.tsx";
 import { Tally } from "./Overview.tsx";
 import { PathLabel } from "./PathLabel.tsx";
 import { projectPath, relativeLabel } from "./path.ts";
@@ -50,7 +57,7 @@ function Prompt({
   return (
     <div className="me">
       <div>
-        {entry.text}
+        {entry.text.length > 32768 ? <LongText text={entry.text} /> : entry.text}
         {!!attachments?.length && (
           <span className="oc-attachments">
             {attachments.map(({ file, key }) =>
@@ -98,7 +105,8 @@ function Operation({ entry: e, actions }: { entry: Tool | ResponseEntry; actions
   const local = path && projectPath(cwd, path);
   const target = local && tool && tool.diffs.length === 1 ? tool.diffs[0]?.path : undefined;
   const file = local && tool && ["read", "image"].includes(tool.toolKind ?? "") ? path : undefined;
-  const opensPanel = e.kind === "tool" && (target || file);
+  const opensPanel =
+    e.kind === "tool" && !tool?.trimmed && !tool?.diffLines?.length && (target || file);
   const failed = tool?.status === "failed";
   function click() {
     if (opensPanel && target) actions.open("changes", target);
@@ -124,6 +132,8 @@ function Operation({ entry: e, actions }: { entry: Tool | ResponseEntry; actions
           <bdi className={cx("el", !!tool?.command && "m t12")}>{subject}</bdi>
         )}
         <span className="sp" />
+        {(tool?.status === "in_progress" || tool?.status === "pending") && <Spinner />}
+        {tool?.trimmed && <span className="k3 t12">{t.trimmed}</span>}
         {change && <LineCount {...change} />}
         {tool?.startedAt !== undefined && tool.endedAt !== undefined && (
           <span className="du n">{duration(tool.endedAt - tool.startedAt)}</span>
@@ -134,6 +144,15 @@ function Operation({ entry: e, actions }: { entry: Tool | ResponseEntry; actions
       </button>
       {expanded && (
         <div className="outp m">
+          {tool?.diffLines?.map(({ path, oldLines, newLines }) => (
+            <div className="oc-trimmed" key={`${path}:${oldLines}:${newLines}`}>
+              <PathLabel cwd={cwd} path={path} />
+              <span className="n k2">{t.diffLines(oldLines, newLines)}</span>
+            </div>
+          ))}
+          {tool && !tool.trimmed && (tool.command || tool.toolKind === "execute") && (
+            <Output tool={tool} />
+          )}
           {e.kind === "tool" ? (
             <>
               <bdi>{visible(relativeLabel(cwd, e.title))}</bdi>
@@ -163,7 +182,7 @@ function Operations({
   actions: EntryActions;
   searching: boolean;
 }) {
-  const [open, setOpen] = useState(!row.folded);
+  const [open, setOpen] = useState(false);
   return (
     <div className="box">
       {row.folded && (
@@ -249,11 +268,13 @@ function ReplyActions({
   taskId,
   entryId,
   text,
+  messageId,
   save,
 }: {
   taskId: string;
   entryId: string;
   text: string;
+  messageId?: string;
   save?: () => void;
 }) {
   const client = useClient();
@@ -261,14 +282,13 @@ function ReplyActions({
   const task = useApp((s) => s.tasks.get(taskId));
   const side = useApp((s) => task && s.agents.get(task.agentId)?.status.capabilities.readOnly);
   const { run, pending } = useAction();
-  const copy = useCopy();
   const read = useReadAloud(() => text);
   if (!task) return null;
   const ready = workspaceReady(task) && task.box !== "archived";
   return (
     <>
       <div className="acts">
-        <IconButton size="sm" label={t.copyReply} icon="copy" onClick={() => void copy(text)} />
+        <CopyAnswer {...{ entryId, taskId, text, messageId }} />
         {read.button}
         {ready && side && (
           <IconButton
@@ -323,10 +343,15 @@ export function EntryRow({
           </details>
         );
       return (
-        <div className="oc-answer">
+        <div className="oc-answer" data-reply={row.lastId} onCopy={copySelection}>
           <MarkdownText text={row.text} />
           {showActions && (
-            <ReplyActions taskId={row.entry.taskId} entryId={row.lastId} text={row.text} />
+            <ReplyActions
+              taskId={row.entry.taskId}
+              entryId={row.lastId}
+              messageId={row.entry.messageId}
+              text={row.text}
+            />
           )}
         </div>
       );
@@ -376,25 +401,38 @@ export function EntryRow({
       return (
         <div className="sysl">
           <Done />
-          {t.done} {row.turn.endedAt && duration(row.turn.endedAt - row.turn.startedAt)}
+          {t.done} {turnDuration(row.turn)}
+          {backupWarning(row.turn) && <span className="am">{backupWarning(row.turn)}</span>}
         </div>
       );
   }
 }
-export function Progress({ progress }: { progress: SnapshotProgress }) {
+function turnDuration(turn: Turn) {
+  const stopped = turn.agentEndedAt ?? turn.endedAt;
+  return stopped === undefined ? null : duration(stopped - turn.startedAt);
+}
+export function Progress({
+  progress,
+  recording,
+}: {
+  progress: SnapshotProgress;
+  recording?: boolean;
+}) {
   return (
     <div className="box f oc-progress">
       <Spinner />
       <b>
-        {
-          { after: t.after, before: t.backup, recovery: t.recovering, backup: t.saving }[
-            progress.phase
-          ]
-        }
+        {progress.copying
+          ? appText.copying
+          : recording
+            ? appText.recording
+            : { after: t.after, before: t.backup, recovery: t.recovering, backup: t.saving }[
+                progress.phase
+              ]}
       </b>
       <span className="sp" />
       <span className="k3 n">{t.filesCount(progress.files.toLocaleString())}</span>
-      <span className="k3 n">{(progress.bytes / 1e9).toFixed(2)} GB</span>
+      <span className="k3 n">{bytes(progress.bytes)}</span>
       <span className="bar oc-track" aria-hidden="true">
         <i />
       </span>
@@ -437,8 +475,8 @@ export function End({
           <>
             <Done />
             <b>{t.done}</b>
-            {turn.endedAt !== undefined && (
-              <span className="k3 n hn">{duration(turn.endedAt - turn.startedAt)}</span>
+            {(turn.agentEndedAt ?? turn.endedAt) !== undefined && (
+              <span className="k3 n hn">{turnDuration(turn)}</span>
             )}
             {count > 0 && (
               <>
@@ -460,9 +498,11 @@ export function End({
         )}
         {!turn.undone && count > 0 && panel !== "changes" && (
           <>
-            <Button size="sm" onClick={() => actions.restore(false)}>
-              {t.undo}
-            </Button>
+            {!turn.noBackup && (
+              <Button size="sm" onClick={() => actions.restore(false)}>
+                {t.undo}
+              </Button>
+            )}
             <Button
               size="sm"
               kind={web || canPut(task) ? undefined : "primary"}
@@ -484,6 +524,7 @@ export function End({
         <ReplyActions
           taskId={task.taskId}
           entryId={answer.lastId}
+          messageId={answer.entry.messageId}
           text={answer.text}
           save={actions.save}
         />

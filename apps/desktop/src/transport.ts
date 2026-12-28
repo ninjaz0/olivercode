@@ -1,16 +1,19 @@
-import { AppSettings, Task } from "@olivercode/contracts";
+import { AppSettings, SetupApi, Task } from "@olivercode/contracts";
 import { z } from "zod";
+import { VaultCall, VaultResult } from "./vault.ts";
 import { Call, Push, Reply } from "./wire.ts";
 
 const id = z.int().positive();
 // Issued by the host after native selection, file drop or consent. The public Call has no corresponding fields.
 const Grants = z.strictObject({
   folder: z.string().optional(),
+  login: SetupApi.methods.loginImpact.output.optional(),
   files: z.array(z.string()).optional(),
 });
 export type Grants = z.infer<typeof Grants>;
 export const HostMessage = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("call"), id, call: Call, grants: Grants }),
+  VaultResult,
   z.strictObject({ type: z.literal("close") }),
 ]);
 export const WorkerMessage = z.discriminatedUnion("type", [
@@ -22,6 +25,7 @@ export const WorkerMessage = z.discriminatedUnion("type", [
   }),
   z.strictObject({ type: z.literal("reply"), id, reply: Reply }),
   z.strictObject({ type: z.literal("push"), push: Push }),
+  VaultCall,
   z.strictObject({ type: z.literal("closed") }),
 ]);
 export type WorkerMessage = z.infer<typeof WorkerMessage>;

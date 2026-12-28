@@ -145,7 +145,14 @@ function Body({
           ? {
               side: draft.side,
               number: draft.number,
-              editor: <Editor key={cellId(draft)} draft={draft} close={review.close} />,
+              editor: (
+                <Editor
+                  key={cellId(draft)}
+                  draft={draft}
+                  changed={review.changed}
+                  close={review.close}
+                />
+              ),
             }
           : undefined
       }
@@ -281,6 +288,9 @@ function Panel({
     listRef.current?.scrollTo(0, 0);
   }
   const review = useReview(engine, JSON.stringify([taskId, turnId, scope]));
+  const marks = useReview(engine, JSON.stringify([taskId, "seen", whole ? null : turnId]));
+  const version = (c: Change) => c.fingerprint ?? JSON.stringify([turnId, c]);
+  const checkedVersion = (c: Change) => marks.seen.get(c.path) === version(c);
   const status = useRestoreStatus(projectDir);
   const blocked = isBusy(task) || task.folderMissing || status.blocked;
   const api = useMemo(
@@ -319,7 +329,7 @@ function Panel({
   const active = changes?.filter((c) => !undone.has(c.path)) ?? [];
   const added = active.reduce((sum, c) => sum + (c.additions ?? 0), 0);
   const removed = active.reduce((sum, c) => sum + (c.deletions ?? 0), 0);
-  const seen = changes?.filter((c) => review.seen.has(c.path)).length ?? 0;
+  const seen = changes?.filter(checkedVersion).length ?? 0;
   const skipped = skips(result.data?.skipped ?? [], whole ? [] : (turn?.skipped ?? []));
   const layoutValue = layout ?? settings.diff.layout;
   const ignoreValue = ignore ?? settings.diff.ignoreWhitespace;
@@ -368,17 +378,21 @@ function Panel({
   function openFile(file: string, open: boolean, mark?: boolean) {
     setTarget(undefined);
     setPage(current);
-    const seen = new Set(review.seen);
-    if (mark) seen.add(file);
-    else if (mark === false) seen.delete(file);
+    if (mark !== undefined) {
+      const seen = new Map(marks.seen);
+      const change = changes?.find((c) => c.path === file);
+      if (mark && change) seen.set(file, version(change));
+      else seen.delete(file);
+      marks.update({ seen });
+    }
     if (query) setSearchOpen(new Map(searchOpen).set(file, open));
     const normal = query && mark === undefined ? review.open : new Map(review.open).set(file, open);
-    review.update({ open: normal, seen });
+    review.update({ open: normal });
   }
   function render(change: Change) {
     const candidate = preview.data?.get(change.path);
     const done = undone.has(change.path) || candidate?.undone;
-    const checked = review.seen.has(change.path);
+    const checked = checkedVersion(change);
     const focus = targetIndex >= 0 && filtered[targetIndex] === change;
     const open =
       focus ||
@@ -591,7 +605,13 @@ function Panel({
         )}
         <Skipped files={skipped} cwd={task.workDir} />
       </div>
-      {!source && <Notes review={review} cwd={task.workDir} onNotes={onNotes} />}
+      {!source && (
+        <Notes
+          review={{ ...review, localOnly: review.localOnly || marks.localOnly }}
+          cwd={task.workDir}
+          onNotes={onNotes}
+        />
+      )}
       {dialog?.type === "undo" && (
         <UndoDialog
           task={task}

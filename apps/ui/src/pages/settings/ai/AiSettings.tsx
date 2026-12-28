@@ -16,9 +16,10 @@ import {
   Progress,
   summary,
 } from "./controls.tsx";
+import { Accounts, Models, UpdateRows } from "./Instances.tsx";
 import { loggingIn } from "./login.ts";
 import { ProgramForm } from "./ProgramForm.tsx";
-import { copy } from "./text.ts";
+import { copy, problem } from "./text.ts";
 import { useSetup, type View } from "./useSetup.ts";
 
 function Row({ label, hint, children }: { label: string; hint?: string; children?: ReactNode }) {
@@ -92,41 +93,18 @@ function Defaults({ status, view }: { status: AgentStatus; view: View }) {
   const { settings, update } = useSettings();
   const id = status.agentId;
   const current = settings.newTask;
-  const { modelId: _model, ...common } = current;
-  const selected = current.agentId === id;
-  const options = selected ? current.options : {};
-  const model = selected ? current.modelId : undefined;
-  const configurable = status.configOptions.filter(
-    (o) => o.category !== "model" || !status.models.length,
-  );
-  if (!status.models.length && !configurable.length) return null;
-  const save = (key: string, value: string | boolean, isModel = false) => {
+  const options = current.options;
+  const configurable = status.configOptions.filter((o) => o.category !== "model");
+  if (!configurable.length || (current.agentId && current.agentId !== id)) return null;
+  const save = (key: string, value: string | boolean) => {
     void view.act(id, copy.saving, copy.failedSave, () =>
-      update({
-        newTask: {
-          ...common,
-          agentId: id,
-          ...(isModel ? { modelId: String(value) } : model ? { modelId: model } : {}),
-          options: isModel ? options : { ...options, [key]: value },
-        },
-      }),
+      update({ newTask: { ...current, agentId: id, options: { ...options, [key]: value } } }),
     );
   };
   return (
     <>
       <h5>{copy.newTask}</h5>
       <div className="gp">
-        {!!status.models.length && (
-          <Row label={copy.model}>
-            <Segmented
-              size="sm"
-              label={copy.model}
-              options={status.models.map((m) => ({ value: m.id, label: m.name }))}
-              value={model ?? status.models[0]?.id ?? ""}
-              onChange={(v) => save("model", v, true)}
-            />
-          </Row>
-        )}
         {configurable.map((o) => (
           <Row label={o.name} key={o.id}>
             {o.type === "boolean" ? (
@@ -165,12 +143,22 @@ function Defaults({ status, view }: { status: AgentStatus; view: View }) {
   );
 }
 
-function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBack: () => void }) {
+function Details({
+  view,
+  agent,
+  onBack,
+  select,
+}: {
+  view: View;
+  agent: SetupAgent;
+  onBack: () => void;
+  select: (id: string) => void;
+}) {
   const { setup, shell } = useClient();
   const { settings } = useSettings();
   const formId = useId();
   const [pending, setPending] = useState("");
-  const [edit, setEdit] = useState(false);
+  const [edit, setEdit] = useState<boolean | "key">(false);
   const [remove, setRemove] = useState(false);
   const id = agent.agentId;
   const engine = view.engineAgents.get(id);
@@ -193,7 +181,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
     <>
       <div className="f ai-detail">
         <IconButton label={copy.back} icon="cl" onClick={onBack} />
-        <Avatar icon={iconOf(id)} large />
+        <Avatar icon={iconOf(agent.driverId ?? id)} large />
         <div>
           <h2>{agent.name}</h2>
           <span className="k3 n">{summary(agent, status)}</span>
@@ -211,12 +199,23 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
         />
       </div>
       <ErrorLine message={view.errors.get(id)} />
+      {agent.storage && agent.storage !== "encrypted" && (
+        <ErrorLine
+          message={[copy.storage[agent.storage], agent.missingEnv?.join("、")]
+            .filter(Boolean)
+            .join(" · ")}
+        />
+      )}
+      <ErrorLine
+        message={agent.argumentIssue ? problem(agent.argumentIssue, copy.invalidArgs) : undefined}
+      />
       {usable && (
         <>
           <div className="gp">
             <Row label={loggingIn(view.states.get(id)) ? copy.account : account(status)}>
               <AccountButtons chooseProgram={chooseProgram} view={view} agent={agent} />
             </Row>
+            <Accounts view={view} agent={agent} select={select} edit={() => setEdit("key")} />
           </div>
           <h5 className="f ai-gap">
             {settings.quotaDisplay === "left" ? copy.quota : copy.usedQuota}
@@ -234,6 +233,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
             <QuotaRows quota={engine?.quota} />
           </div>
           {status && <Defaults status={status} view={view} />}
+          <Models view={view} agent={agent} />
         </>
       )}
       <h5>{copy.program}</h5>
@@ -246,9 +246,13 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
               <Button
                 size="sm"
                 disabled={busy || !agent.enabled || view.loading}
-                onClick={() => void view.load(true)}
+                onClick={() => (agent.version ? void view.checkUpdates(id) : void view.load(true))}
               >
-                {view.loading ? copy.checking : copy.check}
+                {view.loading || busy
+                  ? copy.checking
+                  : agent.version
+                    ? copy.checkVersions
+                    : copy.check}
               </Button>
               {agent.source === "builtin" && agent.enabled && !agent.pathChosen && (
                 <InstallButton view={view} items={[agent]} />
@@ -256,6 +260,25 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
             </>
           )}
         </Row>
+        {agent.update && (
+          <div className="sr ai-version">
+            <span>
+              {copy.updateState[agent.update.state]} ·{" "}
+              {new Date(agent.update.checkedAt).toLocaleString("zh-CN")}
+              <small>{agent.update.source}</small>
+              {agent.update.state === "available" && (
+                <>
+                  {agent.update.command && <small className="m">{agent.update.command}</small>}
+                  {!agent.update.canUpdate && (
+                    <small>
+                      {agent.update.owner === "unknown" ? copy.manualUpdate : copy.inUse}
+                    </small>
+                  )}
+                </>
+              )}
+            </span>
+          </div>
+        )}
         <Row label={copy.location} hint={agent.path ?? copy.unknown}>
           {agent.source === "builtin" && agent.pathChosen && (
             <Button
@@ -270,11 +293,16 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
               {copy.auto}
             </Button>
           )}
-          <Button size="sm" disabled={busy} onClick={chooseProgram}>
+          <Button
+            size="sm"
+            disabled={busy || id.startsWith("custom-registry-")}
+            onClick={chooseProgram}
+          >
             {copy.select}
           </Button>
         </Row>
-        <Row label={copy.args}>
+        <Row label={copy.profile} hint={agent.configDir ?? copy.noProfile} />
+        <Row label={copy.args} hint={agent.argumentTarget === "adapter" ? copy.adapter : copy.cli}>
           <span className="k3 m el" title={agent.args.join(" ")}>
             {agent.args.join(" ") || copy.none}
           </span>
@@ -282,7 +310,10 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
             {copy.edit}
           </Button>
         </Row>
-        <Row label={copy.environment}>
+        <Row
+          label={copy.environment}
+          hint={agent.storage ? copy.storage[agent.storage] : undefined}
+        >
           <span className="k3 m el" title={agent.envNames.join("、")}>
             {agent.envNames.join("、") || copy.none}
           </span>
@@ -290,7 +321,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
             {copy.edit}
           </Button>
         </Row>
-        {agent.source === "custom" && (
+        {(agent.removable ?? agent.source === "custom") && (
           <Row label={agent.name}>
             <Button size="sm" disabled={busy} onClick={() => setRemove(true)}>
               {copy.remove}
@@ -309,6 +340,7 @@ function Details({ view, agent, onBack }: { view: View; agent: SetupAgent; onBac
         >
           <h3>{copy.program}</h3>
           <ProgramForm
+            keyLogin={edit === "key"}
             view={view}
             agent={agent}
             formId={formId}
@@ -366,7 +398,8 @@ export function AiSettings({
         view.installs.has(a.agentId),
     ) ?? [];
   const updates = items.filter(
-    (a) => a.source === "builtin" && a.enabled && !a.pathChosen && a.state !== "missing",
+    (a, i) =>
+      a.update?.canUpdate && items.findIndex((b) => b.update?.canUpdate && b.path === a.path) === i,
   );
   const back = () => {
     setSelected(undefined);
@@ -382,7 +415,13 @@ export function AiSettings({
       {!view.agents && view.loading ? (
         <Loading>{copy.loading}</Loading>
       ) : current ? (
-        <Details key={current.agentId} agent={current} view={view} onBack={back} />
+        <Details
+          key={current.agentId}
+          agent={current}
+          view={view}
+          onBack={back}
+          select={setSelected}
+        />
       ) : (
         <>
           <div className="f ai-heading">
@@ -395,6 +434,13 @@ export function AiSettings({
               disabled={view.loading}
               onClick={() => void view.load(true)}
             />
+            <Button
+              size="sm"
+              disabled={view.loading || view.busy.has("updates")}
+              onClick={() => void view.checkUpdates()}
+            >
+              {view.busy.get("updates") ?? copy.checkVersions}
+            </Button>
             <InstallButton all view={view} items={updates} />
             <Button size="sm" onClick={() => setAdding(true)}>
               <Icon name="plus" size="s" />
@@ -435,10 +481,17 @@ export function AiSettings({
                       <tr key={id}>
                         <td>
                           <span className="f ai-name">
-                            <Avatar icon={iconOf(id)} />
+                            <Avatar icon={iconOf(a.driverId ?? id)} />
                             <b>{a.name}</b>
                           </span>
                           <ErrorLine message={view.errors.get(id)} />
+                          <ErrorLine
+                            message={
+                              a.storage && a.storage !== "encrypted"
+                                ? copy.storage[a.storage]
+                                : undefined
+                            }
+                          />
                         </td>
                         <td className="k2">
                           {showActions ? (
@@ -490,9 +543,10 @@ export function AiSettings({
               </table>
             </div>
           )}
+          <UpdateRows view={view} />
         </>
       )}
-      {adding && <AddDialog view={view} onClose={() => setAdding(false)} />}
+      {adding && <AddDialog view={view} select={setSelected} onClose={() => setAdding(false)} />}
     </div>
   );
 }

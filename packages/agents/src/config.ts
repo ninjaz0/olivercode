@@ -17,6 +17,7 @@ export interface SessionModes {
   readOnly?: NativeOptions;
   // Native session-only restrictions. Never taken from task settings.
   readOnlyMeta?: Record<string, unknown>;
+  textOnlyMeta?: Record<string, unknown>;
   // Never offer a switch to implementation as an ordinary tool permission.
   exit?: { allow: string[]; reject: string; interrupts?: boolean };
 }
@@ -28,10 +29,16 @@ export interface Launch {
   command: string;
   args?: string[];
   env?: Record<string, string>;
+  // Desktop supplies a complete per-instance environment. Never merge host aliases into it.
+  isolatedEnv?: boolean;
+  // Local trial or exact session/set_config_option receipts scoped to this login.
+  extraModels?: string[];
+  restricted?: boolean;
   modes?: SessionModes;
   loginMethods?: string[];
   failures?: { field: string; reasons: Record<string, FailureReason> };
   adapterVersion?: string;
+  nativeSuggestions?: boolean;
   minimumCliVersion?: string;
   stopMs?: number;
   requestMs?: number;
@@ -64,28 +71,34 @@ export const codex = (cli: string, command = "codex-acp"): Launch => ({
     },
   },
 });
+function isolatedClaude(tools: string[]) {
+  return {
+    claudeCode: {
+      options: {
+        tools,
+        settingSources: [],
+        skills: [],
+        strictMcpConfig: true,
+        allowDangerouslySkipPermissions: false,
+        settings: { disableAllHooks: true, useAutoModeDuringPlan: false },
+      },
+    },
+  };
+}
+
 export const claude = (cli: string, command = "claude-agent-acp"): Launch => ({
   id: "claude",
   command,
   adapterVersion: "0.120.1",
+  nativeSuggestions: true,
   minimumCliVersion: "2.1.327",
   env: { CLAUDE_CODE_EXECUTABLE: cli },
   modes: {
     do: { mode: "default" },
     plan: { mode: "plan" },
     readOnly: { mode: "plan" },
-    readOnlyMeta: {
-      claudeCode: {
-        options: {
-          tools: ["Read", "Glob", "Grep"],
-          settingSources: [],
-          skills: [],
-          strictMcpConfig: true,
-          allowDangerouslySkipPermissions: false,
-          settings: { disableAllHooks: true, useAutoModeDuringPlan: false },
-        },
-      },
-    },
+    readOnlyMeta: isolatedClaude(["Read", "Glob", "Grep"]),
+    textOnlyMeta: isolatedClaude([]),
     exit: {
       allow: ["exit-plan-default", "exit-plan-auto", "exit-plan-accept-edits", "exit-plan-bypass"],
       reject: "reject",

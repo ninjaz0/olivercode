@@ -9,6 +9,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { DraftStatus } from "../composer/DraftStatus.tsx";
+import { flushDrafts } from "../composer/save.ts";
 import { Button, Empty } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
@@ -30,6 +32,7 @@ import { useApp, useStore } from "./store.ts";
 import type { SaveTool } from "./TaskMenu.tsx";
 import { openTaskAsTool } from "./taskTool.ts";
 import { text } from "./text.ts";
+import { UndoContext, useUndoHistory } from "./undo.ts";
 import { noticeOf, titleInsets } from "./window.ts";
 
 // One file per page, loaded when opened. Each page fills the grid cells it needs itself.
@@ -204,8 +207,9 @@ function Workspace({
   const withCopies = copiesLoaded || page === "task" || page === "batch" || page === "board";
   const [search, setSearch] = useState(false);
   const [quit, setQuit] = useState(false);
+  const [draftLoss, setDraftLoss] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [undo, setUndo] = useState<{ message: string; run: () => Promise<void> }>();
+  const { undo, undoNow, offerUndo } = useUndoHistory((e) => toast(failure(e)));
   const remembered = useRef<Route>({ page: "new" });
   const launched = useRef(false);
   const lastRead = useRef<string>(undefined);
@@ -263,6 +267,12 @@ function Workspace({
         void run(async () => {
           closing.current = true;
           try {
+            if (!(await flushDrafts(client.engine)) && !draftLoss) {
+              closing.current = false;
+              setDraftLoss(true);
+              setQuit(true);
+              return;
+            }
             await client.shell.quit({});
             setQuit(false);
           } catch (error) {
@@ -334,16 +344,6 @@ function Workspace({
       },
     });
   }
-  function undoNow() {
-    if (!undo) return;
-    setUndo(undefined);
-    void undo.run().catch((e) => toast(failure(e)));
-  }
-  useEffect(() => {
-    if (!undo) return;
-    const timeout = setTimeout(() => setUndo(undefined), 6000);
-    return () => clearTimeout(timeout);
-  }, [undo]);
   const key = useEffectEvent((e: KeyboardEvent) => {
     if (e.defaultPrevented || composing(e) || hasLayer() || !ready || page === "welcome") return;
     const match = (id: ShortcutId) => matchesShortcut(e, id, mac);
@@ -394,7 +394,7 @@ function Workspace({
         <Sidebar
           search={() => setSearch(true)}
           mac={mac}
-          offerUndo={(message, run) => setUndo({ message, run })}
+          offerUndo={offerUndo}
           onSaveTool={onSaveTool ?? ((task) => openTaskAsTool(store, task))}
         />
       )}
@@ -406,13 +406,15 @@ function Workspace({
             </main>
           }
         >
-          {withCopies ? (
-            <CopyProvider>
+          <UndoContext value={offerUndo}>
+            {withCopies ? (
+              <CopyProvider>
+                <Page mac={mac} />
+              </CopyProvider>
+            ) : (
               <Page mac={mac} />
-            </CopyProvider>
-          ) : (
-            <Page mac={mac} />
-          )}
+            )}
+          </UndoContext>
         </Suspense>
       ) : (
         <main className="mid pn">
@@ -425,6 +427,7 @@ function Workspace({
           </Empty>
         </main>
       )}
+      <DraftStatus engine={client.engine} />
       <StatusBar version={version} />
       {search && (
         <Search
@@ -441,10 +444,22 @@ function Workspace({
           quit
           title={text.quitTitle}
           body={
-            !ready || syncError ? text.offline : unfinished ? text.quitBody(unfinished) : undefined
+            [
+              draftLoss && text.quitDraft,
+              !ready || syncError
+                ? text.offline
+                : unfinished
+                  ? text.quitBody(unfinished)
+                  : undefined,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
           }
-          onClose={() => setQuit(false)}
-          confirm={text.quit}
+          onClose={() => {
+            setQuit(false);
+            setDraftLoss(false);
+          }}
+          confirm={draftLoss ? text.quitDiscard : text.quit}
           danger
           busy={busy}
           onConfirm={confirmQuit}

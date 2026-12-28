@@ -56,6 +56,8 @@ export function speechMock(): Speech {
     received: progress ? Math.ceil(239549735 * 0.38) : 0,
   };
   if (failure === "speech_unsupported") model.state = "unsupported";
+  // Tests act while recognition or a download is still going, on machines of any speed.
+  const thinking = Number(params.get("speechMs")) || (params.has("slow") ? 650 : 0);
   let timer: ReturnType<typeof setInterval> | undefined;
   let session: string | undefined,
     seq = 0,
@@ -66,15 +68,18 @@ export function speechMock(): Speech {
     for (const listener of listeners) listener({ type: "model", model });
   }
   function simulateDownload() {
-    timer = setInterval(() => {
-      if (failure === "offline" || failure === "damaged" || failure === "no_space") {
-        change("missing", model.received, failure);
-        failure = null;
-        return;
-      }
-      const bytes = Math.min(model.bytes, (model.received ?? 0) + Math.ceil(model.bytes / 25));
-      change(bytes === model.bytes ? "ready" : "downloading", bytes);
-    }, 160);
+    timer = setInterval(
+      () => {
+        if (failure === "offline" || failure === "damaged" || failure === "no_space") {
+          change("missing", model.received, failure);
+          failure = null;
+          return;
+        }
+        const bytes = Math.min(model.bytes, (model.received ?? 0) + Math.ceil(model.bytes / 25));
+        change(bytes === model.bytes ? "ready" : "downloading", bytes);
+      },
+      thinking / 10 || 160,
+    );
   }
   if (progress && !params.has("still")) simulateDownload();
   return {
@@ -120,7 +125,7 @@ export function speechMock(): Speech {
       return ok;
     },
     async finish({ sessionId }) {
-      if (params.has("slow")) await new Promise((resolve) => setTimeout(resolve, 650));
+      if (thinking) await new Promise((resolve) => setTimeout(resolve, thinking));
       if (session !== sessionId) throw new ServiceError("speech_inactive");
       session = undefined;
       if (failure === "speech_failed") throw new ServiceError(failure);

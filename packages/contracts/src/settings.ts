@@ -7,7 +7,37 @@ import { SpeechLanguage } from "./speech.ts";
 // auto: the adapter's own review decides what to ask. all: never ask.
 export const PermissionMode = z.enum(["ask", "edit", "auto", "all"]);
 export type PermissionMode = z.infer<typeof PermissionMode>;
+export const SnoozePresets = z
+  .array(
+    z.strictObject({
+      presetId: id,
+      label: z.string().trim().min(1).max(80),
+      days: z.int().min(0).max(30),
+      time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+    }),
+  )
+  .max(20)
+  .refine((items) => new Set(items.map((p) => p.presetId)).size === items.length);
+export type SnoozePresets = z.infer<typeof SnoozePresets>;
+export const TextPurpose = z.enum([
+  "title",
+  "branch",
+  "commit",
+  "pull_request",
+  "speech",
+  "suggestion",
+]);
+export type TextPurpose = z.infer<typeof TextPurpose>;
+export const TextModel = z.discriminatedUnion("mode", [
+  z.strictObject({ mode: z.literal("off") }),
+  z.strictObject({ mode: z.literal("cheap") }),
+  z.strictObject({ mode: z.literal("model"), agentId: id, modelId: id }),
+]);
+export type TextModel = z.infer<typeof TextModel>;
 export const AppSettings = z.object({
+  // Enabling a purpose can send a short excerpt to a model and consume quota.
+  textModels: z.partialRecord(TextPurpose, TextModel).default({}),
+  snoozePresets: SnoozePresets.default([]),
   language: z.enum(["zh-CN"]).default("zh-CN"),
   launchAtLogin: z.boolean().default(false),
   keepInTray: z.boolean().default(true),
@@ -21,10 +51,16 @@ export const AppSettings = z.object({
   codeFont: z.string().default(""),
   wrapCode: z.boolean().default(false),
   motion: z.enum(["off", "fast", "normal"]).default("fast"),
-  clock: z.enum(["24", "12"]).default("24"),
+  clock: z.enum(["24", "12", "local"]).default("24"),
   quotaDisplay: z.enum(["left", "used"]).default("left"),
   notify: z
     .object({
+      modes: z
+        .partialRecord(
+          z.enum(["waiting", "finished", "failed", "quota"]),
+          z.enum(["off", "show", "sound", "both"]),
+        )
+        .optional(),
       waiting: z.boolean().default(true),
       finished: z.boolean().default(true),
       failed: z.boolean().default(true),
@@ -34,7 +70,7 @@ export const AppSettings = z.object({
       sound: z.boolean().default(false),
     })
     .prefault({}),
-  followUp: z.enum(["next_step", "now"]).default("next_step"),
+  followUp: z.enum(["next_step", "next_turn", "now"]).default("next_step"),
   sendKey: z.enum(["enter", "mod_enter"]).default("enter"),
   shrinkImages: z.boolean().default(true),
   toolCalls: z.enum(["all", "failed", "folded", "result"]).default("all"),
@@ -81,12 +117,16 @@ export const AppSettings = z.object({
       collapsed: z.boolean().default(false),
     })
     .prefault({}),
-  // Only tool step details expire, independently of file backups.
+  // Choosing a delay still requires a preview and confirmation in each engine.
+  autoSettleDays: z.int().min(0).max(3650).default(0),
   keepStepsDays: z.union([z.literal(0), z.literal(30), z.literal(90)]).default(0),
   keepBackupsDays: z.union([z.literal(7), z.literal(30), z.literal(0)]).default(30),
   maxFileMegabytes: z.union([z.literal(16), z.literal(100), z.literal(500)]).default(100),
   keepAwake: z.boolean().default(true),
   resumeAfterRestart: z.boolean().default(false),
+  // Only affects a previously queued message when reopening a full conversation.
+  // If compaction cannot be confirmed, keep it paused for the user.
+  compactQueueOnRestart: z.boolean().default(false),
   sidebar: z
     .object({
       group: z.enum(["progress", "folder", "group"]).default("progress"),
@@ -115,3 +155,9 @@ export const SettingsApi = {
   },
   events: z.object({ type: z.literal("changed"), settings: AppSettings }),
 } satisfies ServiceDef;
+
+export type NoticeKind = "waiting" | "finished" | "failed" | "quota";
+export type NoticeMode = "show" | "off" | "both" | "sound";
+export function noticeMode(prefs: AppSettings["notify"], kind: NoticeKind): NoticeMode {
+  return prefs.modes?.[kind] ?? (!prefs[kind] ? "off" : prefs.sound ? "both" : "show");
+}

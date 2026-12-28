@@ -36,6 +36,7 @@ interface Job {
   modeVersion?: number;
 }
 interface Connection {
+  suggestions?: boolean;
   factory: AgentFactory;
   loginRevision?: symbol;
   agent: Agent;
@@ -47,6 +48,7 @@ interface Connection {
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
+  suggestions: import("./suggestions.ts").Suggestions;
   setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
   copies: Copies;
   initialBackup: Backups;
@@ -111,7 +113,15 @@ export class Scheduler {
   private async connect(job: Job, task: Task, root: string, emit: AgentSink) {
     const saved = this.idle.get(task.taskId);
     const plan = this.ledger.turn(task.taskId, task.turnId).plan;
+    const factory = this.factory(task.agentId);
+    const suggestions = this.runtime.suggestions.start(
+      task,
+      !!plan.suggest,
+      !!factory.nativeSuggestions,
+    );
     if (
+      !suggestions &&
+      !saved?.suggestions &&
       job.mode === "do" &&
       saved?.sessionId &&
       this.current(saved) &&
@@ -128,20 +138,34 @@ export class Scheduler {
     if (job.mode !== "readOnly") await this.discardProject(root);
     if (job.abort) return;
     const route = { emit };
-    const factory = this.factory(task.agentId);
     const connection: Connection = {
+      suggestions,
       factory,
       loginRevision: this.loginRevisions.get(task.agentId),
       agentId: task.agentId,
       workDir: root,
       route,
-      agent: factory(root, (e, buffered) => route.emit?.(e, buffered)),
+      agent: factory(
+        root,
+        (e, buffered) => {
+          if (e.type === "suggestion") {
+            if (suggestions && !job.abort)
+              this.runtime.suggestions.receive(task.taskId, task.turnId, e.text);
+            return;
+          }
+          route.emit?.(e, buffered);
+        },
+        { suggestions },
+      ),
     };
     return connection;
   }
   private park(taskId: string, connection: Connection) {
     connection.route.emit = undefined;
-    connection.timer = setTimeout(() => this.discard(taskId), this.runtime.idleTimeoutMs);
+    connection.timer = setTimeout(
+      () => this.discard(taskId),
+      connection.suggestions ? 2000 : this.runtime.idleTimeoutMs,
+    );
     connection.timer.unref();
     this.idle.set(taskId, connection);
     const oldest = this.idle.keys().next().value;
@@ -750,7 +774,7 @@ export class Scheduler {
           state === "completed" &&
           !job.abort &&
           !this.closing &&
-          this.runtime.idleTimeoutMs > 0
+          (this.runtime.idleTimeoutMs > 0 || connection.suggestions)
         )
           this.park(job.taskId, connection);
         else await job.agent?.close();

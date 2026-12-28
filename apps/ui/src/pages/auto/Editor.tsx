@@ -71,12 +71,7 @@ export function Editor({
       "",
   );
   const [agentId, setAgent] = useState(
-    () =>
-      job?.agentId ??
-      from?.agentId ??
-      candidates.find((a) => a.agentId === settings.newTask.agentId)?.agentId ??
-      candidates[0]?.agentId ??
-      "",
+    () => job?.agentId ?? from?.agentId ?? settings.newTask.agentId ?? candidates[0]?.agentId ?? "",
   );
   const [permission, setPermission] = useState<PermissionMode>(job?.permission ?? "ask");
   const [prompt, setPrompt] = useState(job?.work.kind === "text" ? job.work.text : "");

@@ -22,6 +22,8 @@ export type Route =
   | { page: "auto"; editId?: string; toolId?: string }
   | { page: "usage"; tab?: "cost" | "tokens" | "quota" }
   | { page: "settings"; section?: string };
+let settingsTask: string | undefined;
+export const taskBeforeSettings = () => settingsTask;
 let route: Route = { page: "new" };
 const listeners = new Set<() => void>();
 export const currentRoute = () => route;
@@ -60,6 +62,8 @@ export function requestQuit(quit: () => void) {
 export function go(next: Route) {
   if (next === route) return;
   beforeLeave(next, () => {
+    if (next.page === "settings" && route.page !== "settings")
+      settingsTask = route.page === "task" ? route.taskId : undefined;
     route = next;
     for (const l of listeners) l();
   });

@@ -143,6 +143,36 @@ export function proposal(task: Task, entries?: Entry[]) {
   return entry?.kind === "plan" && !entry.removed && entry.markdown?.trim() ? entry : undefined;
 }
 
+// Preserve the answer immediately preceding each change of direction. Include all
+// chunks of the selected message, even when it spans several display rows.
+function resultMessages(entries: DisplayEntry[]) {
+  const selected = new Set<string>();
+  let last: Message | undefined;
+  let contiguous = false;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (!e) continue;
+    if (last?.turnId !== e.turnId) last = undefined;
+    if (e.kind !== "message") {
+      contiguous = false;
+      continue;
+    }
+    if (e.role === "user" || e.role === "steering") {
+      last = undefined;
+      continue;
+    }
+    if (e.role !== "assistant") {
+      contiguous = false;
+      continue;
+    }
+    if (!last || (e.messageId ? last.messageId === e.messageId : contiguous && !last.messageId)) {
+      selected.add(e.entryId);
+      last = e;
+      contiguous = true;
+    } else contiguous = false;
+  }
+  return selected;
+}
 const roles = new Set(["thought", "assistant"]);
 export function timeline(
   entries: Entry[],
@@ -159,7 +189,9 @@ export function timeline(
     if (turn && turn.state === "completed")
       rows.push({ kind: "end", key: `end-${turn.turnId}`, turnId: turn.turnId, text: "", turn });
   }
-  for (const e of displayEntries(entries, workDir)) {
+  const display = displayEntries(entries, workDir);
+  const selected = mode === "result" ? resultMessages(display) : undefined;
+  for (const e of display) {
     if (e.turnId !== turnId) {
       finish();
       turnId = e.turnId;
@@ -168,7 +200,11 @@ export function timeline(
     const base = { key: e.entryId, turnId: e.turnId };
     switch (e.kind) {
       case "message": {
-        if (mode === "result" && e.role === "thought") break;
+        if (
+          selected &&
+          (e.role === "thought" || (e.role === "assistant" && !selected.has(e.entryId)))
+        )
+          break;
         if (
           roles.has(e.role) &&
           prev?.kind === "message" &&
@@ -192,7 +228,9 @@ export function timeline(
         break;
       }
       case "tool": {
-        if (mode === "result" || (mode === "failed" && e.status !== "failed")) break;
+        const success = e.status === "completed";
+        if (success && (mode === "result" || mode === "failed")) break;
+        const folded = mode === "folded" && success;
         const step = stepLabel(e, workDir);
         const text = step.path
           ? step.label
@@ -205,10 +243,15 @@ export function timeline(
           rows.push({ ...base, kind: "writing", text, entry: e });
           break;
         }
-        if (prev?.kind === "tools" && prev.turnId === turnId && prev.tools.length < 40) {
+        if (
+          prev?.kind === "tools" &&
+          prev.turnId === turnId &&
+          prev.tools.length < 40 &&
+          prev.folded === folded
+        ) {
           prev.tools.push(e);
           prev.text += `\n${text}`;
-        } else rows.push({ ...base, kind: "tools", tools: [e], folded: mode === "folded", text });
+        } else rows.push({ ...base, kind: "tools", tools: [e], folded, text });
         break;
       }
       case "file":

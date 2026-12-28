@@ -176,3 +176,28 @@ test("no sink or a failed write cannot be reported as a successful import", asyn
     };
   }
 });
+
+test("导入按项目最近对话预选，90 天内勾选，更早的保留可选", async (t) => {
+  const { homeDir, task, start } = await fixture(t);
+  const sessions = join(homeDir, ".codex", "sessions");
+  const now = Date.now();
+  for (const [i, days] of [120, 89, 91].entries()) {
+    const cwd = days === 91 ? join(task, "old") : task;
+    const timestamp = new Date(now - days * 86400000).toISOString();
+    await put(
+      join(sessions, `${i}.jsonl`),
+      asLines(
+        { type: "session_meta", payload: { id: `project-${i}`, cwd } },
+        { type: "event_msg", timestamp, payload: { type: "user_message", message: "请求" } },
+      ),
+    );
+  }
+  const { items } = await start().handlers.importScan({});
+  assert.deepEqual(
+    items.map((i) => [i.projectDir, i.conversations, i.suggested]),
+    [
+      [task, 2, true],
+      [join(task, "old"), 1, false],
+    ],
+  );
+});

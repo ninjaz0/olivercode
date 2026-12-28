@@ -5,7 +5,7 @@ import { acpFactory, claude, codex } from "@olivercode/agents";
 
 export type Step =
   | { op: "text" | "thought"; text: string; messageId?: string }
-  | { op: "markdown" | "exitPlan"; text: string }
+  | { op: "markdown" | "exitPlan" | "suggestion"; text: string }
   | { op: "modeDrift" }
   | { op: "marker"; value: "MET" | "QUIET" | "BOTH"; quote?: boolean; thought?: boolean }
   | { op: "write"; name: string; text: string }
@@ -51,6 +51,8 @@ export interface Script {
   // Played instead of the next turn while the session is planning or only reading.
   planTurn?: Step[];
   readTurn?: Step[];
+  modelIds?: string[];
+  nativeSuggestions?: boolean;
   agentId?: string;
   basic?: boolean;
   ignoreMode?: boolean;
@@ -58,6 +60,8 @@ export interface Script {
   noFork?: boolean;
   refuseFork?: boolean;
   noSteer?: boolean;
+  uncertainSteer?: boolean;
+  answerFiles?: boolean;
   resumeOnly?: boolean;
   review?: "allow" | "reject" | "defer";
   reviewAfter?: "permission" | "steer";
@@ -81,6 +85,7 @@ export const testingModes = {
   do: { mode: "manual" },
   plan: { mode: "plan" },
   readOnly: { mode: "read" },
+  textOnlyMeta: { testing: { tools: [] } },
   exit: { allow: ["start-work"], reject: "keep-plan" },
 };
 export function testingAgent(
@@ -92,6 +97,7 @@ export function testingAgent(
   writeFileSync(join(dir, "script.json"), JSON.stringify(script));
   return acpFactory({
     id: script.agentId ?? "test",
+    nativeSuggestions: script.nativeSuggestions,
     modes: script.basic || script.noModes ? undefined : testingModes,
     command: process.execPath,
     args: [fileURLToPath(new URL("./child.ts", import.meta.url)), dir],

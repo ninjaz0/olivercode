@@ -114,7 +114,9 @@ export function taskList(
     rows.push({ key, title, length: tasks.length, ...options });
     if (options.fold && !expanded.has(options.fold)) return;
     for (const task of tasks.sort(
-      (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        (b.pinnedAt ?? b.updatedAt) - (a.pinnedAt ?? a.updatedAt),
     )) {
       const batch = task.box === "active" && task.batchId ? grouped.get(task.batchId) : undefined;
       if (!batch) {

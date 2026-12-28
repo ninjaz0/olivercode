@@ -61,6 +61,10 @@ export function summary(agent: SetupAgent, status?: AgentStatus) {
       .join("，");
   if (agent.state !== "ready") return copy[agent.state];
   if (status?.installed === false) return copy.broken;
+  if (agent.update?.state === "available")
+    return `${agent.version} · ${copy.updateState.available} ${agent.latestVersion}`;
+  if (agent.update)
+    return [agent.version, copy.updateState[agent.update.state]].filter(Boolean).join(" · ");
   return agent.version ?? copy.unknown;
 }
 export function account(status?: AgentStatus) {
@@ -84,7 +88,7 @@ function PlanDialog({
 }: {
   items: SetupAgent[];
   onClose: () => void;
-  onConfirm: () => void;
+  onConfirm: (plans: Plan[]) => void;
 }) {
   const { setup } = useClient();
   const [plans, setPlans] = useState<Plan[]>();
@@ -115,7 +119,9 @@ function PlanDialog({
       ) : (
         plans.map((plan, i) => (
           <div key={plan.source} className="ai-plan">
-            <b>{items[i]?.name}</b>
+            <b>
+              {plan.name ?? items[i]?.name} {plan.version}
+            </b>
             <div className="fg">
               <span>{copy.source}</span>
               <span className="m">{plan.source}</span>
@@ -124,6 +130,24 @@ function PlanDialog({
               <span>{copy.command}</span>
               <span className="m">{plan.command}</span>
             </div>
+            {plan.platform && (
+              <span>
+                {copy.platform} · {plan.platform}
+              </span>
+            )}
+            {plan.integrity && (
+              <>
+                <span>{copy.digest}</span>
+                <span className="m">{plan.integrity}</span>
+              </>
+            )}
+            {plan.launch && (
+              <div className="fg">
+                <span>{copy.launch}</span>
+                <span className="m">{plan.launch}</span>
+              </div>
+            )}
+            {plan.integrity && <span className="k3">{copy.pinned}</span>}
             {plan.note && <p>{plan.note}</p>}
           </div>
         ))
@@ -132,7 +156,12 @@ function PlanDialog({
         <Button size="lg" onClick={onClose}>
           {copy.cancel}
         </Button>
-        <Button disabled={!plans} size="lg" kind="primary" onClick={onConfirm}>
+        <Button
+          disabled={!plans}
+          size="lg"
+          kind="primary"
+          onClick={() => plans && onConfirm(plans)}
+        >
           {items.length > 1
             ? copy.updateAll
             : items[0]?.state === "missing"
@@ -143,6 +172,13 @@ function PlanDialog({
     </Sheet>
   );
 }
+export const canInstall = (a: SetupAgent) =>
+  a.enabled &&
+  (a.update?.canUpdate ||
+    (a.state === "missing" &&
+      !a.pathChosen &&
+      (a.agentId.startsWith("custom-registry-") ||
+        ["codex", "claude", "anti", "buddy", "trae"].includes(a.driverId ?? a.agentId))));
 export function InstallButton({
   view,
   items,
@@ -154,7 +190,7 @@ export function InstallButton({
 }) {
   const [selection, setSelection] = useState<SetupAgent[]>();
   const first = items[0];
-  if (!first) return null;
+  if (!first || !items.every(canInstall)) return null;
   const label = all ? copy.updateAll : first.state === "missing" ? copy.install : copy.update;
   return (
     <>
@@ -169,9 +205,9 @@ export function InstallButton({
         <PlanDialog
           items={selection}
           onClose={() => setSelection(undefined)}
-          onConfirm={() => {
+          onConfirm={(plans) => {
             setSelection(undefined);
-            void view.install(selection);
+            void view.install(selection, plans);
           }}
         />
       )}
@@ -260,8 +296,7 @@ export function AccountButtons({
       </Button>
     );
   if (agent.state !== "ready") {
-    if (agent.source === "builtin" && !agent.pathChosen)
-      return <InstallButton view={view} items={[agent]} />;
+    if (canInstall(agent)) return <InstallButton view={view} items={[agent]} />;
     return (
       <Button size="sm" onClick={() => void view.load(true)}>
         {copy.check}
@@ -287,12 +322,23 @@ export function AccountButtons({
   if (!agent.terminalLogin && (!status || view.errors.get(id) === copy.failedInspect))
     return recheck;
   if (status?.login === "authenticated" || status?.login === "not_required") {
-    if (chooseProgram)
-      return status.login === "authenticated" && status.capabilities.logout ? (
-        <Button size="sm" onClick={() => void view.perform(id, "logout")}>
-          {copy.logout}
-        </Button>
+    if (chooseProgram) {
+      const method = loginMethod(agent.terminalLogin, status);
+      return status.login === "authenticated" ? (
+        <>
+          {method && (
+            <Button size="sm" onClick={() => view.startLogin(id, method)}>
+              {copy.loginAgain}
+            </Button>
+          )}
+          {status.capabilities.logout && (
+            <Button size="sm" onClick={() => void view.perform(id, "logout")}>
+              {copy.logout}
+            </Button>
+          )}
+        </>
       ) : null;
+    }
     return (
       <span className="f gr ai-gap">
         <Done />

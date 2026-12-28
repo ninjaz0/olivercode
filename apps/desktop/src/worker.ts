@@ -2,6 +2,7 @@ import { z } from "zod";
 import { assemble } from "./assembly.ts";
 import { Runtime } from "./config.ts";
 import { HostMessage, type WorkerMessage } from "./transport.ts";
+import { vaultClient } from "./vault.ts";
 import { parseEvent, respond } from "./wire.ts";
 
 const port = process.parentPort;
@@ -13,6 +14,7 @@ const incoming = z.union([
 let opening: ReturnType<typeof assemble> | undefined;
 const stop = new AbortController();
 const { signal } = stop;
+const vault = vaultClient(send, signal);
 const pending = new Set<Promise<void>>();
 
 // Keep one listener from the very first message. close may arrive instead of
@@ -20,6 +22,7 @@ const pending = new Set<Promise<void>>();
 async function receive(data: unknown) {
   if (signal.aborted) return;
   const message = incoming.parse(data);
+  if (message.type === "vaultResult") return vault.receive(message);
   if (message.type === "close") {
     stop.abort();
     const backend = await opening;
@@ -34,6 +37,7 @@ async function receive(data: unknown) {
       message.config,
       (push) => send({ type: "push", push: parseEvent(push) }),
       signal,
+      vault.call,
     );
     const backend = await opening;
     if (!backend || signal.aborted) return;

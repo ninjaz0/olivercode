@@ -5,6 +5,9 @@ import { missing } from "./missing.ts";
 export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] =>
   missing<AppClient["shell"]>("shell", {
     pathForFile: undefined,
+    pickFiles: async ({ multiple }) =>
+      multiple ? { paths: ["D:\\周报\\参考资料.docx"], sizes: [1024] } : { paths: [] },
+    pasteText: async () => ({ path: `pasted-${crypto.randomUUID()}.txt` }),
     pickFolder: async () => ({
       path: new URLSearchParams(location.search).get("os") === "mac" ? "/项目" : "D:\\项目",
     }),

@@ -114,7 +114,8 @@ test("a request that was waiting for the user is withdrawn, never answered for t
   await f.create();
   await f.wait("awaiting_approval");
   await f.reopen();
-  const { entries, task } = await f.wait("completed");
+  const { entries, task } = await f.wait("interrupted");
+  assert.equal(await prompts(f), 1);
   const approvals = entries.flatMap((e) => (e.kind === "approval" ? [e.approval] : []));
   assert.deepEqual(
     approvals.map(({ status, selected }) => ({ status, selected })),

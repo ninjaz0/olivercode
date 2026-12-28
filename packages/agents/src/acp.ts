@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { setImmediate as nextTick } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   type AgentRequestMethod,
   type AgentRequestParamsByMethod,
@@ -74,7 +75,7 @@ function requireFeature(value: unknown): asserts value {
 }
 type Pending = { cancel: () => void } & (
   | { kind: "approval"; select: (id: string) => void }
-  | { kind: "question"; answer: (answer: Answer | null) => void }
+  | { kind: "question"; answer: (answer: Answer | null, attachments?: Attachment[]) => void }
 );
 
 function modeKeys({ modes }: Launch) {
@@ -82,14 +83,34 @@ function modeKeys({ modes }: Launch) {
 }
 
 export function acpFactory(config: Launch): AgentFactory {
-  return Object.assign((cwd: string, emit: AgentSink) => new AcpAgent(config, cwd, emit), {
-    label: config.name,
-    modes: {
-      plan: !!config.modes?.plan,
-      readOnly: !!config.modes?.readOnly,
-      keys: modeKeys(config),
+  return Object.assign(
+    (cwd: string, emit: AgentSink, options?: { suggestions?: boolean }) =>
+      new AcpAgent(config, cwd, emit, !!(config.nativeSuggestions && options?.suggestions)),
+    {
+      nativeSuggestions: config.nativeSuggestions,
+      label: config.name,
+      textOnly:
+        config.modes?.readOnly && config.modes.textOnlyMeta
+          ? (cwd: string, emit: AgentSink) =>
+              new AcpAgent(
+                {
+                  ...config,
+                  modes: config.modes && {
+                    ...config.modes,
+                    readOnlyMeta: config.modes.textOnlyMeta,
+                  },
+                },
+                cwd,
+                emit,
+              )
+          : undefined,
+      modes: {
+        plan: !!config.modes?.plan,
+        readOnly: !!config.modes?.readOnly,
+        keys: modeKeys(config),
+      },
     },
-  });
+  );
 }
 
 // One connection per active task. A fresh connection resumes from the stored
@@ -123,7 +144,9 @@ class AcpAgent implements Agent {
   private tools = new Map<string, ReturnType<typeof mergeTool>>();
   private cursors = new Map<string, Cursor>();
 
-  constructor(config: Launch, cwd: string, emit: AgentSink) {
+  private readonly suggest: boolean;
+  constructor(config: Launch, cwd: string, emit: AgentSink, suggest = false) {
+    this.suggest = suggest;
     this.config = config;
     this.protectedOptions = modeKeys(config);
     this.cwd = cwd;
@@ -154,6 +177,7 @@ class AcpAgent implements Agent {
         if (
           params.sessionId === this.sessionId &&
           (this.running ||
+            (this.suggest && params.update.sessionUpdate === "prompt_suggestions_update") ||
             params.update.sessionUpdate === "available_commands_update" ||
             params.update.sessionUpdate === "current_mode_update" ||
             params.update.sessionUpdate === "config_option_update") &&
@@ -214,7 +238,15 @@ class AcpAgent implements Agent {
           return { action: "cancel" };
         if (asksForSecret(params.requestedSchema)) return { action: "decline" };
         const requestId = randomUUID();
+        // Standard form replies contain scalar fields only. Never infer file support
+        // from ordinary prompt capabilities: require explicit per-request opt-in.
+        const extension = z
+          .object({ files: z.boolean().optional(), images: z.boolean().optional() })
+          .safeParse(params._meta?.["olivercode/attachments"]);
+        const files = !!extension.data?.files && this.info.capabilities.file;
+        const images = !!extension.data?.images && this.info.capabilities.image;
         const question = Question.parse({
+          accepts: files || images ? { files, images } : undefined,
           requestId,
           status: "pending",
           toolCallId: params.toolCallId ?? undefined,
@@ -225,8 +257,25 @@ class AcpAgent implements Agent {
           this.track(requestId, signal, {
             kind: "question",
             cancel: () => resolve({ action: "cancel" }),
-            answer: (content) =>
-              resolve(content === null ? { action: "decline" } : { action: "accept", content }),
+            answer: (content, attachments) => {
+              if (attachments?.some((a) => (a.type === "file" ? !files : !images)))
+                throw new AgentError("unsupported");
+              const extra = attachments?.length
+                ? {
+                    _meta: {
+                      "olivercode/attachments": blocks(
+                        "",
+                        attachments,
+                        this.cwd,
+                        this.info.capabilities,
+                      ).slice(1),
+                    },
+                  }
+                : {};
+              resolve(
+                content === null ? { action: "decline" } : { action: "accept", content, ...extra },
+              );
+            },
           });
           this.emit({ type: "question", question });
         });
@@ -275,10 +324,10 @@ class AcpAgent implements Agent {
     p.select(optionId);
     this.pending.delete(requestId);
   }
-  answer(requestId: string, answer: Answer | null) {
+  answer(requestId: string, answer: Answer | null, attachments?: Attachment[]) {
     const p = this.pending.get(requestId);
     if (p?.kind !== "question") throw new Error("stale_request");
-    p.answer(answer);
+    p.answer(answer, attachments);
     this.pending.delete(requestId);
   }
   private observeTool(update: ToolCallUpdate) {
@@ -299,11 +348,32 @@ class AcpAgent implements Agent {
     if (requiresReview(update, tool)) this.manualReviewTools.add(id);
     if (tool.toolKind === "edit" && this.manualReviewTools.has(id)) tool.detailsMissing = true;
     this.tools.set(id, tool);
-    this.emit(tool);
+    if (!isDeepStrictEqual(previous, tool)) this.emit(tool);
+    if (tool.command || tool.toolKind === "execute") {
+      const blocks = update.content?.flatMap((c) =>
+        c.type === "content" && c.content.type === "text" ? [c.content.text] : [],
+      );
+      const raw = update.rawOutput;
+      const text = blocks?.length
+        ? blocks.join("\n")
+        : typeof raw === "string"
+          ? raw
+          : raw && typeof raw === "object" && "stdout" in raw && typeof raw.stdout === "string"
+            ? raw.stdout
+            : undefined;
+      if (text !== undefined) this.emit({ type: "output", toolCallId: id, text });
+    }
     return tool;
   }
   private update(u: SessionUpdate) {
     switch (u.sessionUpdate) {
+      case "prompt_suggestions_update": {
+        if (!this.suggest) break;
+        const prompt = u.suggestions[0]?.prompt;
+        const block = prompt?.length === 1 ? prompt[0] : undefined;
+        this.emit({ type: "suggestion", text: block?.type === "text" ? block.text : undefined });
+        break;
+      }
       case "available_commands_update":
         this.info.capabilities.compact = u.availableCommands.some((c) => c.name === "compact");
         this.emit({
@@ -473,29 +543,64 @@ class AcpAgent implements Agent {
       };
       this.info.capabilities.plan = matches("plan");
       this.info.capabilities.readOnly = matches("readOnly");
+      if (modes.textOnlyMeta) this.info.capabilities.textOnly = this.info.capabilities.readOnly;
       // A single mode update can invalidate a multi-option mode, never attest it.
       if (attach) this.modeVerified = matches(this.mode, true);
       else if (this.sessionId && !matches(this.mode, true)) this.invalidateMode();
     }
     this.info.configOptions = ConfigOption.array().parse(
-      options.filter((o) => !this.protectedOptions.has(o.id)),
+      options.filter(
+        (o) =>
+          !this.protectedOptions.has(o.id) &&
+          (!this.config.restricted ||
+            (o.type === "select" &&
+              (o.category === "model" || o.category === "thought_level") &&
+              !/(?:mode(?!l)|approval|permissions?|sandbox|trust|yolo|bypass|auto.?review|session)/i.test(
+                `${o.id} ${o.category ?? ""}`,
+              ))),
+      ),
     );
+    for (const option of this.info.configOptions) {
+      if (option.type !== "select" || option.category !== "model") continue;
+      for (const id of this.config.extraModels ?? []) {
+        if (
+          !option.options.some(
+            (o) =>
+              o.value === id ||
+              (Array.isArray(o.options) &&
+                o.options.some(
+                  (c) => c && typeof c === "object" && !Array.isArray(c) && c.value === id,
+                )),
+          )
+        )
+          option.options.push({ value: id, name: id });
+      }
+    }
     this.info.models = [];
     this.modelKey = undefined;
     this.emit({ type: "config", configOptions: this.info.configOptions });
-    const option = options.find((o) => o.category === "model");
+    const option = options.find(
+      (o) => o.category === "model" && this.info.configOptions.some((c) => c.id === o.id),
+    );
     if (option?.type !== "select") return;
     this.modelKey = option.id;
     this.info.models = option.options
       .flatMap((o) => ("options" in o ? o.options : [o]))
       .map((o) => ({ id: o.value, name: o.name }));
+    for (const id of this.config.extraModels ?? [])
+      if (!this.info.models.some((m) => m.id === id)) this.info.models.push({ id, name: id });
   }
   private async initialize() {
     const result = await this.call("initialize", {
       protocolVersion: 1,
       clientInfo: { name: "OliverCode", version: "0.1.0" },
       clientCapabilities: {
-        session: { cursors: {}, configOptions: { boolean: {} }, tokenUsage: {} },
+        session: {
+          cursors: {},
+          configOptions: { boolean: {} },
+          tokenUsage: {},
+          ...(this.suggest ? { promptSuggestions: {} } : {}),
+        },
         plan: {},
         elicitation: { form: {} },
       },
@@ -524,7 +629,8 @@ class AcpAgent implements Agent {
       quota: supported(caps.quota),
       logout: supported(caps.auth?.logout),
       authStatus: supported(caps.auth?.status),
-      autoReview: extensions?.autoReview === true,
+      autoReview: !this.config.restricted && extensions?.autoReview === true,
+      ...(this.config.nativeSuggestions ? { suggestions: true } : {}),
       compact: false,
       plan: false,
       readOnly: false,

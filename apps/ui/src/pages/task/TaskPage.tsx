@@ -11,6 +11,7 @@ import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
 import { previewAddress } from "../../panels/WebPanel/address.ts";
+import { TurnNotice } from "./Backup.tsx";
 import { Conversation } from "./Conversation.tsx";
 import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
 import { Needs } from "./Needs.tsx";
@@ -120,6 +121,7 @@ function Workspace({ task }: { task: Task }) {
       if (
         e.key === "Escape" &&
         busy &&
+        !task.recording &&
         !panel &&
         !document.querySelector(".oc-find") &&
         !(e.target instanceof HTMLElement && e.target.closest("input,select,.xterm,.oc-editing"))
@@ -152,7 +154,8 @@ function Workspace({ task }: { task: Task }) {
         .get()
         .details.get(taskId)
         ?.entries.find((e): e is Message => e.kind === "message" && e.role === "user");
-      if (!entry || !saveAsTool(task, entry.text)) toast(t.toolFailed);
+      const first = store.get().details.get(taskId)?.page?.firstPrompt ?? entry?.text;
+      if (!first || !saveAsTool(task, first)) toast(t.toolFailed);
     },
   };
   return (
@@ -195,12 +198,14 @@ function Workspace({ task }: { task: Task }) {
               </Button>
             </>
           )}
-          {busy ? (
+          {busy && !task.recording ? (
             <Button size="sm" disabled={pending} onClick={stop}>
               {pending ? <Spinner /> : <Icon name="stop" size="s" />}
               {t.stop}
             </Button>
           ) : (
+            !task.recording &&
+            !turn?.noBackup &&
             !!turn?.after &&
             !turn.undone &&
             count > 0 &&
@@ -224,6 +229,7 @@ function Workspace({ task }: { task: Task }) {
             <Icon name="cr" size="xs" />
           </button>
         )}
+        <TurnNotice task={task} turn={turn} />
         <Conversation {...{ task, turn, panel, count, web, actions }} />
         <div className="dock oc-dock">
           <Needs task={task} />

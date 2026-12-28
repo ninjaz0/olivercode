@@ -86,7 +86,7 @@ export const words = {
   compact: "压缩前面的对话",
   clear: "清空，重新开始",
   compactHint: "腾出上下文",
-  clearHint: "清空前面的对话",
+  clearHint: "保留对话记录，从下一句重新开始",
   tools: "工具箱",
   noMatch: "没找到",
   loading: "正在找",
@@ -97,6 +97,19 @@ export const words = {
   drop: "松开放进对话",
   sent: "已发送",
   switchAgent: "换个 AI",
+  nextTurn: "等这一轮做完再发",
+  interrupt: "马上打断",
+  uncertain: "可能已经送达，请核对后再发",
+  reverse: (label: string, other: string) => `${label} · 按住 Alt 发送可改为「${other}」`,
+  tooLong: "正文最多 120000 个字，请把一部分改为附件。",
+  tooMany: "每条消息最多 100 个附件。",
+  bigFile: "每个文件最多 50 MiB。",
+  bigImage: "每张图片最多 10 MiB，请缩小后再加。",
+  bigImages: "图片合计最多 80 MiB，请移除几张再加。",
+  keepImage: "保留原图",
+  backToText: "放回正文",
+  pasted: (kb: number, preview: string) => `粘贴的文字 · ${kb} KB · ${preview}`,
+  fileAgain: "文件已移动或需要重新选择，请再添加一次。",
   queued: "做完这一步就告诉它",
   paused: "等你发送",
   now: "现在就说",
@@ -143,8 +156,16 @@ export function placeholder(state?: TaskState, vague?: boolean) {
   return words.more;
 }
 const errors = new Map([
+  ["backup_not_running", "这轮备份已经结束，不用跳过了。"],
+  ["snapshots_unavailable", "这段对话缺少文件备份，只能退回对话。"],
   ["copy_removed", words.copyMissing],
   ["invalid_copy", words.copyMissing],
+  ["message_too_long", words.tooLong],
+  ["too_many_attachments", words.tooMany],
+  ["image_too_large", words.bigImage],
+  ["images_too_large", words.bigImages],
+  ["file_too_large", words.bigFile],
+  ["file_not_selected", words.fileAgain],
   ["copy_missing", words.copyMissing],
   ["workspace_removed", words.copyMissing],
   ["workspace_missing", words.copyMissing],
@@ -181,3 +202,6 @@ export function errorCode(error: unknown) {
 export function errorText(error: unknown, fallback = words.issue) {
   return errors.get(errorCode(error)) ?? fallback;
 }
+
+export const draftWarning = "草稿只在这次有效，请在退出前复制保存。";
+export const lostImage = "找不到草稿里的图片，请重新添加。";

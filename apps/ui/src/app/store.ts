@@ -2,6 +2,7 @@
 import type {
   AgentStatus,
   AppClient,
+  Conversation,
   EngineEvent,
   EnginePort,
   Entry,
@@ -17,6 +18,7 @@ import { createContext, useContext, useEffect, useRef, useSyncExternalStore } fr
 import { rememberAgent } from "./agents.ts";
 
 export interface TaskDetail {
+  page?: Conversation["page"];
   turns: Turn[];
   entries: Entry[];
   queue: QueuedMessage[];
@@ -295,14 +297,21 @@ export class AppStore {
       this.set({ ...this.state, detailErrors: drop(this.state.detailErrors, taskId) });
     const early: EngineEvent[] = [];
     this.early.set(taskId, early);
-    const run = this.engine.request({ type: "conversation", taskId }).then((r) => {
-      if (this.early.get(taskId) !== early) return this.opening.get(taskId);
-      if (r.type !== "conversation" || r.task.taskId !== taskId)
-        throw new Error("invalid_conversation");
-      const { turns, entries, queue } = r;
-      const details = put(this.state.details, taskId, { turns, entries, queue });
-      this.set(early.reduce(reduce, { ...this.state, details }));
-    });
+    const run = this.engine
+      .request({
+        type: "conversation",
+        taskId,
+        page: this.state.sides.has(taskId) ? undefined : { limit: 60 },
+      })
+      .then((r) => {
+        if (this.early.get(taskId) !== early) return this.opening.get(taskId);
+        if (r.type !== "conversation" || r.task.taskId !== taskId)
+          throw new Error("invalid_conversation");
+        const { turns, queue, page } = r;
+        const entries = page?.pinned?.length ? [...page.pinned, ...r.entries] : r.entries;
+        const details = put(this.state.details, taskId, { turns, entries, queue, page });
+        this.set(early.reduce(reduce, { ...this.state, details }));
+      });
     this.opening.set(taskId, run);
     const finish = (failed: boolean) => {
       if (this.early.get(taskId) !== early) return;

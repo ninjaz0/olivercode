@@ -172,3 +172,63 @@
 .ai-console + :is([role="status"], [role="alert"]) {
   margin-top: 12px;
 }
+.ai-limit {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ai-setup .sr > .v {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.ai-setup .sr .ai-select {
+  max-width: min(290px, 32vw);
+  height: 30px;
+}
+.ai-setup .ai-version small {
+  white-space: pre-wrap;
+}
+.ai-setup .ai-version small,
+.ai-sheet .ai-catalog small {
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.ai-setup .ai-down svg {
+  transform: rotate(180deg);
+}
+.ai-sheet .ai-catalog {
+  padding: 10px 8px;
+  gap: 8px;
+}
+.ai-catalog > .ai-limit {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+}
+.ai-sheet .ai-nav {
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ai-sheet .ai-nav h3 {
+  margin: 0;
+}
+.ai-sheet .ai-search {
+  width: 100%;
+}
+.ai-sheet .ai-note {
+  margin: 8px;
+  line-height: 1.55;
+}
+.ai-setup .tb .ai-name b {
+  min-width: 0;
+}
+.ai-sheet .ai-catalog .btn {
+  flex-shrink: 0;
+}
+
+.ai-sheet.ai-add .ai-rows {
+  max-height: calc(100vh - 190px);
+}
+.ai-sheet .pk .ai-limit > small {
+  display: block;
+  font-size: 12px;
+}

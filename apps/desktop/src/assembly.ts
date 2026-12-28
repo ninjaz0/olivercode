@@ -1,11 +1,12 @@
-import { mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { type AgentFactory, acpFactory } from "@olivercode/agents";
 import {
   type AgentStatus,
   AppSettings,
+  type EngineRequest,
   type Project,
-  type Request,
   type Response,
   ServiceError,
   type Task,
@@ -14,13 +15,14 @@ import { type Engine, openEngine } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
 import { createGit } from "@olivercode/git";
 import { createSchedules, pendingSeeds, systemClock } from "@olivercode/schedules";
-import { createSetup, getLogin } from "@olivercode/setup";
+import { createSetup, getLogin, type Vault } from "@olivercode/setup";
 import { createSpeech } from "@olivercode/speech";
 import { createTerminals, loginShell } from "@olivercode/terminal";
 import { type Script, type Step, testingModes } from "@olivercode/testing-agent";
 import { createTools } from "@olivercode/tools";
 import { z } from "zod";
 import { adapterEnvironment, modePaths, type Runtime } from "./config.ts";
+import { authorizeEnginePaths } from "./engine-consent.ts";
 import { fileTarget, inside, localPath, safePart, selectedFolder } from "./policy.ts";
 import { agentProvider, setupOptions } from "./programs.ts";
 import { modeSeeds } from "./seeds.ts";
@@ -67,7 +69,12 @@ async function simulation({ adapter, dataDir }: Runtime): Promise<AgentFactory> 
   });
 }
 
-export async function assemble(config: Runtime, emit: (push: Push) => void, signal: AbortSignal) {
+export async function assemble(
+  config: Runtime,
+  emit: (push: Push) => void,
+  signal: AbortSignal,
+  vault?: Vault,
+) {
   const root = config.dataDir;
   const scratchDir = join(root, "scratch");
   let engine: Engine;
@@ -78,12 +85,18 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
       next.maxFileMegabytes !== current.maxFileMegabytes ||
       next.keepBackupsDays !== current.keepBackupsDays ||
       next.keepStepsDays !== current.keepStepsDays ||
+      next.autoSettleDays !== current.autoSettleDays ||
+      JSON.stringify(next.textModels) !== JSON.stringify(current.textModels) ||
+      JSON.stringify(next.snoozePresets) !== JSON.stringify(current.snoozePresets) ||
       JSON.stringify(next.copies) !== JSON.stringify(current.copies)
     ) {
       await engine.updateSettings({
         maxFileMegabytes: next.maxFileMegabytes,
         keepBackupsDays: next.keepBackupsDays,
         keepStepsDays: next.keepStepsDays,
+        autoSettleDays: next.autoSettleDays,
+        textModels: next.textModels,
+        snoozePresets: next.snoozePresets,
         copies: next.copies,
       });
     }
@@ -115,6 +128,9 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     maxFileMegabytes: current.maxFileMegabytes,
     keepBackupsDays: current.keepBackupsDays,
     keepStepsDays: current.keepStepsDays,
+    autoSettleDays: current.autoSettleDays,
+    textModels: current.textModels,
+    snoozePresets: current.snoozePresets,
     copies: current.copies,
     autoResumeQuota: () => current.autoResumeQuota,
     resumeAfterRestart: () => current.resumeAfterRestart,
@@ -172,10 +188,22 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
   const stored = await engine.request({ type: "projects" });
   if (stored.type === "projects") for (const item of stored.projects) projects.add(item.projectDir);
   const workers = new Set<Promise<void>>();
-  const setup = createSetup(setupOptions(config, projects, engine.importConversation, workers));
-  const provider =
+  let provider: ReturnType<typeof agentProvider> | undefined;
+  const loginLocks = new Map<string, Set<string>>();
+  const setup = createSetup({
+    ...setupOptions(config, projects, engine.importConversation, workers),
+    vault: demo ? undefined : vault,
+    async tasks() {
+      const result = await engine.request({ type: "tasks" });
+      if (result.type !== "tasks") throw new ServiceError("invalid_response");
+      return result.tasks;
+    },
+    tryModel: (id, modelId, signal) =>
+      provider?.tryModel(id, modelId, signal, root) ?? Promise.resolve(false),
+  });
+  provider =
     config.ai.mode === "external"
-      ? agentProvider(config.ai, config.adapter.executable, setup)
+      ? agentProvider(config.ai, config.adapter.executable, setup, projects)
       : undefined;
   const available = new Map<string, boolean | "login_required">();
   if (demo) available.set("test", true);
@@ -281,32 +309,60 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     }),
     ...Object.entries(services).map(([service, instance]) =>
       instance.subscribe((event) => {
+        if (event.type === "closed") loginLocks.delete(event.terminalId);
+        if (event.type === "terminal" && !event.terminal.running)
+          loginLocks.delete(event.terminal.terminalId);
         // The UI inspects a newly installed agent immediately on "done".
-        if (event.type === "install" && event.phase === "done")
+        if (event.type === "install" && ["done", "failed", "cancelled"].includes(event.phase))
           void refreshAgents().catch(() => {});
         emit({ service: service as keyof typeof services, event });
       }),
     ),
   ];
 
-  async function request(input: Request, grants: Grants): Promise<Response> {
+  async function beginLogin(id: string, key: string, grants: Grants) {
+    if (!grants.login?.agentIds.includes(id)) throw new ServiceError("cancelled");
+    if (
+      loginLocks.has(key) ||
+      [...loginLocks.values()].some((group) => grants.login?.agentIds.some((x) => group.has(x)))
+    )
+      throw new ServiceError("busy");
+    loginLocks.set(key, new Set(grants.login.agentIds));
+    try {
+      await setup.rotateLogin(id, grants.login);
+      await refreshAgents();
+    } catch (error) {
+      loginLocks.delete(key);
+      throw error;
+    }
+  }
+  async function request(input: EngineRequest, grants: Grants): Promise<Response> {
+    const changesLogin = !demo && (input.type === "login" || input.type === "logout");
+    if (
+      "commandId" in input &&
+      !changesLogin &&
+      !["stop", "cancel_login", "approve", "answer", "mark_read"].includes(input.type)
+    ) {
+      if (setup.installing()) throw new ServiceError("install_busy");
+      if (loginLocks.size) {
+        let id = "agentId" in input ? input.agentId : undefined;
+        if (!id && "taskId" in input) {
+          const tasks = await engine.request({ type: "tasks" });
+          if (tasks.type === "tasks")
+            id = tasks.tasks.find((t) => t.taskId === input.taskId)?.agentId;
+        }
+        if (id && [...loginLocks.values()].some((group) => group.has(id)))
+          throw new ServiceError("busy");
+      }
+    }
     if (input.type === "create" && input.seedId) seeds.check(input.seedId);
     if (input.type === "inspect") await updating;
-    if ("projectDir" in input && input.projectDir) {
-      const dir = input.projectDir;
-      const chosen = grants.folder === dir && (input.type === "project" || input.type === "trust");
-      if (
-        !chosen &&
-        !known.has(dir) &&
-        !((input.type === "project" || input.type === "recover") && (await isTrusted(dir)))
-      )
-        throw new ServiceError("folder_not_selected");
-      if ((await realpath(dir)) !== dir) throw new ServiceError("folder_changed");
-      if (input.type === "trust" && !chosen && !(await isTrusted(dir)))
-        throw new ServiceError("folder_not_selected");
-      if (input.type !== "trust" && input.type !== "project" && !(await isTrusted(dir)))
-        throw new ServiceError("untrusted_project");
-    }
+    await authorizeEnginePaths(input, known, grants.folder, isTrusted, async (taskId) => {
+      const result = await engine.request({ type: "tasks" });
+      return result.type === "tasks"
+        ? result.tasks.find((task) => task.taskId === taskId)?.workDir
+        : undefined;
+    });
     if ("attachments" in input) {
       let workDir = input.type === "create" ? input.projectDir : undefined;
       for (const file of input.attachments ?? []) {
@@ -322,15 +378,23 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
             workDir = result.tasks.find((task) => task.taskId === input.taskId)?.workDir;
         }
         if (!workDir || !(await isTrusted(workDir))) throw new ServiceError("untrusted_project");
-        await fileTarget(workDir, file.path, "folder");
+        const target = await fileTarget(workDir, file.path, "folder");
+        const info = await lstat(target.path);
+        if (info.isFile() && info.size > 50 * 1024 * 1024) throw new ServiceError("file_too_large");
       }
     }
-    const response = await engine.request(input).catch((error: unknown) => {
-      // The engine reports refusals as Error("task_busy"). Keep that reason for the
-      // interface, and nothing else: other messages may contain paths or user text.
-      const code = error instanceof Error ? error.message : "";
-      throw /^[a-z][a-z_]{1,39}$/.test(code) ? new ServiceError(code) : error;
-    });
+    if (changesLogin) await beginLogin(input.agentId, input.commandId, grants);
+    const response = await engine
+      .request(input)
+      .finally(() => {
+        if (changesLogin) loginLocks.delete(input.commandId);
+      })
+      .catch((error: unknown) => {
+        // The engine reports refusals as Error("task_busy"). Keep that reason for the
+        // interface, and nothing else: other messages may contain paths or user text.
+        const code = error instanceof Error ? error.message : "";
+        throw /^[a-z][a-z_]{1,39}$/.test(code) ? new ServiceError(code) : error;
+      });
     if (input.type === "login" || input.type === "logout" || input.type === "inspect")
       await refreshAgents();
     if (
@@ -359,7 +423,7 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     seq: cursor.latestSeq,
     async dispatch(call: Call, grants: Grants = {}) {
       if (call.service === "shell") throw new ServiceError("invalid_service");
-      if (call.service === "engine") return request(call.input as Request, grants);
+      if (call.service === "engine") return request(call.input as EngineRequest, grants);
       if (call.service === "git" && (call.method === "clone" || call.method === "create")) {
         const { parent, name } = call.input as { parent: string; name: string };
         if (!parent || grants.folder !== parent || (await selectedFolder(parent, root)) !== parent)
@@ -373,6 +437,16 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
       }
       if (call.service === "terminal" && call.method === "login" && demo)
         throw new ServiceError("simulation_only");
+      if (call.service === "terminal" && call.method === "login") {
+        const { agentId, terminalId } = call.input as { agentId: string; terminalId: string };
+        await beginLogin(agentId, terminalId, grants);
+        try {
+          return await invoke(services.terminal.handlers, call);
+        } catch (error) {
+          loginLocks.delete(terminalId);
+          throw error;
+        }
+      }
       if (call.service === "tools" && call.method === "prepare") {
         const result = (await invoke(tools.handlers, call)) as Awaited<
           ReturnType<typeof tools.handlers.prepare>
@@ -387,6 +461,18 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
       }
       if (call.service === "setup") {
         if (demo && call.method === "install") throw new ServiceError("simulation_only");
+        if (
+          loginLocks.size &&
+          ["install", "testModel", "configure", "addAccount", "removeCustom", "refresh"].includes(
+            call.method,
+          )
+        )
+          throw new ServiceError("busy");
+        if (call.method === "configure" && grants.login) {
+          const { agentId } = call.input as { agentId: string };
+          const current = await setup.handlers.loginImpact({ agentId });
+          if (!isDeepStrictEqual(current, grants.login)) throw new ServiceError("plan_expired");
+        }
         const result = await invoke(setup.handlers, call);
         if (demo && (call.method === "status" || call.method === "refresh")) {
           const info = result as Awaited<ReturnType<typeof setup.handlers.status>>;
@@ -406,7 +492,17 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
           };
         }
         if (call.method === "install") await updating;
-        if (["refresh", "configure", "addCustom", "removeCustom", "test"].includes(call.method))
+        if (
+          [
+            "refresh",
+            "configure",
+            "addCustom",
+            "addAccount",
+            "testModel",
+            "removeCustom",
+            "test",
+          ].includes(call.method)
+        )
           await refreshAgents();
         return result;
       }

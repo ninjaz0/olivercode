@@ -3,7 +3,6 @@
 import type { Task } from "@olivercode/contracts";
 import type { Ledger } from "./ledger.ts";
 import type { Scheduler } from "./scheduler.ts";
-import { active } from "./state.ts";
 
 export class Resumes {
   private readonly ledger: Ledger;
@@ -29,7 +28,7 @@ export class Resumes {
         ? this.ledger.db.get("commands", plan.commandId)?.command
         : undefined;
       if (command?.type === "create" && command.copy?.setupPlanId) continue;
-      if (active(task.state)) running.push([task.taskId, task.turnId]);
+      if (task.state === "running" && !task.pending) running.push([task.taskId, task.turnId]);
       else if (task.state === "queued") queued.push([task.taskId, task.turnId]);
     }
     return [...running, ...queued];

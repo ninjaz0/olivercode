@@ -157,6 +157,7 @@ test("only the last answer is the fallback plan and a separate acceptance clears
   );
   delete source.task.planReady;
   source.task.unread = false;
+  source.task.sidebarRevision = (source.task.sidebarRevision ?? 0) + 1;
   assert.deepEqual(await f.conversation(), source);
   await f.reopen();
   assert.deepEqual(await f.conversation(), source);

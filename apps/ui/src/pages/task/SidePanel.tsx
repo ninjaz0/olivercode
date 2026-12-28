@@ -5,11 +5,14 @@ import { useRoute } from "../../app/route.ts";
 import { isBusy } from "../../app/status.ts";
 import { useApp, useStore } from "../../app/store.ts";
 import { useAction } from "../../composer/actions.ts";
+import { tooLong } from "../../composer/limits.ts";
 import { isComposing, issue, once } from "../../composer/model.ts";
-import { words } from "../../composer/text.ts";
+import { draftWarning, lostImage, words } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
-import { MarkdownText, useCopy } from "./MarkdownText.tsx";
+import { CopyAnswer } from "./CopyAnswer.tsx";
+import { copySelection } from "./clipboard.ts";
+import { MarkdownText } from "./MarkdownText.tsx";
 import { closeSide, quote, sideThread } from "./side.ts";
 import { t } from "./text.ts";
 import { timeline } from "./timeline.ts";
@@ -17,7 +20,6 @@ import { timeline } from "./timeline.ts";
 function Discussion({ side, parent }: { side: Task; parent: string }) {
   const store = useStore();
   const client = useClient();
-  const copy = useCopy();
   const { taskId } = side;
   const detail = useApp((s) => s.details.get(taskId));
   const failed = useApp((s) => s.detailErrors?.has(taskId));
@@ -64,10 +66,10 @@ function Discussion({ side, parent }: { side: Task; parent: string }) {
     >
       {messages.map((m) =>
         m.entry.role === "assistant" ? (
-          <div key={m.key}>
+          <div key={m.key} data-reply={m.lastId} onCopy={copySelection}>
             <MarkdownText text={m.text} />
             <div className="acts">
-              <IconButton icon="copy" label={t.copy} size="sm" onClick={() => void copy(m.text)} />
+              <CopyAnswer taskId={taskId} entryId={m.lastId} text={m.text} />
               <Button size="sm" onClick={() => quote(client, parent, m.text, t.sideReply)}>
                 {t.sideReturn}
               </Button>
@@ -113,7 +115,14 @@ export function SidePanel({ task }: { task: Task }) {
   const select = (sideId: string | null) => selection.patch({ sideId });
   useEffect(() => {
     // The latest thread can change when a different question finishes in the background.
-    if (thread && selection.get().sideId === undefined) selection.patch({ sideId: thread });
+    let live = true;
+    void selection.ready.then(() => {
+      if (live && thread && selection.get().sideId === undefined)
+        selection.patch({ sideId: thread });
+    });
+    return () => {
+      live = false;
+    };
   }, [selection, thread]);
   useLayoutEffect(() => {
     if (route.page !== "task" || route.panel !== "side") return;
@@ -141,6 +150,11 @@ export function SidePanel({ task }: { task: Task }) {
       .flatMap((p) => ("reference" in p ? [p.reference] : []))
       .join("\n");
     if (!thread && snippet.length > 4000) return toast(t.sideQuoteLimit);
+    const body =
+      thread && snippet
+        ? [text, ...snippet.split(/\r?\n/).map((line) => `> ${line}`)].join("\n")
+        : text;
+    if (tooLong(body)) return toast(words.tooLong);
     void run(
       () =>
         once(client.engine, JSON.stringify(["side", task.taskId, thread]), async () => {
@@ -148,9 +162,7 @@ export function SidePanel({ task }: { task: Task }) {
             await issue(client.engine, {
               type: "send",
               taskId: thread,
-              text: snippet
-                ? [text, ...snippet.split(/\r?\n/).map((line) => `> ${line}`)].join("\n")
-                : text,
+              text: body,
             });
           else {
             const newTaskId = crypto.randomUUID();
@@ -204,6 +216,11 @@ export function SidePanel({ task }: { task: Task }) {
         </div>
       )}
       <div className="oc-side-input">
+        {(draft.failed || draft.missing) && (
+          <div role="alert" className="t12 rd">
+            {draft.failed ? draftWarning : lostImage}
+          </div>
+        )}
         {!!state.parts.length && (
           <div className="atts">
             {state.parts.map((p) => (

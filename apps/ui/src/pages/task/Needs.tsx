@@ -10,6 +10,7 @@ import { branch } from "../../app/taskActions.ts";
 import { useAction } from "../../composer/actions.ts";
 import { AgentMenu, usable } from "../../composer/Choices.tsx";
 import { TrustFolder, trust } from "../../composer/Composer.tsx";
+import { deliveryLabel } from "../../composer/delivery.ts";
 import { draftFor } from "../../composer/draft.ts";
 import { type Action, baseName, issue } from "../../composer/model.ts";
 import { words } from "../../composer/text.ts";
@@ -64,7 +65,7 @@ function QueueItem({ message: m }: { message: QueuedMessage }) {
   return (
     <Banner
       icon="msg"
-      title={m.paused ? words.paused : m.when === "now" ? words.now : words.queued}
+      title={m.uncertain ? words.uncertain : m.paused ? words.paused : deliveryLabel(m.when)}
       info={m.text}
       pending={pending}
     >

@@ -38,13 +38,20 @@ export function ToolActions({
   const { defaults } = tool.manifest;
   const [picked, setPicked] = useState<string>();
   const [choosing, setChoosing] = useState<Anchor>();
-  // The tool only suggests an AI. Fall back to one this computer can actually run.
+  // A tool only suggests an AI: fall back to one this computer can run. An account
+  // chosen by the user, here or as the default, is never swapped for another.
   const ready = (id?: string) => {
     const status = id && agents.get(id)?.status;
     return !!status && usable(status);
   };
-  const wanted = [picked, defaults.agentId, settings.newTask.agentId, ...agents.keys()];
-  const agentId = wanted.find(ready) ?? wanted.find((id) => id) ?? "codex";
+  const suggested = defaults.agentId;
+  const account = suggested && /^(custom|instance)-/.test(suggested);
+  const agentId =
+    picked ??
+    (account || ready(suggested) ? suggested : undefined) ??
+    settings.newTask.agentId ??
+    [...agents.keys()].find(ready) ??
+    "codex";
   const permission = defaults.permission ?? settings.newTask.permission;
   function start(confirmed = false) {
     const { text, missing, error } = previewPrompts(tool.manifest, values);

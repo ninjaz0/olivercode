@@ -1,8 +1,11 @@
 import type { Attachment, Task } from "@olivercode/contracts";
 import type { ComponentType, ReactNode } from "react";
+import { useContext } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go, type Panel } from "../../app/route.ts";
+import { UndoContext } from "../../app/undo.ts";
 import { attachment, draftFor } from "../../composer/draft.ts";
+import { problem } from "../../composer/limits.ts";
 import { Button, Icon, IconButton } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Sheet, useToast } from "../../kit/overlay.tsx";
 import { ChangesPanel } from "../../panels/ChangesPanel.tsx";
@@ -62,12 +65,15 @@ export function More({ task, save }: { task: Task; save: () => void }) {
 }
 function TaskMenu({ task, save }: { task: Task; save: () => void }) {
   const toast = useToast();
+  const offer = useContext(UndoContext);
   const result = useMenu({
-    offerUndo: (message, run) =>
-      toast({
-        text: message,
-        action: { label: t.undo, run: () => void run().catch(() => toast(t.unavailable)) },
-      }),
+    offerUndo:
+      offer ??
+      ((message, run) =>
+        toast({
+          text: message,
+          action: { label: t.undo, run: () => void run().catch(() => toast(t.unavailable)) },
+        })),
     onSaveTool: save,
     onFinished: () => {},
     mac: document.querySelector(".win")?.getAttribute("data-os") === "mac",
@@ -134,8 +140,16 @@ export function PanelBody({
 }) {
   const client = useClient();
   const draft = draftFor(client, task.taskId);
-  const onAttach = (file: Attachment) => {
-    draft.add(attachment(file));
+  const warn = useToast();
+  const onAttach = (file: Attachment, size?: number) => {
+    const part = attachment(file);
+    if ("file" in part) part.bytes = size;
+    const error = problem([...draft.get().parts, part]);
+    if (error) {
+      warn(error);
+      return false;
+    }
+    draft.add(part);
     onAdded?.();
   };
   const props = {
@@ -143,7 +157,7 @@ export function PanelBody({
     path,
     onAttach,
     onPreview: (url?: string) => openPanel(task.taskId, "web", url),
-    onNotes: (
+    onNotes: async (
       notes: {
         taskId: string;
         path: string;
@@ -160,14 +174,21 @@ export function PanelBody({
         }),
       );
       onAdded?.();
-      return true;
+      return draft.flush();
     },
   };
   switch (panel) {
     case "files":
       return <FilesPanel {...props} />;
     case "web":
-      return <WebPanel {...props} />;
+      return (
+        <WebPanel
+          {...props}
+          onAttach={(file) => {
+            onAttach(file);
+          }}
+        />
+      );
     case "terminal":
       return <terminal.TerminalPanel {...props} />;
     case "changes":

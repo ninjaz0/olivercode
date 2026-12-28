@@ -5,7 +5,11 @@ type Clock = AppSettings["clock"];
 function formatter(hour12: boolean) {
   return new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hour12 });
 }
-const clocks = { "12": formatter(true), "24": formatter(false) };
+const clocks = {
+  local: new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" }),
+  "12": formatter(true),
+  "24": formatter(false),
+};
 const weekday = new Intl.DateTimeFormat("zh-CN", { weekday: "short" });
 
 export function clock(time: number, mode: Clock) {

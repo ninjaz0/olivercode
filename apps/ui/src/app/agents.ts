@@ -11,7 +11,7 @@ export function agentName(id: string) {
   const key = id.toLowerCase();
   if (Object.hasOwn(text.agentNames, key))
     return text.agentNames[key as keyof typeof text.agentNames];
-  return added.get(id) ?? (key.startsWith("custom-") ? text.addedAgent : id);
+  return added.get(id) ?? (/^(custom|instance)-/.test(key) ? text.addedAgent : id);
 }
 export function agentIcon(id: string): IconName {
   switch (id.toLowerCase()) {

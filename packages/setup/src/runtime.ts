@@ -7,6 +7,7 @@ export interface RunRequest {
   args: string[];
   cwd: string;
   homeDir: string;
+  profile?: Record<string, string>;
   path: string;
   signal: AbortSignal;
 }
@@ -37,7 +38,15 @@ export async function abortable<T>(signal: AbortSignal, work: () => Promise<T>):
 }
 
 // Keep only a bounded version response. Never forward stdout/stderr to events or errors.
-export const runProgram: Runner = async ({ command, args, cwd, homeDir, path, signal }) => {
+export const runProgram: Runner = async ({
+  command,
+  args,
+  cwd,
+  homeDir,
+  path,
+  signal,
+  profile,
+}) => {
   if (!isAbsolute(command) || !isAbsolute(cwd)) throw new ServiceError("invalid_path");
   const env: NodeJS.ProcessEnv = { HOME: homeDir, PATH: path };
   if (process.platform === "win32") env.USERPROFILE = homeDir;
@@ -50,6 +59,7 @@ export const runProgram: Runner = async ({ command, args, cwd, homeDir, path, si
     )
       env[key] = value;
   }
+  Object.assign(env, profile);
   env.NoDefaultCurrentDirectoryInExePath = "1";
   signal.throwIfAborted();
   const child = spawnProgram(command, args, cwd, env);

@@ -4,11 +4,12 @@ import { lstat, realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import {
   type AppSettings,
+  type EngineRequest,
   type Handlers,
-  type Request,
   type Response,
   ServiceError,
   type SetupAgent,
+  SetupApi,
   type ShellApi,
   ToolsApi,
 } from "@olivercode/contracts";
@@ -26,6 +27,7 @@ import {
 import { authorizeProgram, type TestedCommand } from "./consent.ts";
 import type { Host } from "./host.ts";
 import { home } from "./pages.ts";
+import { savePaste } from "./paste.ts";
 import { fileTarget, inside, localPath, saveName, selectedFolder, webAddress } from "./policy.ts";
 import type { createPreview } from "./preview.ts";
 import type { LocalLog } from "./storage.ts";
@@ -190,6 +192,11 @@ export function attachBridge(options: Options) {
       toolFolders.add(path);
       return { path };
     },
+    async pasteText({ text }) {
+      const path = await savePaste(dataDir, text);
+      files.add(path);
+      return { path };
+    },
     async pickFiles({ multiple, imagesOnly }) {
       const result = await dialog.showOpenDialog(win, {
         properties: multiple ? ["openFile", "multiSelections"] : ["openFile"],
@@ -200,7 +207,7 @@ export function attachBridge(options: Options) {
       if (result.canceled) return { paths: [] };
       const paths: string[] = [];
       for (const path of result.filePaths) paths.push(await grantFile(path, true));
-      return { paths };
+      return { paths, sizes: await Promise.all(paths.map(async (p) => (await lstat(p)).size)) };
     },
     async pickSave({ name, extension }) {
       const path = await save(name, extension);
@@ -327,9 +334,15 @@ export function attachBridge(options: Options) {
   let tested: TestedCommand | undefined;
   let navigation = 0;
   async function setup(call: Call) {
-    const exclusive = ["configure", "install", "test", "addCustom", "removeCustom"].includes(
-      call.method,
-    );
+    const exclusive = [
+      "configure",
+      "install",
+      "test",
+      "testModel",
+      "addAccount",
+      "addCustom",
+      "removeCustom",
+    ].includes(call.method);
     if (exclusive && configuring) throw new ServiceError("busy");
     const page = navigation;
     const previous = tested;
@@ -338,7 +351,16 @@ export function attachBridge(options: Options) {
       tested = undefined;
     }
     try {
+      const grants: Grants = {};
       const draft = await authorizeProgram(call, {
+        async impact(agentId) {
+          if (!host.realAI) return [];
+          const impact = SetupApi.methods.loginImpact.output.parse(
+            await host.call({ service: "setup", method: "loginImpact", input: { agentId } }),
+          );
+          grants.login = impact;
+          return impact.tasks.map((t) => t.title || "未命名任务");
+        },
         tested: previous,
         async status() {
           const result = (await host.call({ service: "setup", method: "status", input: {} })) as {
@@ -346,11 +368,11 @@ export function attachBridge(options: Options) {
           };
           return result.agents;
         },
-        async plan(agentId) {
+        async plan(agentId, planId) {
           return (await host.call({
             service: "setup",
             method: "installPlan",
-            input: { agentId },
+            input: { agentId, planId },
           })) as { command: string; source: string };
         },
         async picked(path) {
@@ -372,7 +394,7 @@ export function attachBridge(options: Options) {
         },
       });
       if (!options.accepting() || page !== navigation) throw new ServiceError("engine_unavailable");
-      const result = await host.call(call);
+      const result = await host.call(call, grants);
       if (draft && page === navigation && (result as { ok: boolean }).ok) tested = draft;
       return result;
     } finally {
@@ -407,12 +429,52 @@ export function attachBridge(options: Options) {
       if (!folders.has(parent)) throw new ServiceError("folder_not_selected");
       grants.folder = parent;
     }
+    const command = call.input as EngineRequest;
+    if (
+      host.realAI &&
+      ((call.service === "engine" && (command.type === "login" || command.type === "logout")) ||
+        (call.service === "terminal" && call.method === "login"))
+    ) {
+      const { agentId } = call.input as { agentId: string };
+      const page = navigation;
+      const impact = SetupApi.methods.loginImpact.output.parse(
+        await host.call({ service: "setup", method: "loginImpact", input: { agentId } }),
+      );
+      if (impact.tasks.length || impact.agentIds.length > 1) {
+        const list = impact.tasks.map(
+          (t) => `${t.busy ? "进行中 · " : ""}${t.title || "未命名任务"}`,
+        );
+        const busy = impact.tasks.some((t) => t.busy);
+        const answer = await dialog.showMessageBox(win, {
+          type: "warning",
+          message: busy
+            ? "请先停止正在使用这个登录的任务"
+            : command.type === "logout"
+              ? "退出登录？"
+              : "更换登录？",
+          detail: [
+            `可能影响 ${impact.agentIds.length} 个 AI。原来的会话不能在新账号下接着用。`,
+            ...list,
+          ].join("\n"),
+          buttons: busy ? [text.cancel] : [text.cancel, text.allow],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+        });
+        if (busy || answer.response !== 1) throw new ServiceError("cancelled");
+      }
+      if (page !== navigation || !options.accepting()) throw new ServiceError("engine_unavailable");
+      grants.login = impact;
+    }
     if (call.service === "engine") {
-      const input = call.input as Request;
+      const input = call.input as EngineRequest;
       if ("attachments" in input) {
         for (const item of input.attachments ?? []) {
           if (item.type === "file" && isAbsolute(item.path)) {
-            await fromPicker(item.path);
+            await fromPicker(item.path, true);
+            const info = await lstat(item.path);
+            if (info.isFile() && info.size > 50 * 1024 * 1024)
+              throw new ServiceError("file_too_large");
             grants.files ??= [];
             grants.files.push(item.path);
           }
@@ -447,7 +509,7 @@ export function attachBridge(options: Options) {
         throw new ServiceError("folder_changed");
       folders.add(projectDir);
     }
-    if (grants.folder && (call.input as Request).type === "trust") {
+    if (grants.folder && (call.input as EngineRequest).type === "trust") {
       folders.delete(grants.folder);
       scratch.delete(grants.folder);
     }
@@ -472,7 +534,7 @@ export function attachBridge(options: Options) {
     if (call.service === "engine") {
       // Opening AI settings starts an inspection. It carries no picker
       // grants or task intent and Host.call pins it to the original worker.
-      const input = call.input as Request;
+      const input = call.input as EngineRequest;
       if (!("commandId" in input) || input.type === "inspect" || input.type === "refresh_quota")
         return dispatch(call);
     }

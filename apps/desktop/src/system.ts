@@ -1,4 +1,5 @@
 import type { AppSettings, EngineEvent, ShellApi, Task } from "@olivercode/contracts";
+import { noticeMode } from "@olivercode/contracts";
 import {
   app,
   type BrowserWindow,
@@ -6,10 +7,12 @@ import {
   Notification,
   nativeImage,
   powerSaveBlocker,
+  shell,
   Tray,
 } from "electron";
 import type { z } from "zod";
-import { active, label, notice, plain, waiting, working } from "./activity.ts";
+import { active, label, notice, noticeKind, plain, waiting, working } from "./activity.ts";
+import { noticeQueue } from "./notices.ts";
 import { text } from "./text.ts";
 
 type Go = Extract<z.infer<typeof ShellApi.events>, { type: "go" }>;
@@ -131,14 +134,19 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
     );
   } else Menu.setApplicationMenu(null);
 
-  function show(taskId: string, title: string, body: string, action: string) {
+  const queue = noticeQueue(({ taskId, title, body, action, kind }) => {
     const { notify } = prefs();
+    const mode = noticeMode(notify, kind);
+    if (mode === "off") return;
+    if (mode === "sound" || (mode === "both" && (!notify.system || !Notification.isSupported())))
+      shell.beep();
+    if (mode === "sound") return;
     if (notify.inApp && win.isFocused()) hooks.notice(plain(title), plain(body), taskId);
     if (!notify.system || !Notification.isSupported()) return;
     const item = new Notification({
       title: plain(title),
       body: plain(body),
-      silent: !notify.sound,
+      silent: mode !== "both",
       actions: [{ type: "button", text: action }],
     });
     notices.get(taskId)?.close();
@@ -150,10 +158,16 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
       if (notices.get(taskId) === item) notices.delete(taskId);
     });
     item.show();
+  });
+  function show(taskId: string, title: string, body: string, action: string) {
+    const task = tasks.get(taskId);
+    const kind = task && noticeKind(task);
+    if (kind) queue.push({ taskId, title, body, action, kind });
   }
   function update(event: EngineEvent) {
     if (event.type === "task_deleted") {
       tasks.delete(event.taskId);
+      queue.cancel(event.taskId);
       notices.get(event.taskId)?.close();
       notices.delete(event.taskId);
       refresh();
@@ -162,9 +176,18 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
       const old = tasks.get(task.taskId);
       tasks.set(task.taskId, task);
       if (task.state === "quota_exhausted") limited.add(task.agentId);
-      if (old?.state !== task.state) {
+      if (
+        old?.state !== task.state ||
+        task.pending !== old?.pending ||
+        old?.planReady !== task.planReady
+      ) {
         const note = notice(task, prefs().notify);
         if (note) show(note.taskId, note.title, note.body, note.action);
+        else {
+          queue.cancel(task.taskId);
+          notices.get(task.taskId)?.close();
+          notices.delete(task.taskId);
+        }
       }
       if (old?.state !== task.state || old?.title !== task.title) refresh();
     } else if (
@@ -187,7 +210,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
         (task) => task.agentId === event.status.agentId && task.state === "quota_exhausted",
       );
       const first = pending[0];
-      if (first && prefs().notify.quota)
+      if (first && noticeMode(prefs().notify, "quota") !== "off")
         show(
           first.taskId,
           `${first.agentId} ${text.restored}`,
@@ -197,6 +220,7 @@ export function createSystem(win: BrowserWindow, prefs: () => AppSettings, hooks
     }
   }
   function clearNotices() {
+    queue.clear();
     for (const item of notices.values()) {
       item.removeAllListeners("click");
       item.removeAllListeners("action");

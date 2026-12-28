@@ -1,4 +1,5 @@
 // Browser-only fixtures. Commands change this in-memory projection, never the host.
+
 import {
   AgentStatus,
   type Command,
@@ -6,6 +7,7 @@ import {
   type Conversation,
   type EngineEvent,
   type EnginePort,
+  type EngineRequest,
   Entry,
   type FileDiff,
   type Goal,
@@ -17,12 +19,17 @@ import {
   Request,
   type Response,
   type Settings,
+  type SetupAgent,
   type Step,
   Task,
   type TaskState,
   Turn,
+  WorkflowQuery,
 } from "@olivercode/contracts";
 import { taskFailure } from "../app/status.ts";
+import { inputError, tooLong } from "../composer/limits.ts";
+import { mockDrafts } from "./drafts.ts";
+import { mockPage } from "./pages.ts";
 import { usageMock } from "./usage.ts";
 
 type Distribute<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
@@ -524,6 +531,7 @@ export class MockEngine implements EnginePort {
     );
     const question = {
       requestId: "ppt-q",
+      accepts: { files: true, images: true },
       message: "用哪种风格？",
       status: "pending",
       schema: {
@@ -612,6 +620,38 @@ export class MockEngine implements EnginePort {
       },
       backup ? 2 : 38,
     );
+    if (scene === "recording") {
+      for (const step of current(form).steps ?? []) step.status = "completed";
+      for (const entry of form.entries)
+        if (entry.kind === "tool" && entry.status === "in_progress") entry.status = "completed";
+      Object.assign(form.task, { recording: true, endedAt: now - 5000, progress: undefined });
+      Object.assign(current(form), { agentEndedAt: form.task.endedAt, endedAt: form.task.endedAt });
+    }
+    if (scene === "copying") {
+      Object.assign(form.task, this.copy(cafe, {}), {
+        state: "queued",
+        startedAt: undefined,
+        progress: undefined,
+        summary: undefined,
+      });
+      Object.assign(current(form), {
+        state: "queued",
+        before: undefined,
+        backedUpAt: undefined,
+        steps: [],
+      });
+      form.entries.splice(1);
+    }
+    for (const reason of ["timeout", "too_large", "user", "repeated"] as const) {
+      if (scene !== `backup-${reason.replace("_", "-")}`) continue;
+      form.task.backupSkipped = reason;
+      Object.assign(current(form), {
+        noBackup: true,
+        backupSkipped: reason,
+        before: undefined,
+        backedUpAt: undefined,
+      });
+    }
     if (scene === "steer")
       form.queue.push({
         taskId: "form",
@@ -816,6 +856,29 @@ export class MockEngine implements EnginePort {
           });
       }
     }
+    if (scene === "no-backup") {
+      Object.assign(current(done), {
+        noBackup: true,
+        before: undefined,
+        after: undefined,
+        backedUpAt: undefined,
+      });
+      done.task.summary = undefined;
+    }
+    if (scene === "trimmed") {
+      for (const entry of done.entries)
+        if (entry.kind === "tool") {
+          entry.trimmed = true;
+          entry.diffLines = entry.diffs.map(({ path }, i) => ({
+            path,
+            oldLines: i === 0 && path.endsWith(".html") ? 18597 : undefined,
+            newLines: 21234,
+          }));
+          entry.diffs = [];
+          entry.command = undefined;
+          entry.rawInput = undefined;
+        }
+    }
     if (scene === "undone") {
       const turn = current(done);
       turn.undone = turn.canRedo = true;
@@ -966,11 +1029,53 @@ export class MockEngine implements EnginePort {
         { backingUp: true },
       );
     }
+    if (scene === "wake") this.conversation("inv").task.wakeReason = "awaiting_approval";
     if (scene === "run" && !still) this.play(form, this.booking(form));
   }
   subscribe(listener: (event: EngineEvent) => void) {
     this.listeners.add(listener);
     return () => void this.listeners.delete(listener);
+  }
+  setupAgent(item: SetupAgent) {
+    const id = item.agentId;
+    if (!item.enabled || item.state !== "ready") {
+      if (this.agents.delete(id)) this.publish({ type: "agent_removed", agentId: id });
+      return;
+    }
+    const fresh = !this.agents.has(id);
+    const a = this.agents.get(id) ?? agent(id, []);
+    a.status.name = item.name;
+    if (fresh) {
+      a.status.login = item.source === "custom" ? "unknown" : "unauthenticated";
+      a.status.capabilities.plan = false;
+      a.status.capabilities.readOnly = false;
+      if (item.source === "custom") {
+        a.status.loginMethods = [];
+        a.status.capabilities.authStatus = false;
+        a.status.capabilities.logout = false;
+      }
+    }
+    a.status.models =
+      item.models
+        ?.filter((m) => !m.hidden && ["reported", "selected"].includes(m.verification))
+        .map(({ id, name }) => ({ id, name })) ?? [];
+    const rest = a.status.configOptions.filter((o) => o.category !== "model");
+    const first = a.status.models[0];
+    a.status.configOptions = first
+      ? [
+          {
+            id: "model",
+            type: "select",
+            category: "model",
+            name: "模型",
+            currentValue: item.defaultModelId ?? first.id,
+            options: a.status.models.map((m) => ({ value: m.id, name: m.name })),
+          },
+          ...rest,
+        ]
+      : rest;
+    this.agents.set(id, a);
+    this.publish({ type: "agent", ...a });
   }
   // As in a real sign-in, the UI observes the changed account only on inspect.
   signedIn(agentId: string) {
@@ -1030,9 +1135,13 @@ export class MockEngine implements EnginePort {
     current(c).state = state;
     this.task(c, {
       state,
+      recording: undefined,
       pending: undefined,
       pendingUnclear: undefined,
-      backingUp: state === "running" && !c.task.sideOf && !current(c).before ? true : undefined,
+      backingUp:
+        state === "running" && !c.task.sideOf && !current(c).before && !current(c).noBackup
+          ? true
+          : undefined,
       waitingFor: undefined,
     });
     this.turn(c);
@@ -1047,6 +1156,14 @@ export class MockEngine implements EnginePort {
   }
   private queue(c: Conversation) {
     this.publish({ type: "queue", taskId: c.task.taskId, messages: c.queue });
+  }
+  private copying(c: Conversation, files: number, done = false) {
+    this.publish({
+      type: "snapshot_progress",
+      taskId: c.task.taskId,
+      turnId: c.task.turnId,
+      progress: { phase: "before", copying: true, files, bytes: files * 12480, cached: 0, done },
+    });
   }
   private snapshot(c: Conversation, phase: "before" | "after", done: boolean) {
     this.publish({
@@ -1226,6 +1343,52 @@ export class MockEngine implements EnginePort {
   private query(q: Query): Response {
     const { type } = q;
     switch (type) {
+      case "reply": {
+        const { entries } = this.conversation(q.taskId);
+        const e = entries.find((x) => x.entryId === q.entryId);
+        if (e?.kind !== "message" || e.role !== "assistant") throw new Error("not_found");
+        return {
+          type,
+          text: e.messageId
+            ? entries
+                .flatMap((x) =>
+                  x.kind === "message" &&
+                  x.role === e.role &&
+                  x.turnId === e.turnId &&
+                  x.messageId === e.messageId
+                    ? [x.text]
+                    : [],
+                )
+                .join("")
+            : e.text,
+        };
+      }
+      case "find":
+        return {
+          type,
+          matches: this.conversation(q.taskId).entries.flatMap((e) => {
+            const value =
+              e.kind === "message"
+                ? e.text
+                : e.kind === "tool"
+                  ? e.title
+                  : e.kind === "question"
+                    ? e.question.message
+                    : e.kind === "plan"
+                      ? e.markdown
+                      : e.kind === "approval"
+                        ? e.approval.title
+                        : "";
+            const count = (value ?? "").toLowerCase().split(q.text.toLowerCase()).length - 1;
+            return count ? [{ entryId: e.entryId, count }] : [];
+          }),
+        };
+      case "output":
+        return {
+          type,
+          revision: 1,
+          tail: q.revision === 1 ? undefined : "检查文件…\n未发现错误。",
+        };
       case "tasks":
         return { type, tasks: Array.from(this.conversations.values(), (c) => c.task) };
       case "events": {
@@ -1305,9 +1468,12 @@ export class MockEngine implements EnginePort {
         return { type, ...this.project(q.projectDir) };
       case "conversation": {
         const c = this.conversation(q.taskId);
+        if (c.task.workspace.kind === "copy" && c.task.workspace.state === "preparing")
+          this.copying(c, 8214);
+        if (c.task.recording) this.snapshot(c, "after", false);
         if (c.task.backingUp && c.task.state === "running" && !current(c).before)
           this.snapshot(c, "before", false);
-        return { type, ...c };
+        return { type, ...(q.page ? mockPage(c, q.page) : c) };
       }
       case "search": {
         const hits = [];
@@ -1333,6 +1499,7 @@ export class MockEngine implements EnginePort {
         const c = this.conversation(q.taskId);
         const turns =
           "turnId" in q ? [required(c.turns.find((t) => t.turnId === q.turnId))] : c.turns;
+        if (turns.some((t) => t.noBackup)) throw new Error("snapshots_unavailable");
         const files = new Map(
           turns.flatMap((t) =>
             (this.files.get(t.turnId) ?? [])
@@ -1385,7 +1552,10 @@ export class MockEngine implements EnginePort {
     this.entry(c, { ...old, kind: "plan", steps });
     this.turn(c);
     if (this.agent(c.task.agentId).status.capabilities.steer) {
-      for (const m of c.queue.filter((m) => !m.paused)) this.deliver(c, m.queueId);
+      for (const m of [...c.queue]) {
+        if (m.paused) break;
+        if (m.when !== "next_turn") this.deliver(c, m.queueId);
+      }
     }
   }
   // A new script replaces the old timer. The captured turn can never finish a later one.
@@ -1452,7 +1622,10 @@ export class MockEngine implements EnginePort {
   private *work(c: Conversation): Script {
     if (c.task.state === "queued") {
       if (c.task.workspace.kind === "copy" && c.task.workspace.state === "preparing") {
+        this.copying(c, 0);
         yield 950;
+        this.copying(c, 12960);
+        this.copying(c, 12960, true);
         this.task(c, { workspace: { ...c.task.workspace, state: "ready" } });
       }
       const ahead = c.task.sideOf ? undefined : this.ahead(c.task.workDir, c.task.taskId);
@@ -1475,10 +1648,12 @@ export class MockEngine implements EnginePort {
       }
       this.snapshot(c, "before", false);
       yield 750;
-      this.snapshot(c, "before", true);
-      turn.before = `before-${turn.turnId}`;
-      turn.backedUpAt = Date.now();
-      this.turn(c);
+      if (!turn.noBackup) {
+        this.snapshot(c, "before", true);
+        turn.before = `before-${turn.turnId}`;
+        turn.backedUpAt = Date.now();
+        this.turn(c);
+      }
       const a = this.agent(c.task.agentId);
       this.publish({ type: "agent", ...a });
       this.task(c, { backingUp: undefined, quota: a.quota, commands });
@@ -1554,6 +1729,13 @@ export class MockEngine implements EnginePort {
       yield 250;
       this.entry(c, { ...note(text), messageId });
     }
+    if (turn.before) {
+      turn.agentEndedAt = turn.endedAt = Date.now();
+      this.task(c, { recording: true, endedAt: turn.agentEndedAt, progress: undefined });
+      this.turn(c);
+      this.snapshot(c, "after", false);
+      yield 300;
+    }
     this.finish(c, "completed");
   }
   private pause(c: Conversation) {
@@ -1580,7 +1762,9 @@ export class MockEngine implements EnginePort {
       turn.after = `after-${turn.turnId}`;
       this.task(c, { summary: summary(this.files.get(turn.turnId) ?? []) });
       this.turn(c);
-    } else if (task.state !== "queued" && !task.sideOf) this.snapshot(c, "before", true);
+    } else if (task.backingUp) this.snapshot(c, "before", true);
+    else if (task.workspace.kind === "copy" && task.workspace.state === "preparing")
+      this.copying(c, 0, true);
     for (const e of c.entries) {
       if (e.kind === "approval" && e.approval.status === "pending")
         this.entry(c, { ...e, approval: { ...e.approval, status: "cancelled" } });
@@ -1590,7 +1774,9 @@ export class MockEngine implements EnginePort {
         this.entry(c, { ...e, status: "cancelled", endedAt: Date.now() });
     }
     if (state === "stopped" && !advance) this.pause(c);
-    turn.endedAt = Date.now();
+    turn.endedAt = turn.agentEndedAt ?? Date.now();
+    if (state === "completed" && current(c).noBackup && task.goal?.state === "active")
+      task.goal.state = "paused";
     if (state === "completed" && turn.mode === "plan") {
       const ready = this.entry(c, { kind: "plan", steps: [], markdown: budgetPlan });
       task.planReady = ready.entryId;
@@ -1612,7 +1798,7 @@ export class MockEngine implements EnginePort {
       endedAt: turn.endedAt,
       nothingToReport: turn.nothingToReport,
       unread: !task.sideOf && !turn.nothingToReport,
-      summary: summary(this.files.get(turn.turnId) ?? []),
+      summary: turn.noBackup ? undefined : summary(this.files.get(turn.turnId) ?? []),
     });
     const intent = this.intents.get(turn.turnId);
     if (intent?.type === "compact" && state === "completed")
@@ -1620,7 +1806,7 @@ export class MockEngine implements EnginePort {
     this.move(c, state);
     if (intent) this.receipt(intent);
     if (task.sideOf) this.scheduleSides();
-    const queued = c.queue.find((m) => !m.paused);
+    const queued = c.queue[0]?.paused ? undefined : c.queue[0];
     if (queued && !advance) this.deliver(c, queued.queueId);
     else if (
       state === "completed" &&
@@ -1721,6 +1907,10 @@ export class MockEngine implements EnginePort {
       commands: old?.task.sessionId ? old.task.commands : [],
       quota: { kind: "unknown" },
       box: "active",
+      wakeReason: old?.task.box === "snoozed" ? "new_turn" : old?.task.wakeReason,
+      backupSkipped: undefined,
+      backingUp: undefined,
+      recording: undefined,
       wakeAt: undefined,
       wakeOnQuota: false,
       title:
@@ -1786,7 +1976,19 @@ export class MockEngine implements EnginePort {
     const { task } = c;
     if (task.state === "queued" || task.box === "archived" || m.paused) return;
     const data = { taskId: task.taskId, text: m.text, attachments: m.attachments };
-    if (active(task.state) && this.agent(task.agentId).status.capabilities.steer) {
+    if (
+      active(task.state) &&
+      (task.state !== "running" ||
+        m.when === "next_turn" ||
+        this.intents.get(task.turnId)?.type === "compact" ||
+        (m.targetTurnId && m.targetTurnId !== task.turnId))
+    )
+      return;
+    if (
+      active(task.state) &&
+      m.when !== "interrupt" &&
+      this.agent(task.agentId).status.capabilities.steer
+    ) {
       const cmd = { type: "steer" as const, commandId: id(), ...data };
       this.receipt(cmd, "accepted");
       m.paused = true;
@@ -1798,7 +2000,7 @@ export class MockEngine implements EnginePort {
       return;
     }
     if (active(task.state)) {
-      if (m.when !== "now") return;
+      if (m.when !== "now" && m.when !== "interrupt") return;
       this.finish(c, "stopped", true);
     }
     try {
@@ -1833,7 +2035,12 @@ export class MockEngine implements EnginePort {
       ) {
         this.entry(c, {
           ...e,
-          question: { ...e.question, status: "answered", answer: cmd.answer ?? undefined },
+          question: {
+            ...e.question,
+            status: "answered",
+            answer: cmd.answer ?? undefined,
+            attachments: cmd.attachments,
+          },
         });
       } else continue;
       this.move(c, "running");
@@ -1877,6 +2084,8 @@ export class MockEngine implements EnginePort {
     const turnId = cmd.type === "rewind" ? required(c.entries[index]).turnId : cmd.turnId;
     const turn = required(c.turns.find((t) => t.turnId === turnId));
     const affected = cmd.type === "rewind" ? c.turns.slice(c.turns.indexOf(turn)) : [turn];
+    if ((cmd.type !== "rewind" || cmd.files) && affected.some((t) => t.noBackup))
+      return this.receipt(cmd, "failed", { error: "snapshots_unavailable" });
     const batches = this.redos.get(turnId) ?? [];
     const paths =
       cmd.type === "redo"
@@ -1925,6 +2134,7 @@ export class MockEngine implements EnginePort {
         pending: undefined,
         pendingUnclear: undefined,
         backingUp: undefined,
+        backupSkipped: last?.backupSkipped,
         unread: false,
       });
     } else {
@@ -2200,6 +2410,18 @@ export class MockEngine implements EnginePort {
     }
     const c = this.conversation(cmd.taskId);
     const { task } = c;
+    if (
+      cmd.type === "set_box" ||
+      cmd.type === "pin" ||
+      cmd.type === "set_group" ||
+      cmd.type === "mark_read" ||
+      cmd.type === "rename"
+    ) {
+      const revision = task.sidebarRevision ?? 0;
+      if (cmd.expectedRevision !== undefined && cmd.expectedRevision !== revision)
+        throw new Error("changed");
+      task.sidebarRevision = revision + 1;
+    }
     switch (cmd.type) {
       case "undo":
       case "redo":
@@ -2209,7 +2431,10 @@ export class MockEngine implements EnginePort {
         this.task(c, { title: cmd.title.trim() });
         break;
       case "pin":
-        this.task(c, { pinned: cmd.pinned });
+        this.task(c, {
+          pinned: cmd.pinned,
+          pinnedAt: cmd.pinned ? (cmd.pinnedAt ?? Date.now()) : undefined,
+        });
         break;
       case "mark_read":
         this.task(c, { unread: cmd.unread });
@@ -2225,7 +2450,12 @@ export class MockEngine implements EnginePort {
           (cmd.box === "active" && this.failure === "restore")
         )
           throw new Error("io_error");
-        this.task(c, { box: cmd.box, wakeAt: cmd.wakeAt, wakeOnQuota: cmd.wakeOnQuota ?? false });
+        this.task(c, {
+          box: cmd.box,
+          wakeReason: undefined,
+          wakeAt: cmd.wakeAt,
+          wakeOnQuota: cmd.wakeOnQuota ?? false,
+        });
         break;
       case "set_auto_resume":
         this.task(c, { autoResume: cmd.enabled });
@@ -2257,6 +2487,21 @@ export class MockEngine implements EnginePort {
               workDir: x.task.workspace.kind === "copy" ? x.task.workDir : p.projectDir,
               folderMissing: false,
             });
+        break;
+      }
+      case "skip_backup": {
+        if (!task.backingUp || task.recording || task.state !== "running")
+          throw new Error("backup_not_running");
+        this.snapshot(c, "before", true);
+        Object.assign(current(c), {
+          noBackup: true,
+          backupSkipped: "user",
+          before: undefined,
+          backedUpAt: undefined,
+        });
+        this.task(c, { backingUp: undefined, backupSkipped: "user" });
+        this.turn(c);
+        if (!this.jobs.has(task.taskId)) this.play(c, this.work(c));
         break;
       }
       case "stop":
@@ -2293,7 +2538,17 @@ export class MockEngine implements EnginePort {
         if (cmd.type === "enqueue") {
           if (m) throw new Error("duplicate_queue_id");
           const { text, attachments, when } = cmd;
-          c.queue.push({ taskId, queueId, text, attachments, when, at: Date.now(), paused: false });
+          if (cmd.targetTurnId && cmd.targetTurnId !== task.turnId) throw new Error("changed");
+          c.queue.push({
+            taskId,
+            queueId,
+            text,
+            attachments,
+            when,
+            targetTurnId: task.turnId,
+            at: Date.now(),
+            paused: false,
+          });
         } else {
           if (!m) throw new Error("unknown_queue_id");
           if (cmd.type === "remove_queued") c.queue = c.queue.filter((x) => x !== m);
@@ -2301,15 +2556,18 @@ export class MockEngine implements EnginePort {
             m.text = cmd.text;
             if (cmd.attachments !== undefined) m.attachments = cmd.attachments;
           } else {
+            m.targetTurnId = task.turnId;
             m.when = "now";
             m.paused = false;
           }
         }
         this.queue(c);
         const receipt = this.receipt(cmd);
-        const next =
-          c.queue.find((x) => !x.paused && x.when === "now") ?? c.queue.find((x) => !x.paused);
-        if (next && (next.when === "now" || !busy(task.state))) this.deliver(c, next.queueId);
+        const barrier = c.queue.findIndex((x) => x.paused);
+        const ready = barrier < 0 ? c.queue : c.queue.slice(0, barrier);
+        const next = ready.find((x) => x.when === "now" || x.when === "interrupt") ?? ready[0];
+        if (next && (next.when === "now" || next.when === "interrupt" || !busy(task.state)))
+          this.deliver(c, next.queueId);
         else if (cmd.type === "enqueue" && task.state === "running" && !this.jobs.has(taskId))
           this.play(c, this.work(c));
         return receipt;
@@ -2388,9 +2646,35 @@ export class MockEngine implements EnginePort {
     }
     return this.receipt(cmd);
   }
-  async request(message: Request): Promise<Response> {
+  private estimates = new Set<string>();
+  private async estimate(
+    message: Extract<EngineRequest, { type: "step_estimate" | "cancel_step_estimate" }>,
+  ): Promise<Response> {
+    WorkflowQuery.parse(message);
+    const { requestId } = message;
+    if (this.failure === "not_implemented") throw new Error("not_implemented");
+    if (message.type === "cancel_step_estimate")
+      return { type: message.type, requestId, cancelled: this.estimates.delete(requestId) };
+    this.estimates.add(requestId);
+    if (message.days) await new Promise((resolve) => setTimeout(resolve, 180));
+    const cancelled = !this.estimates.delete(requestId);
+    if (!cancelled && this.failure === "estimate" && message.days) throw new Error("io_error");
+    const days = message.days ?? 0;
+    const count = cancelled || !days ? 0 : days === 30 ? 1286 : 264;
+    return { type: "step_estimate", requestId, days, count, bytes: count * 16384, cancelled };
+  }
+  private drafts = mockDrafts();
+  async request(message: EngineRequest): Promise<Response> {
+    if (message.type === "step_estimate" || message.type === "cancel_step_estimate")
+      return this.estimate(message);
     const cmd = Request.parse(message);
+    if (cmd.type === "draft") return this.drafts(cmd);
     if (!("commandId" in cmd)) return structuredClone(this.query(cmd));
+    if ("text" in cmd) {
+      const error = inputError(cmd.text, "attachments" in cmd ? cmd.attachments : undefined);
+      if (error) throw new Error(error);
+    }
+    if ("goal" in cmd && cmd.goal && tooLong(cmd.goal.text)) throw new Error("message_too_long");
     const prior = this.receipts.get(cmd.commandId);
     if (prior && JSON.stringify(prior.command) !== JSON.stringify(cmd))
       throw new Error("command_id_reused");

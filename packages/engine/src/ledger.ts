@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type AgentEvent, type AgentFactory, availableCommand } from "@olivercode/agents";
 import {
-  type Command,
+  type EngineCommand as Command,
   Entry,
   Project,
   type QueuedMessage,
@@ -21,6 +21,7 @@ import {
   saveCopyProject,
 } from "./copies.ts";
 import { finishGoal, pauseGoal } from "./goals.ts";
+import { OutputTails } from "./output.ts";
 import { pathKey } from "./paths.ts";
 import { readyPlan } from "./plans.ts";
 import { wake } from "./reminders.ts";
@@ -64,9 +65,21 @@ export function answerEntry(source: Entry[], input: InputCommand): Entry {
       entry.kind === "question" &&
       entry.question.requestId === input.requestId
     ) {
+      for (const a of input.attachments ?? []) {
+        if (
+          !input.answer ||
+          !(a.type === "image" ? entry.question.accepts?.images : entry.question.accepts?.files)
+        )
+          throw new Error(a.type === "image" ? "unsupported_image" : "unsupported_file");
+      }
       return {
         ...entry,
-        question: { ...entry.question, status: "answered", answer: input.answer ?? undefined },
+        question: {
+          ...entry.question,
+          status: "answered",
+          answer: input.answer ?? undefined,
+          attachments: input.attachments,
+        },
       };
     }
   }
@@ -128,6 +141,7 @@ export function summarize(row: TurnRecord) {
   };
 }
 export class Ledger {
+  readonly output = new OutputTails();
   readonly db: Store;
   readonly seeds: SeedStorage;
   constructor(db: Store, hooks: SeedHooks = {}) {
@@ -174,6 +188,22 @@ export class Ledger {
     this.db.publish({ type: "agent", ...agent });
   }
   saveTask(task: Task, updatedAt = Date.now()) {
+    const old = this.db.get("tasks", task.taskId);
+    if (old) {
+      const changed =
+        old.box !== task.box ||
+        old.groupId !== task.groupId ||
+        old.wakeAt !== task.wakeAt ||
+        old.wakeOnQuota !== task.wakeOnQuota ||
+        old.pinned !== task.pinned ||
+        old.title !== task.title ||
+        old.unread !== task.unread;
+      task.sidebarRevision = Math.max(
+        task.sidebarRevision ?? 0,
+        (old.sidebarRevision ?? 0) + Number(changed),
+      );
+      if (task.pinned) task.pinnedAt ??= old.pinnedAt ?? old.updatedAt;
+    }
     task.updatedAt = updatedAt;
     this.db.put("tasks", task.taskId, Task.parse(task));
     this.db.publish({ type: "task", task });
@@ -428,6 +458,8 @@ export class Ledger {
   agentEvent(taskId: string, turnId: string, event: AgentEvent, registered = true) {
     const task = this.task(taskId);
     if (!active(task.state) || task.turnId !== turnId) return;
+    if (event.type === "output")
+      return this.output.push(taskId, turnId, event.toolCallId, event.text, event.append);
     const base = entryBase(task);
     this.db.transaction(() => {
       switch (event.type) {

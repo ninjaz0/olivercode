@@ -74,6 +74,7 @@ export function compare(before: Snapshot, after: Snapshot): Changes {
       path,
       oldPath,
       kind: oldPath ? "renamed" : !previous ? "added" : !item ? "deleted" : "modified",
+      fingerprint: JSON.stringify([oldPath, previous?.oid, previous?.mode, item?.oid, item?.mode]),
       beforeMode: previous?.mode,
       afterMode: item?.mode,
       binary: Boolean(previous?.binary || item?.binary),

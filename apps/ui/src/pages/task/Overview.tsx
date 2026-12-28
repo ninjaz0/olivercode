@@ -47,24 +47,25 @@ import { liveChanges } from "./timeline.ts";
 import "./overview.css";
 
 function Time({ turn }: { turn: Turn }) {
+  const endedAt = turn.agentEndedAt ?? turn.endedAt;
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (turn.endedAt != null) return;
+    if (endedAt != null) return;
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [turn.endedAt]);
+  }, [endedAt]);
   if (turn.state === "queued") return null;
-  const elapsed = (turn.endedAt ?? now) - turn.startedAt;
+  const elapsed = (endedAt ?? now) - turn.startedAt;
   return (
     <span className="n k3 oc-duration" title={t.elapsed}>
-      {turn.endedAt != null ? duration(elapsed) : elapsedClock(elapsed)}
+      {endedAt != null ? duration(elapsed) : elapsedClock(elapsed)}
     </span>
   );
 }
 function StepRow({ step, task }: { step: Step; task: Task }) {
   const active = step.status === "in_progress";
   const time = stepDuration(step);
-  const running = task.state === "running";
+  const running = task.state === "running" && !task.recording;
   const waiting = isWaiting(task);
   return (
     <div className="f">

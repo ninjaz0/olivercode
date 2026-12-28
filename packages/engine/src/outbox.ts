@@ -16,6 +16,7 @@ export class Outbox {
   private readonly launch: (message: QueuedMessage) => void;
   private readonly sending = new Map<string, { queueId: string; done: Promise<void> }>();
   private closed = false;
+  private readonly steps = new Set<string>();
   constructor(ledger: Ledger, scheduler: Scheduler, launch: (message: QueuedMessage) => void) {
     this.ledger = ledger;
     this.scheduler = scheduler;
@@ -30,12 +31,14 @@ export class Outbox {
     const messages = ledger.queue(taskId);
     const index = messages.findIndex((m) => m.queueId === queueId);
     if (c.type === "enqueue") {
+      if (c.targetTurnId && c.targetTurnId !== task.turnId) throw new Error("changed");
       if (index >= 0) throw new Error("duplicate_queue_id");
       messages.push({
         queueId,
         taskId,
         at: Date.now(),
         when: c.when,
+        targetTurnId: task.turnId,
         text: c.text,
         attachments: c.attachments,
         paused: false,
@@ -47,7 +50,10 @@ export class Outbox {
         message.text = c.text;
         if (c.attachments !== undefined) message.attachments = c.attachments;
       } else {
+        if (messages.slice(0, index).some((m) => m.paused)) throw new Error("queue_paused");
         message.paused = false;
+        message.uncertain = undefined;
+        message.targetTurnId = task.turnId;
         message.when = "now";
       }
       if (c.type !== "remove_queued") checkMessage(message);
@@ -60,11 +66,26 @@ export class Outbox {
     return receipt;
   }
   deliver(taskId: string, step = false) {
-    if (this.closed || this.sending.has(taskId)) return;
+    if (this.closed) return;
+    if (this.sending.has(taskId)) {
+      if (step) this.steps.add(taskId);
+      return;
+    }
     const { ledger, scheduler } = this;
     const messages = ledger.queue(taskId);
+    const barrier = messages.findIndex((m) => m.paused);
+    const available = barrier < 0 ? messages : messages.slice(0, barrier);
+    if (!available.length) return;
+    const task = ledger.task(taskId);
+    const immediate = available.find((m) => m.when === "now" || m.when === "interrupt");
     const next =
-      messages.find((m) => !m.paused && m.when === "now") ?? messages.find((m) => !m.paused);
+      immediate ??
+      (step
+        ? available.find(
+            (m) => m.when === "next_step" && (!m.targetTurnId || m.targetTurnId === task.turnId),
+          )
+        : undefined) ??
+      available[0];
     if (!next) return;
     try {
       checkMessage(next);
@@ -72,7 +93,6 @@ export class Outbox {
       ledger.db.transaction(() => ledger.pause(taskId));
       return;
     }
-    const task = ledger.task(taskId);
     if (
       task.box === "archived" ||
       (task.state === "queued" && !ledger.turn(task.taskId, task.turnId).plan.goalId)
@@ -86,13 +106,24 @@ export class Outbox {
       }
       return;
     }
+    if (
+      task.state !== "running" ||
+      next.when === "next_turn" ||
+      ledger.turn(taskId, task.turnId).plan.compact
+    )
+      return;
+    if (next.targetTurnId && next.targetTurnId !== task.turnId) return;
     const canSteer = scheduler.steering(taskId);
     if (canSteer === undefined || (next.when === "next_step" && (!step || !canSteer))) return;
-    const done = (canSteer ? this.steer(next) : scheduler.stop(taskId, "stopped", true))
+    const done = (
+      canSteer && next.when !== "interrupt"
+        ? this.steer(next)
+        : scheduler.stop(taskId, "stopped", true)
+    )
       .catch(() => ledger.db.transaction(() => ledger.pause(taskId)))
       .finally(() => {
         this.sending.delete(taskId);
-        this.deliver(taskId);
+        this.deliver(taskId, this.steps.delete(taskId));
       });
     this.sending.set(taskId, { queueId: next.queueId, done });
   }
@@ -107,7 +138,9 @@ export class Outbox {
       ledger.receipt(command, "accepted");
       ledger.saveQueue(
         taskId,
-        ledger.queue(taskId).map((m) => (m.queueId === queueId ? { ...m, paused: true } : m)),
+        ledger
+          .queue(taskId)
+          .map((m) => (m.queueId === queueId ? { ...m, paused: true, uncertain: true } : m)),
       );
     });
     try {

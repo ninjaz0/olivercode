@@ -1,5 +1,7 @@
 import type { EnginePort } from "@olivercode/contracts";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Autosave } from "../composer/save.ts";
+import { draftWarning } from "../composer/text.ts";
 import { Button, Icon, IconButton } from "../kit/basic.tsx";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { type CommentLine, cellId, visibleText } from "./display.ts";
@@ -23,22 +25,51 @@ type Location = Omit<LineNote, "text">;
 type Draft = Location & { value: string; start: number; end: number };
 interface Review {
   open: Map<string, boolean>;
-  seen: Set<string>;
+  seen: Map<string, string>;
   active?: Draft;
   notes: LineNote[];
   sending?: boolean;
+  localOnly?: boolean;
   failed?: boolean;
 }
 
-function createReview() {
-  let state: Review = { open: new Map(), seen: new Set(), notes: [] };
+function createReview(engine: EnginePort, id: string) {
+  let state: Review = { open: new Map(), seen: new Map(), notes: [] };
   const listeners = new Set<() => void>();
   const drafts = new Map<string, Draft>();
   function update(value: Partial<Review>) {
     state = { ...state, ...value };
+    if ("active" in value || "notes" in value || "seen" in value) save.change();
     for (const l of listeners) l();
   }
   const key = (where: Location) => JSON.stringify([where.path, cellId(where)]);
+  const save = new Autosave(
+    engine,
+    JSON.parse(id)[0],
+    `review${id}`,
+    () => ({
+      body: {
+        kind: "review",
+        drafts: [...drafts.values()],
+        notes: state.notes,
+        seen: [...state.seen],
+        active: state.active && key(state.active),
+      },
+    }),
+    (r, edited) => {
+      const b = r.body;
+      if (b?.kind !== "review") throw new Error("draft");
+      for (const d of b.drafts) if (!drafts.has(key(d))) drafts.set(key(d), d);
+      state = {
+        ...state,
+        notes: [...b.notes, ...state.notes],
+        seen: new Map([...(b.seen ?? []), ...state.seen]),
+        active: edited ? state.active : b.active ? drafts.get(b.active) : undefined,
+      };
+      for (const l of listeners) l();
+    },
+    (localOnly) => update({ localOnly }),
+  );
   function start(where: Location) {
     const active = drafts.get(key(where)) ?? { ...where, value: "", start: 0, end: 0 };
     drafts.set(key(where), active);
@@ -73,6 +104,7 @@ function createReview() {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
+    changed: () => save.change(),
     start,
     close,
     send,
@@ -83,7 +115,7 @@ const reviews = new WeakMap<EnginePort, Map<string, ReturnType<typeof createRevi
 export function useReview(engine: EnginePort, id: string) {
   const map = reviews.get(engine) ?? new Map<string, ReturnType<typeof createReview>>();
   reviews.set(engine, map);
-  const review = map.get(id) ?? createReview();
+  const review = map.get(id) ?? createReview(engine, id);
   map.set(id, review);
   const state = useSyncExternalStore(review.subscribe, review.get);
   return { ...state, ...review };
@@ -91,9 +123,11 @@ export function useReview(engine: EnginePort, id: string) {
 
 export function Editor({
   draft,
+  changed,
   close,
 }: {
   draft: Draft;
+  changed: () => void;
   close: (draft: Draft, add: boolean) => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
@@ -118,6 +152,7 @@ export function Editor({
         }}
         onChange={(e) => {
           draft.value = e.currentTarget.value;
+          changed();
           setValue(draft.value);
         }}
         onKeyDown={(e) => {
@@ -149,9 +184,14 @@ export function Notes({
   onNotes?: SendNotes;
 }) {
   const { notes, sending, failed, update, send } = review;
-  if (!notes.length) return null;
+  if (!notes.length && !review.localOnly) return null;
   return (
     <div className="oc-notes">
+      {review.localOnly && (
+        <span className="rd" role="alert">
+          {draftWarning}
+        </span>
+      )}
       {notes.map((n, index) => (
         <div className="f" key={JSON.stringify([n.path, n.side, n.number, n.text, index])}>
           <Icon name="msg" size="s" />
@@ -174,7 +214,7 @@ export function Notes({
           {text.noteError}
         </span>
       )}
-      {onNotes && (
+      {onNotes && notes.length > 0 && (
         <Button size="sm" disabled={sending} onClick={() => void send(onNotes)}>
           {sending ? text.waiting : text.giveNotes(notes.length)}
         </Button>

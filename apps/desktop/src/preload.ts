@@ -30,13 +30,13 @@ if (process.isMainFrame) {
   window.addEventListener("DOMContentLoaded", () => {
     const selector = 'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]';
     const dialogs = new Set<Element>();
-    let draft: Element | null = document.querySelector("[data-oc-dirty]");
+    const drafts = new Set<Element>();
     function add(node: Element) {
-      if (node.hasAttribute("data-oc-dirty")) draft = node;
-      else if (node.childElementCount) draft = node.querySelector("[data-oc-dirty]") ?? draft;
+      if (node.hasAttribute("data-oc-dirty")) drafts.add(node);
       if (node.matches(selector)) dialogs.add(node);
       if (node.childElementCount) {
         for (const child of node.querySelectorAll(selector)) dialogs.add(child);
+        for (const child of node.querySelectorAll("[data-oc-dirty]")) drafts.add(child);
       }
     }
     function update() {
@@ -46,7 +46,9 @@ if (process.isMainFrame) {
         else if (node.hasAttribute("data-oc-quit")) sheet = true;
       }
       const modal = dialogs.size > 0;
-      const editing = !!draft?.isConnected && draft.hasAttribute("data-oc-dirty");
+      for (const node of drafts)
+        if (!node.isConnected || !node.hasAttribute("data-oc-dirty")) drafts.delete(node);
+      const editing = drafts.size > 0;
       if (
         layer.revision &&
         layer.modal === modal &&
@@ -54,7 +56,6 @@ if (process.isMainFrame) {
         layer.dirty === editing
       )
         return;
-      if (!editing) draft = null;
       layer = { revision: layer.revision + 1, modal, quit: sheet, dirty: editing };
       ipcRenderer.send(channel.layer, layer);
     }
@@ -63,7 +64,7 @@ if (process.isMainFrame) {
     new MutationObserver((records) => {
       for (const record of records) {
         if (record.type === "attributes" && record.target instanceof Element) {
-          if (record.attributeName === "data-oc-dirty") draft = record.target;
+          if (record.attributeName === "data-oc-dirty") drafts.add(record.target);
           if (record.target.matches(selector)) dialogs.add(record.target);
         } else {
           for (const node of record.addedNodes) if (node instanceof Element) add(node);

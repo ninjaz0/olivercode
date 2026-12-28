@@ -143,3 +143,10 @@
     max-height: 46vh;
   }
 }
+.oc-answer-files {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.oc-answer-files .att {
+  max-width: 100%;
+}

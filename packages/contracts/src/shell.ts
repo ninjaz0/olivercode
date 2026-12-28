@@ -30,9 +30,13 @@ export const ShellApi = {
       }),
     },
     pickFolder: { input: none, output: z.object({ path: id.nullable() }) },
+    pasteText: {
+      input: z.strictObject({ text: id.max(50 * 1024 * 1024) }),
+      output: z.object({ path: id }),
+    },
     pickFiles: {
       input: z.strictObject({ multiple: z.boolean(), imagesOnly: z.boolean().optional() }),
-      output: z.object({ paths: z.array(id) }),
+      output: z.object({ paths: z.array(id), sizes: z.array(time).optional() }),
     },
     pickSave: {
       input: z.strictObject({ name: id, extension: id }),

@@ -1,3 +1,4 @@
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { Worker } from "node:worker_threads";
@@ -5,11 +6,16 @@ import { type AgentFactory, acpFactory, type Launch } from "@olivercode/agents";
 import { ServiceError } from "@olivercode/contracts";
 import {
   type createSetup,
+  displayOptions,
   getLaunches,
   type ImportConversation,
+  type InstanceLaunch,
+  mergeEnvironment,
   type SetupOptions,
   type SystemInfo,
+  verifyFile,
 } from "@olivercode/setup";
+import { instanceFactory } from "../../../packages/agents/src/vendors/instance.ts";
 import { childEnvironment, type Runtime } from "./config.ts";
 
 type External = Extract<Runtime["ai"], { mode: "external" }>;
@@ -17,7 +23,7 @@ type External = Extract<Runtime["ai"], { mode: "external" }>;
 export function setupIO(
   env: Record<string, string>,
   workers = new Set<Promise<void>>(),
-): Pick<SetupOptions, "run" | "download"> {
+): Pick<SetupOptions, "run" | "download" | "binary" | "latest"> {
   function run<T>(
     workerData: object,
     signal: AbortSignal,
@@ -53,6 +59,8 @@ export function setupIO(
   return {
     run: ({ signal, ...request }) => run({ type: "run", request }, signal),
     download: ({ url, signal, progress }) => run({ type: "download", url }, signal, progress),
+    binary: ({ url, signal, progress }) => run({ type: "binary", url }, signal, progress),
+    latest: (url, signal) => run({ type: "latest", url }, signal),
   };
 }
 
@@ -91,6 +99,7 @@ export function setupOptions(
   return {
     ...base,
     loginEnv: env,
+    managed: true,
     system: {
       ...system,
       homeDir,
@@ -105,8 +114,17 @@ export function setupOptions(
 }
 
 export function launchConfig(ai: External, executable: string, launch: Launch): Launch {
-  const bundled = launch.id === "codex" || launch.id === "claude";
-  const env = { ...ai.env, ...launch.env };
+  const driver = "driverId" in launch ? launch.driverId : launch.id;
+  const bundled = driver === "codex" || driver === "claude";
+  const env = mergeEnvironment(
+    childEnvironment(ai.homeDir),
+    ai.env,
+    launch.env ?? {},
+    "searchPath" in launch && typeof launch.searchPath === "string"
+      ? { PATH: launch.searchPath }
+      : {},
+  );
+  launch = { ...launch, isolatedEnv: true };
   if (!bundled) return { ...launch, env };
   return {
     ...launch,
@@ -121,9 +139,10 @@ export function agentProvider(
   ai: External,
   executable: string,
   setup: ReturnType<typeof createSetup>,
+  projects = new Set<string>(),
 ) {
   const previous = new Map<string, { launch: Launch; version?: string; factory: AgentFactory }>();
-  return async () => {
+  const sync = async () => {
     const list = await getLaunches(setup, ai.adapters);
     const { agents } = await setup.handlers.status({});
     const result = new Map<string, AgentFactory>();
@@ -131,14 +150,75 @@ export function agentProvider(
       const version = agents.find((x) => x.agentId === item.id)?.version;
       const launch = launchConfig(ai, executable, item);
       const old = previous.get(item.id);
-      const factory =
+      const factory: AgentFactory =
         old && old.version === version && isDeepStrictEqual(old.launch, launch)
           ? old.factory
-          : acpFactory(launch);
+          : instanceFactory(launch, {
+              revision: item.revision,
+              defaultModelId: item.defaultModelId,
+              custom: item.custom,
+              secrets: item.envNames.map((name) => item.env?.[name] ?? "").filter(Boolean),
+              async beforeStart() {
+                if (item.integrity) await verifyFile(item.command, { integrity: item.integrity });
+                if (previous.get(item.id)?.factory !== factory)
+                  throw new ServiceError("plan_expired");
+                if (setup.installing()) throw new ServiceError("install_busy");
+              },
+              display: (options, initial) =>
+                displayOptions(
+                  options,
+                  item.preferences,
+                  initial ? item.defaultModelId : undefined,
+                ),
+              report: (models, cwd, checkedAt) => {
+                if (previous.get(item.id)?.factory !== factory) return;
+                void setup
+                  .observe(item.id, item.revision, {
+                    models,
+                    checkedAt,
+                    projectDir: projects.has(cwd) ? cwd : undefined,
+                  })
+                  .catch(() => {});
+              },
+            });
       previous.set(item.id, { launch, version, factory });
       result.set(item.id, factory);
     }
     for (const id of previous.keys()) if (!result.has(id)) previous.delete(id);
     return result;
   };
+
+  return Object.assign(sync, {
+    async tryModel(agentId: string, modelId: string, signal: AbortSignal, root: string) {
+      const saved = previous.get(agentId);
+      if (!saved) return false;
+      const dir = await mkdtemp(join(root, "model-"));
+      let agent: ReturnType<AgentFactory> | undefined;
+      const close = () => {
+        void agent?.close().catch(() => {});
+      };
+      try {
+        signal.throwIfAborted();
+        const launch = saved.launch as InstanceLaunch;
+        if (launch.integrity) await verifyFile(launch.command, { integrity: launch.integrity });
+        signal.throwIfAborted();
+        if (previous.get(agentId) !== saved || setup.installing()) return false;
+        agent = acpFactory({ ...launch, extraModels: [modelId] })(dir, () => {});
+        signal.addEventListener("abort", close, { once: true });
+        await agent.status();
+        await agent.newSession();
+        await agent.setModel(modelId);
+        const options = (await agent.status()).configOptions;
+        return (
+          previous.get(agentId) === saved &&
+          options.filter((o) => o.category === "model").length === 1 &&
+          options.some((o) => o.category === "model" && o.currentValue === modelId)
+        );
+      } finally {
+        signal.removeEventListener("abort", close);
+        await agent?.close();
+        await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      }
+    },
+  });
 }

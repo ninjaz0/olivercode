@@ -23,7 +23,8 @@ test("next_step waits for the tool, now steers first, and duplicate commands can
   await Promise.all([send(message), send(message)]);
   await send({ type: "edit_queued", taskId: "t", queueId: "q", commandId: "edit", text: "下一步" });
   await send({ ...message, commandId: "now", queueId: "q2", when: "now", text: "马上" });
-  await waitFor(t, () => assert.ok(trace(agentDir).includes("steer 马上")));
+  assert.equal((await conversation()).task.state, "awaiting_approval");
+  assert.ok(!trace(agentDir).includes("steer 马上"));
   assert.ok(!trace(agentDir).includes("steer 下一步"));
   const approval = first.entries.find((e) => e.kind === "approval");
   assert.ok(approval?.kind === "approval");
@@ -34,6 +35,7 @@ test("next_step waits for the tool, now steers first, and duplicate commands can
     requestId: approval.approval.requestId,
     optionId: "allow:1",
   });
+  await waitFor(t, () => assert.ok(trace(agentDir).includes("steer 马上")));
   await waitFor(t, async () => assert.equal((await conversation()).queue.length, 0));
   assert.deepEqual(
     trace(agentDir).filter((l) => l.startsWith("steer ")),
@@ -51,7 +53,7 @@ for (const when of ["now", "next_step"] as const)
     await create();
     const first = await wait("awaiting_approval");
     await send({ ...message, when });
-    if (when === "next_step") {
+    {
       assert.equal((await conversation()).task.state, "awaiting_approval");
       const approval = first.entries.find((e) => e.kind === "approval");
       assert.ok(approval?.kind === "approval");
@@ -138,4 +140,72 @@ test("now before startup on an adapter without steering never emits the supersed
   assert.ok(
     result.entries.some((e) => e.kind === "message" && e.role === "assistant" && e.text === "排队"),
   );
+});
+
+test("指定等下一轮时，即使转接器能插话也只新开一轮，过时的轮号拒绝", async (t) => {
+  const f = await fixture(t, {
+    turns: [[{ op: "permission" }, { op: "tool", status: "completed" }], [{ op: "echo" }]],
+  });
+  await f.trust();
+  await f.create();
+  const first = await f.wait("awaiting_approval");
+  await assert.rejects(f.send({ ...message, commandId: "old", targetTurnId: "old" }), /changed/);
+  await f.send({ ...message, when: "next_turn", targetTurnId: first.task.turnId });
+  const entry = first.entries.find((e) => e.kind === "approval");
+  assert.ok(entry?.kind === "approval");
+  await f.send({
+    type: "approve",
+    commandId: "yes",
+    taskId: "t",
+    requestId: entry.approval.requestId,
+    optionId: "allow:1",
+  });
+  await t.waitFor(async () => assert.equal((await f.conversation()).turns.length, 2), {
+    timeout: 30000,
+  });
+  const result = await f.wait("completed");
+  assert.equal(result.turns[0]?.state, "completed");
+  assert.ok(!trace(f.agentDir).some((l) => l.startsWith("steer ")));
+});
+
+test("可插话时明确打断仍先停止，随后只发一次", async (t) => {
+  const f = await fixture(t, { turns: [[{ op: "late" }], [{ op: "echo" }]] });
+  await f.trust();
+  await f.create();
+  await waitFor(t, () => assert.ok(trace(f.agentDir).includes("prompt")));
+  await f.send({ ...message, when: "interrupt" });
+  const result = await f.wait("completed");
+  assert.deepEqual(
+    result.turns.map((turn) => turn.state),
+    ["stopped", "completed"],
+  );
+  const lines = trace(f.agentDir);
+  assert.ok(lines.includes("cancel"));
+  assert.ok(!lines.some((line) => line.startsWith("steer ")));
+  assert.equal(lines.filter((line) => line === "prompt").length, 2);
+  assert.equal(result.queue.length, 0);
+});
+
+test("转接器已收到插话但回执不明确时暂停，重启后不重投", async (t) => {
+  const f = await fixture(t, { uncertainSteer: true, turns: [[{ op: "late" }], [{ op: "echo" }]] });
+  await f.trust();
+  await f.create();
+  await waitFor(t, () => assert.ok(trace(f.agentDir).includes("prompt")));
+  await f.send({ ...message, when: "now" });
+  await waitFor(t, () => assert.ok(trace(f.agentDir).includes("steer 排队")));
+  await f.send({ ...message, commandId: "second", queueId: "next", when: "now", text: "不能越过" });
+  await assert.rejects(
+    f.send({ type: "send_queued", commandId: "skip", taskId: "t", queueId: "next" }),
+    /queue_paused/,
+  );
+  await f.send(stop);
+  await f.reopen();
+  const { queue } = await f.conversation();
+  assert.equal(queue[0]?.uncertain, true);
+  assert.equal(queue[0]?.paused, true);
+  assert.deepEqual(
+    trace(f.agentDir).filter((line) => line.startsWith("steer ")),
+    ["steer 排队"],
+  );
+  assert.equal(trace(f.agentDir).filter((line) => line === "prompt").length, 1);
 });

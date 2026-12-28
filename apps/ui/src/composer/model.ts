@@ -18,6 +18,13 @@ export async function issue(
   const r = await engine.request({ ...action, commandId });
   if (r.type !== "receipt" || r.commandId !== commandId) throw new Error("invalid_response");
   if (r.status === "failed" || r.status === "interrupted") throw new Error(r.error ?? r.status);
+  if (
+    r.status === "conflict" &&
+    ["create", "send", "answer", "approve", "enqueue", "edit_queued", "set_goal"].includes(
+      action.type,
+    )
+  )
+    throw new Error(r.error ?? "changed");
   return r;
 }
 export const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;

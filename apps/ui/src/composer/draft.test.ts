@@ -136,3 +136,138 @@ test("从指挥台改方案时，等对话输入框挂载后只聚焦一次", ()
   draft.connect(focus)();
   assert.equal(focused, 1);
 });
+
+test("输入合并一次写入，两窗冲突保留各自文字，不会用旧稿盖过新稿", async () => {
+  const c = createMockClient();
+  const a = new DraftStore(c, "one"),
+    b = new DraftStore(c, "one");
+  await Promise.all([a.ready, b.ready]);
+  for (let i = 0; i < 100; i++) a.insert("字");
+  a.add(attachment({ type: "image", mimeType: "image/png", data: "YQ==" }));
+  a.stash();
+  a.insert("正文");
+  assert.equal(await a.flush(), true);
+  const saved = await c.engine.request({ type: "draft", taskId: "one", key: "main" });
+  assert.ok(saved.type === "draft" && saved.revision === 1);
+  b.insert("另一个窗口");
+  assert.equal(await b.flush(), false);
+  assert.ok(b.failed);
+  assert.equal(b.get().text, "另一个窗口");
+  const d = new DraftStore(c, "one");
+  await d.ready;
+  assert.equal(d.get().text, "正文");
+  d.restore();
+  assert.equal(d.get().text.length, 100);
+  assert.equal(message(d.get()).attachments.length, 1);
+});
+
+test("Alt 临时反转时不意外打断，不支持插话就等一轮", async () => {
+  const { intention } = await import("./delivery.ts");
+  assert.equal(intention("next_step", true, true), "next_turn");
+  assert.equal(intention("next_turn", true, true), "next_step");
+  assert.equal(intention("now", false, true), "interrupt");
+  assert.equal(intention("now", true, true), "next_turn");
+  assert.equal(intention("next_step", false, false), "next_turn");
+});
+
+test("撤销丢弃时保留随后输入的新文字，把旧稿放回暂存", async () => {
+  const d = new DraftStore();
+  d.insert("原稿");
+  const undo = d.discard();
+  assert.ok(undo);
+  d.insert("新稿");
+  await undo();
+  assert.equal(d.get().text, "新稿");
+  d.restore();
+  assert.equal(d.get().text, "原稿");
+});
+test("发送冲突保留未发的正文和光标，已入库才清除，重读后仍为空", async () => {
+  const client = createMockClient();
+  const draft = new DraftStore(client, "one");
+  await draft.ready;
+  draft.insert("留下这一句");
+  draft.patch({ start: 1, end: 3, direction: "backward" });
+  await draft.flush();
+  const { issue } = await import("./model.ts");
+  const original = draft.get();
+  await assert.rejects(async () => {
+    await issue(
+      {
+        subscribe: () => () => {},
+        request: async () => ({ type: "receipt", commandId: "c", status: "conflict" }),
+      },
+      { type: "send", taskId: "one", text: original.text },
+      "c",
+    );
+    draft.sent(original);
+  }, /changed/);
+  const read = new DraftStore(client, "one");
+  await read.ready;
+  assert.deepEqual(
+    [read.get().text, read.get().start, read.get().end, read.get().direction],
+    ["留下这一句", 1, 3, "backward"],
+  );
+  read.sent(read.get());
+  assert.equal(await read.flush(), true);
+  const cleared = new DraftStore(client, "one");
+  await cleared.ready;
+  assert.equal(cleared.get().text, "");
+});
+
+test("退出等待尚在处理的图片和后续写入，写盘失败保留原稿并保持退出保护", async () => {
+  const { prepare, flushDrafts, pendingDrafts } = await import("./save.ts");
+  const client = createMockClient();
+  const draft = new DraftStore(client, "one");
+  await draft.ready;
+  const image = Promise.withResolvers<void>();
+  void prepare(
+    client.engine,
+    image.promise.then(() =>
+      draft.add(attachment({ type: "image", mimeType: "image/png", data: "YQ==" })),
+    ),
+  );
+  const saving = flushDrafts(client.engine);
+  assert.equal(pendingDrafts(client.engine), true);
+  image.resolve();
+  assert.equal(await saving, true);
+  assert.equal(pendingDrafts(client.engine), false);
+  const read = new DraftStore(client, "one");
+  await read.ready;
+  assert.equal(read.get().parts.length, 1);
+  const request = client.engine.request.bind(client.engine);
+  client.engine.request = async (cmd) => {
+    if (cmd.type === "draft" && cmd.write) throw new Error("disk_full");
+    return request(cmd);
+  };
+  read.insert("保留我");
+  assert.equal(await flushDrafts(client.engine), false);
+  assert.equal(read.failed, true);
+  assert.equal(read.get().text, "保留我");
+  assert.equal(pendingDrafts(client.engine), true);
+  client.engine.request = request;
+  assert.equal(await flushDrafts(client.engine), true);
+  assert.equal(pendingDrafts(client.engine), false);
+  assert.equal(read.failed, false);
+});
+
+test("从磁盘还原文字和选区，保存时去掉临时菜单和仅本次允许执行的准备命令", async () => {
+  const client = createMockClient();
+  const d = new DraftStore(client, "done");
+  await d.ready;
+  d.patch({
+    text: "重新打开",
+    start: 1,
+    end: 3,
+    direction: "backward",
+    startMenu: "place",
+    setup: { dir: "项目", planId: "一次", command: "示例" },
+  });
+  assert.equal(await d.flush(), true);
+  const restored = new DraftStore(client, "done");
+  await restored.ready;
+  const saved = restored.get();
+  assert.equal(saved.text, "重新打开");
+  assert.deepEqual([saved.start, saved.end, saved.direction], [1, 3, "backward"]);
+  assert.equal(saved.startMenu, undefined);
+  assert.equal(saved.setup, undefined);
+});

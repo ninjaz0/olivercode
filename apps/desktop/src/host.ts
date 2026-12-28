@@ -1,8 +1,9 @@
 import { join } from "node:path";
 import { type EngineEvent, type Response, ServiceError } from "@olivercode/contracts";
-import { utilityProcess } from "electron";
+import { safeStorage, utilityProcess } from "electron";
 import { engineEnvironment, type Runtime } from "./config.ts";
 import { type Grants, HostMessage, WorkerMessage } from "./transport.ts";
+import { createVault } from "./vault.ts";
 import { type Call, type Push, parseCall, parseEvent, parseResult, type Reply } from "./wire.ts";
 
 type Snapshot = Extract<WorkerMessage, { type: "ready" }>;
@@ -14,7 +15,11 @@ interface Hooks {
   crashed(): void;
 }
 
-function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">) {
+function launch(
+  config: Runtime,
+  vault: ReturnType<typeof createVault>,
+  hooks: Pick<Hooks, "push" | "crashed" | "exit">,
+) {
   const child = utilityProcess.fork(join(__dirname, "worker.mjs"), [], {
     serviceName: "OliverCode Engine",
     cwd: config.dataDir,
@@ -39,6 +44,17 @@ function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">
     try {
       const message = WorkerMessage.parse(raw);
       switch (message.type) {
+        case "vault": {
+          if (config.ai.mode !== "external") throw new Error("simulation_only");
+          const respond = (reply?: Awaited<ReturnType<typeof vault>>) => {
+            if (!stopping && child.pid)
+              child.postMessage({ type: "vaultResult", id: message.id, reply });
+          };
+          void vault(message.request)
+            .then(respond, () => respond())
+            .catch(() => {});
+          break;
+        }
         case "ready":
           started = true;
           ready.resolve(message);
@@ -95,6 +111,7 @@ function launch(config: Runtime, hooks: Pick<Hooks, "push" | "crashed" | "exit">
 }
 
 export class Host {
+  private readonly vault: ReturnType<typeof createVault>;
   private config: Runtime;
   private readonly hooks: Hooks;
   private worker?: ReturnType<typeof launch>;
@@ -103,6 +120,7 @@ export class Host {
   constructor(config: Runtime, hooks: Hooks) {
     this.config = config;
     this.hooks = hooks;
+    this.vault = createVault(config.dataDir, safeStorage);
   }
 
   get realAI() {
@@ -127,7 +145,7 @@ export class Host {
   }
   private async connect() {
     let buffer: Push[] | undefined = [];
-    const worker = launch(this.config, {
+    const worker = launch(this.config, this.vault, {
       push: (push) => {
         if (this.worker !== worker) return;
         if (buffer) buffer.push(push);

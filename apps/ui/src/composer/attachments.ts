@@ -1,5 +1,6 @@
 import type { AppClient, Attachment } from "@olivercode/contracts";
 import { attachment, type Part } from "./draft.ts";
+import { imageLimit } from "./limits.ts";
 
 function dataOf(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -17,7 +18,10 @@ async function shrink(file: File): Promise<Blob> {
   if (!/^image\/(png|jpeg|webp)$/i.test(file.type)) return file;
   const bitmap = await createImageBitmap(file);
   try {
-    const ratio = 2048 / Math.max(bitmap.width, bitmap.height);
+    const ratio = Math.min(
+      2048 / Math.max(bitmap.width, bitmap.height),
+      Math.sqrt(imageLimit / file.size) * 0.95,
+    );
     if (ratio >= 1) return file;
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
@@ -33,14 +37,20 @@ async function shrink(file: File): Promise<Blob> {
   }
 }
 export async function imagePart(file: File, resize: boolean): Promise<Part> {
-  const blob = resize ? await shrink(file).catch(() => file) : file;
+  const smaller = resize || file.size > imageLimit ? await shrink(file).catch(() => file) : file;
+  const blob = smaller.size < file.size ? smaller : file;
+  if (blob.size > imageLimit) throw new Error("image_too_large");
   const data = await dataOf(blob);
   if (!data || !/^image\/[a-z0-9.+-]+$/i.test(blob.type)) throw new Error("invalid_image");
-  return attachment({ type: "image", mimeType: blob.type, data }, file.name || undefined);
+  const part = attachment({ type: "image", mimeType: blob.type, data }, file.name || undefined);
+  if (blob !== file && "file" in part) part.original = file;
+  return part;
 }
-export function pathPart(path: string): Part {
+export function pathPart(path: string, bytes?: number): Part {
   const file: Attachment = { type: "file", path };
-  return attachment(file);
+  const part = attachment(file);
+  if ("file" in part && bytes !== undefined) part.bytes = bytes;
+  return part;
 }
 
 export async function droppedPart(
@@ -55,6 +65,6 @@ export async function droppedPart(
   } catch {
     // A browser image or a virtual file may have no native path.
   }
-  if (path && /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path)) return pathPart(path);
+  if (path && /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(path)) return pathPart(path, file.size);
   if (/^image\//i.test(file.type)) return imagePart(file, resize);
 }

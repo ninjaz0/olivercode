@@ -60,6 +60,7 @@ export function statusOf(t: Task): { tone: Tone; text: string } {
     if (t.workspace.state === "preparing") return { tone: "run", text: text.copying };
     if (t.workspace.state !== "ready") return { tone: "bad", text: text.copyMissing };
   }
+  if (t.recording) return { tone: "run", text: text.recording };
   if (t.folderMissing) return { tone: "bad", text: text.folderMissing };
   switch (t.state) {
     case "running":

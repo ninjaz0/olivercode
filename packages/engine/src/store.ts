@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   AgentStatus,
   type Attachment,
-  type Command,
+  type EngineCommand as Command,
   type Cursor,
   EngineEvent,
   type Entry,
@@ -19,6 +19,8 @@ import {
 } from "@olivercode/contracts";
 import type { Journal } from "@olivercode/snapshots";
 import type { CopyRecord } from "./copies.ts";
+import type { SavedDraft } from "./drafts.ts";
+import { pageSchema, pages, taskSearch } from "./pages.ts";
 import { backfillUsage, type Measurements, usageSchema, usageStore } from "./usage.ts";
 export interface Status {
   status: AgentStatus;
@@ -38,6 +40,7 @@ export interface Plan {
   report?: Report;
   goalId?: string;
   acceptedAs?: string;
+  suggest?: boolean;
   snoozedEntryId?: string;
   rebuilt?: boolean;
   automatic?: boolean;
@@ -55,7 +58,11 @@ export interface TurnRecord {
   lastApplied?: { id: string; previous?: Journal };
 }
 interface Records {
+  smallJobs: import("./text-jobs.ts").JobMeter;
+  smallLimits: number;
+  settlement: { days: number };
   backupMisses: { count: number; at: number; maxBytes: number };
+  drafts: SavedDraft;
   copies: CopyRecord;
   imports: true;
   seedClaims: { taskId: string; seedId: string };
@@ -81,6 +88,8 @@ type WithoutEnvelope<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = WithoutEnvelope<EngineEvent>;
 type Step = Extract<Entry, { kind: "tool" }>;
 export interface Store {
+  reply(taskId: string, entryId: string): string;
+  pages: ReturnType<typeof pages>;
   usage: ReturnType<typeof usageStore>;
   stepPage(
     source: "entries" | "events",
@@ -97,6 +106,8 @@ export interface Store {
   eventRange(): { firstSeq: number; latestSeq: number };
   remove(bucket: keyof Records, id: string): void;
   search(text: string, limit: number): SearchHit[];
+  find(taskId: string, text: string): { entryId: string; count: number }[];
+  prompts(owner: string | undefined, before: string | undefined, limit: number): string[];
   deleteTask(id: string): void;
   close(): void;
 }
@@ -130,6 +141,7 @@ const migrations = [
       FROM records WHERE bucket='tasks' OR (bucket='entries' AND json_extract(body,'$.kind') IN ('message','question','approval','tool'))
       ORDER BY rowid ON CONFLICT(stream) DO UPDATE SET content=content||excluded.content;`,
   usageSchema,
+  pageSchema,
 ];
 export function firstSentence(text: string) {
   const trimmed = text.trim();
@@ -255,11 +267,32 @@ export function sqlite(
       (SELECT content FROM search_text WHERE bucket='tasks' AND id=s.task) AS title
       FROM search_text AS s WHERE instr(lower(content),lower(?))>0
       ORDER BY stamp DESC,rowid DESC LIMIT ?`);
+  // Match the original user input, never the handoff/prompt stored in plan.text.
+  // Cloned and imported turns have no executable command. Keyset paging also
+  // avoids collecting all the older images into memory.
+  const history = db.prepare(`SELECT e.id FROM records e
+    JOIN records t ON t.bucket='turns' AND t.id=json_extract(e.body,'$.turnId') AND t.owner=e.owner
+    JOIN records c ON c.bucket='commands' AND c.id=json_extract(t.body,'$.plan.commandId')
+    JOIN records task ON task.bucket='tasks' AND task.id=e.owner
+    WHERE e.bucket='entries' AND (? IS NULL OR e.owner=?)
+      AND e.rowid < CASE WHEN ? IS NULL THEN 9223372036854775807
+        ELSE (SELECT rowid FROM records WHERE bucket='entries' AND id=? AND (? IS NULL OR owner=?)) END
+      AND json_extract(e.body,'$.kind')='message'
+      AND (json_extract(e.body,'$.role')='steering' OR
+        (json_extract(e.body,'$.role')='user'
+         AND json_extract(t.body,'$.plan.goalId') IS NULL
+         AND json_extract(t.body,'$.plan.automatic') IS NOT 1
+         AND json_extract(c.body,'$.command.type') IN ('create','send','ask_side','continue','fork')
+         AND json_extract(c.body,'$.command.text')=json_extract(e.body,'$.text')
+         AND (json_extract(task.body,'$.scheduleId') IS NULL OR
+           (json_extract(c.body,'$.command.type')='send' AND
+             (json_extract(c.body,'$.command.report') IS NULL OR json_extract(c.body,'$.command.settings') IS NULL)))))
+    ORDER BY e.rowid DESC LIMIT ?`);
   const append = db.prepare("INSERT INTO events(body) VALUES(?)");
   const replay = db.prepare("SELECT seq,body FROM events WHERE seq>? ORDER BY seq LIMIT ?");
   // Limit *scanned* rows, including non-tools. A filter in WHERE would scan
   // an unbounded number of messages in one turn of the event loop.
-  const pages = {
+  const stepPages = {
     entries: db.prepare(`SELECT rowid AS position,
       CASE WHEN json_extract(body, '$.kind')='tool' THEN body END AS step
       FROM records WHERE bucket='entries' AND rowid>? ORDER BY rowid LIMIT ?`),
@@ -273,7 +306,7 @@ export function sqlite(
   return {
     usage: usageStore(db),
     stepPage(source, after, limit) {
-      return pages[source].all(after, limit).map((row) => ({
+      return stepPages[source].all(after, limit).map((row) => ({
         position: Number(row.position),
         step: row.step ? JSON.parse(String(row.step)) : undefined,
       }));
@@ -282,6 +315,7 @@ export function sqlite(
       if (!outgoing) throw new Error("transaction_required");
       replaceStep.run(JSON.stringify(step), seq);
     },
+    pages: pages(db),
     get(bucket, id) {
       const row = select.get(bucket, id);
       return row ? decode(row) : undefined;
@@ -321,6 +355,23 @@ export function sqlite(
             : null;
         if (value !== undefined) index.run(bucket, id, entry.taskId, value, entry.at, stream);
       }
+    },
+    reply(taskId, entryId) {
+      const e = this.get("entries", entryId);
+      if (e?.taskId !== taskId || e.kind !== "message" || e.role !== "assistant")
+        throw new Error("not_found");
+      if (!e.messageId) return e.text;
+      const row = db
+        .prepare("SELECT content FROM search_text WHERE stream=?")
+        .get(JSON.stringify([taskId, e.turnId, e.role, e.messageId]));
+      return typeof row?.content === "string" ? row.content : e.text;
+    },
+    find: taskSearch(db),
+    prompts(owner, before, limit) {
+      const task = owner ?? null;
+      return history
+        .all(task, task, before ?? null, before ?? null, task, task, limit)
+        .map((row) => String(row.id));
     },
     search(text, limit) {
       return lookup.all(text, text, limit).map((row) => ({
@@ -364,7 +415,7 @@ export function sqlite(
         this.put("retired", command.commandId, { digest: digest(command), receipt });
       }
       db.prepare(
-        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('entries','turns','commands','queues','contexts','sideArchives','branches','goals') AND owner=?)",
+        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('drafts','entries','turns','commands','queues','contexts','sideArchives','branches','goals') AND owner=?)",
       ).run(id, id);
       // Trim a prefix so all remaining sequence numbers stay contiguous.
       db.prepare(`DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events WHERE

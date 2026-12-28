@@ -1,8 +1,26 @@
 import { randomUUID } from "node:crypto";
-import type { Quota, Task } from "@olivercode/contracts";
+import {
+  calendarDay,
+  calendarTime,
+  type Quota,
+  type SnoozePresets,
+  scheduleTime,
+  type Task,
+} from "@olivercode/contracts";
 import type { Ledger } from "./ledger.ts";
 import { pathKey } from "./paths.ts";
 import type { Scheduler } from "./scheduler.ts";
+
+export function snoozeTimes(presets: SnoozePresets, now = Date.now()) {
+  return presets.map(({ presetId, label, days, time }) => {
+    const cadence = { kind: "daily", time } as const;
+    const wakeAt = days
+      ? calendarTime(cadence, calendarDay(now) + days * 86400000)
+      : scheduleTime(cadence, now);
+    if (!wakeAt || wakeAt <= now) throw new Error("invalid_snooze_time");
+    return { presetId, label, wakeAt };
+  });
+}
 
 // Unknown or incomplete meters are common. An explicit stop from any
 // window, even on an otherwise successful turn, overrides a goal retry.

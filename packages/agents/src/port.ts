@@ -17,6 +17,8 @@ import type {
 import type { AgentMode, FailureReason } from "./config.ts";
 
 export type AgentEvent =
+  | { type: "output"; toolCallId: string; text: string; append?: boolean }
+  | { type: "suggestion"; text?: string }
   | { type: "commands"; commands: AgentCommand[] }
   | { type: "message"; role: "assistant" | "thought"; text: string; messageId?: string }
   | (ToolDetails & {
@@ -56,15 +58,21 @@ export interface Agent {
   review(approval: Approval): Promise<string | undefined>;
   cancelPermission(requestId: string): void;
   approve(requestId: string, optionId: string): void;
-  answer(requestId: string, answer: Answer | null): void;
+  answer(requestId: string, answer: Answer | null, attachments?: Attachment[]): void;
   quota(): Promise<Quota>;
   stop(): Promise<void>;
   close(): Promise<void>;
 }
 // Only messages already received before stop() may still arrive while draining.
 export type AgentSink = (event: AgentEvent, receivedBeforeStop?: boolean) => void;
-export type AgentFactory = ((cwd: string, emit: AgentSink) => Agent) & {
+export type AgentFactory = ((
+  cwd: string,
+  emit: AgentSink,
+  options?: { suggestions?: boolean },
+) => Agent) & {
+  nativeSuggestions?: boolean;
   label?: string;
+  textOnly?: (cwd: string, emit: AgentSink) => Agent;
   modes?: { plan: boolean; readOnly: boolean; keys: ReadonlySet<string> };
 };
 export class AgentError extends Error {

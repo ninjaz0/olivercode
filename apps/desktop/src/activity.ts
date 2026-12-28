@@ -1,4 +1,5 @@
 import type { AppSettings, Task } from "@olivercode/contracts";
+import { type NoticeKind, noticeMode } from "@olivercode/contracts";
 import { text } from "./text.ts";
 
 const asking = (task: Task) =>
@@ -34,18 +35,18 @@ export function label(task: Task) {
       return text.interrupted;
   }
 }
+export function noticeKind(task: Task): NoticeKind | undefined {
+  if (waiting(task)) return "waiting";
+  if (task.state === "completed") return "finished";
+  if (task.state === "failed" || task.state === "interrupted") return "failed";
+  if (task.state === "quota_exhausted") return "quota";
+}
 export function notice(task: Task, prefs: AppSettings["notify"]) {
   if (task.sideOf) return;
   // Between two rounds of a goal there is nothing to come and look at yet.
   if (task.state === "completed" && (task.nothingToReport || task.goal?.state === "active")) return;
-  const enabled = waiting(task)
-    ? prefs.waiting
-    : task.state === "completed"
-      ? prefs.finished
-      : task.state === "failed" || task.state === "interrupted"
-        ? prefs.failed
-        : task.state === "quota_exhausted" && prefs.quota;
-  if (!enabled) return;
+  const kind = noticeKind(task);
+  if (!kind || noticeMode(prefs, kind) === "off") return;
   return {
     taskId: task.taskId,
     title: task.title || text.app,

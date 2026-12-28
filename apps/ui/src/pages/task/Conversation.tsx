@@ -1,4 +1,4 @@
-import type { Entry, Task, Turn } from "@olivercode/contracts";
+import type { Task, Turn } from "@olivercode/contracts";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   useCallback,
@@ -9,17 +9,21 @@ import {
   useRef,
   useState,
 } from "react";
+import { useClient } from "../../app/client.tsx";
 import { go, type Panel, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
-import { useApp } from "../../app/store.ts";
+import { text } from "../../app/text.ts";
 import { isComposing } from "../../composer/model.ts";
 import { Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { End, type EntryActions, EntryRow, type FinishActions, Progress } from "./Entries.tsx";
+import { useFind } from "./find.ts";
+import { type Anchor, useHistory, visibleAnchor } from "./history.ts";
+import { FindText } from "./LongText.tsx";
 import { relativeLabel } from "./path.ts";
 import { SelectionBar } from "./SelectionBar.tsx";
 import { t } from "./text.ts";
-import { atBottom, locate, type Match, proposal, searchRows, timeline } from "./timeline.ts";
+import { atBottom, locate, type Match, proposal, timeline } from "./timeline.ts";
 import "./conversation.css";
 
 type Target = { entryId?: string; find?: boolean };
@@ -40,7 +44,7 @@ function paint(view: HTMLElement, query: string, match?: Match) {
         r.setStart(node, i);
         r.setEnd(node, i + term.length);
         const selected = match?.row === Number(el.dataset.row) && match.occurrence === occurrence++;
-        (selected ? current : hits).add(r);
+        if (selected || hits.size < 1500) (selected ? current : hits).add(r);
       }
       node = walker.nextNode();
     }
@@ -60,31 +64,25 @@ type Props = {
   web: boolean;
   actions: EntryActions & FinishActions;
 };
-const noEntries: Entry[] = [];
-const noTurns: Turn[] = [];
-function useRows(taskId: string, workDir: string) {
-  const {
-    settings: { toolCalls, sidebar },
-  } = useSettings();
-  const detail = useApp((s) => s.details.get(taskId));
-  const entries = detail?.entries ?? noEntries;
-  const turns = detail?.turns ?? noTurns;
-  const rows = useMemo(
-    () => timeline(entries, turns, toolCalls, !sidebar.rightOpen, workDir),
-    [entries, turns, toolCalls, sidebar.rightOpen, workDir],
-  );
-  return { rows, entries, progress: detail?.progress };
-}
 export function Conversation({ task, turn, panel, web, count, actions }: Props) {
   const { taskId } = task;
   const { settings } = useSettings();
-  const { rows, entries, progress } = useRows(taskId, task.workDir);
   const route = useRoute();
-
+  const client = useClient();
   const [find, setFind] = useState<string | undefined>(
     route.page === "task" ? route.search : undefined,
   );
   const [index, setIndex] = useState(0);
+  const open = find !== undefined;
+  const history = useHistory(taskId);
+  const { entries, turns, progress, page, load, saved, reset, destination } = history;
+  const { sidebar } = settings;
+  const toolCalls = open && settings.toolCalls !== "folded" ? "all" : settings.toolCalls;
+  const rows = useMemo(() => {
+    const rows = timeline(entries, turns, toolCalls, !sidebar.rightOpen, task.workDir);
+    if (page?.newer && rows.at(-1)?.kind === "end") rows.pop();
+    return rows;
+  }, [entries, turns, toolCalls, sidebar.rightOpen, task.workDir, page?.newer]);
   const [away, setAway] = useState(false);
   const following = useRef(true);
   const lastTop = useRef(0);
@@ -97,6 +95,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     enabled: large,
     count: rows.length,
     getScrollElement: () => scroller.current,
+    getItemKey: (i) => rows[i]?.key ?? i,
     estimateSize: () => 70,
     overscan: 6,
     useFlushSync: false,
@@ -106,10 +105,21 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
       rows.flatMap((row, i) => (row.kind === "message" && row.entry.role === "user" ? [i] : [])),
     [rows],
   );
-  const matches = useMemo(() => (find ? searchRows(rows, find) : []), [find, rows]);
-  const match = matches[index % matches.length];
+  const { match, total, target } = useFind(
+    client.engine,
+    taskId,
+    find,
+    index,
+    history.paged,
+    rows,
+    entries,
+    task.updatedAt,
+  );
   const { row: hit, occurrence } = match ?? {};
-  const open = find !== undefined;
+  const reveal = useEffectEvent((id: string) => void load("around", id));
+  useEffect(() => {
+    if (target) reveal(target);
+  }, [target]);
   const range = large ? virtual.getVirtualItems() : undefined;
   const height = large ? virtual.getTotalSize() : undefined;
 
@@ -140,42 +150,132 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     [large, virtual],
   );
   const initial = useRef(false);
+  const goingLatest = useRef(false);
+  const positioned = useRef<Anchor | undefined>(undefined);
+  const remember = useCallback(() => {
+    if (
+      !initial.current ||
+      open ||
+      goingLatest.current ||
+      (destination && positioned.current !== destination)
+    )
+      return;
+    if (following.current && !page?.newer) {
+      saved.delete(taskId);
+      return;
+    }
+    const anchor = visibleAnchor(scroller.current, rows);
+    if (anchor) saved.set(taskId, anchor);
+  }, [open, page?.newer, rows, saved, taskId, destination]);
+  const place = useCallback(
+    (anchor: Anchor) => {
+      const i = locate(rows, entries, anchor.id);
+      if (i < 0) return false;
+      following.current = false;
+      const el = scroller.current;
+      if (!el) return false;
+      const row = el.querySelector<HTMLElement>(`[data-row="${i}"]`);
+      if (!row) {
+        const offset = virtual.getOffsetForIndex(i, "start");
+        if (offset) el.scrollTop = offset[0];
+        return false;
+      }
+      el.scrollTop +=
+        row.getBoundingClientRect().top - el.getBoundingClientRect().top - anchor.offset;
+      lastTop.current = el.scrollTop;
+      setAway(!!page?.newer || !atBottom(el));
+      return true;
+    },
+    [entries, rows, page?.newer, virtual],
+  );
+  useLayoutEffect(() => {
+    if (goingLatest.current && !history.detached) {
+      goingLatest.current = false;
+      bottom();
+      return;
+    }
+    if (destination && positioned.current !== destination && place(destination)) {
+      positioned.current = destination;
+      remember();
+    } else if (large && virtual.isScrolling && !history.busy.current) {
+      // A large scroll can leave the old virtual range completely before the next render.
+      remember();
+    }
+  });
+  function latest() {
+    goingLatest.current = true;
+    reset();
+    if (!history.detached) {
+      goingLatest.current = false;
+      bottom();
+    }
+  }
+  function extend(before: boolean) {
+    const edge = entries.at(before ? 0 : -1);
+    if (!edge || history.busy.current) return;
+    following.current = false;
+    void load(before ? "before" : "after", edge.entryId, visibleAnchor(scroller.current, rows));
+  }
+
   useLayoutEffect(() => {
     if (initial.current || !rows.length) return;
     initial.current = true;
+    const anchor = saved.get(taskId);
+    if (anchor && !open) {
+      following.current = false;
+      if (!place(anchor)) void load("around", anchor.id, anchor);
+      return;
+    }
     const prompt = prompts.at(-1);
     if (settings.openAtLastPrompt && prompt !== undefined && !open && !task.pending) {
       jump(prompt);
       if (scroller.current && atBottom(scroller.current)) following.current = true;
     } else bottom();
-  }, [settings.openAtLastPrompt, task.pending, jump, rows.length, prompts, open, bottom]);
+  }, [
+    settings.openAtLastPrompt,
+    task.pending,
+    jump,
+    rows.length,
+    prompts,
+    open,
+    bottom,
+    place,
+    load,
+    saved,
+    taskId,
+  ]);
   useLayoutEffect(() => {
     if (!column.current || !scroller.current) return;
     const observer = new ResizeObserver(() => {
-      if (following.current) bottom();
+      if (open) return;
+      if (following.current && !page?.newer) bottom();
       else if (scroller.current) {
-        following.current = atBottom(scroller.current);
-        setAway(!following.current);
+        const anchor = saved.get(taskId);
+        // TanStack already compensates when virtual rows are measured. Applying
+        // the old viewport again here would undo large wheel or Page Up moves.
+        if (anchor && !large) place(anchor);
+        setAway(!!page?.newer || !atBottom(scroller.current));
       }
     });
     observer.observe(column.current);
     observer.observe(scroller.current);
     return () => observer.disconnect();
-  }, [bottom]);
-  function previous() {
-    const el = scroller.current;
-    if (!el) return;
-    const top = el.getBoundingClientRect().top;
-    const first = Array.from(el.querySelectorAll<HTMLElement>("[data-row]")).find(
-      (row) => row.getBoundingClientRect().bottom > top + 20,
-    );
-    const at = Number(first?.dataset.row ?? rows.length);
-    jump(prompts.findLast((i) => i < at) ?? prompts[0] ?? 0);
+  }, [bottom, open, page?.newer, saved, taskId, place, large]);
+  function previous(next = false) {
+    const anchor = visibleAnchor(scroller.current, rows);
+    if (!anchor) return;
+    const at = locate(rows, entries, anchor.id);
+    const i = next ? prompts.find((i) => i > at) : prompts.findLast((i) => i < at);
+    if (i !== undefined) {
+      history.cancel();
+      jump(i);
+    } else if (next ? page?.newer : page?.older) void load(next ? "next" : "previous", anchor.id);
   }
   const showFind = useEffectEvent(() => {
     if (!open)
       previousFocus.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    following.current = false;
     setFind(find ?? "");
     requestAnimationFrame(() => {
       input.current?.focus();
@@ -183,14 +283,22 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     });
   });
   function close() {
+    history.cancel();
+    const anchor = visibleAnchor(scroller.current, rows);
+    if (anchor) saved.set(taskId, anchor);
     setFind(undefined);
     setIndex(0);
     if (previousFocus.current?.isConnected) previousFocus.current.focus({ preventScroll: true });
     else scroller.current?.focus({ preventScroll: true });
   }
-  const jumpToEntry = useEffectEvent((entryId: string) =>
-    jump(locate(rows, entries, entryId), "center"),
-  );
+  const jumpToEntry = useEffectEvent((entryId: string) => {
+    const i = locate(rows, entries, entryId);
+    if (i < 0) void load("around", entryId);
+    else {
+      history.cancel();
+      jump(i, "center");
+    }
+  });
   useEffect(() => {
     if (route.page !== "task") return;
     const target = route as Target;
@@ -212,6 +320,11 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
   useLayoutEffect(() => {
     const view = scroller.current;
     if (!view || !find || hit === undefined || occurrence === undefined) return;
+    const marked = view.querySelector("mark");
+    if (marked) {
+      marked.scrollIntoView({ block: "center" });
+      return;
+    }
     const selection = CSS.highlights?.get("findc")?.values().next().value;
     if (selection instanceof Range) {
       const rect = selection.getBoundingClientRect(),
@@ -221,7 +334,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     }
   }, [find, hit, occurrence]);
   function cycle(by: number) {
-    if (matches.length) setIndex((index + by + matches.length) % matches.length);
+    if (total) setIndex((index + by + total) % total);
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
@@ -229,6 +342,21 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
         e.preventDefault();
         showFind();
+      }
+      if (
+        e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !(e.target instanceof HTMLElement && e.target.closest("input,textarea,select,.xterm"))
+      ) {
+        if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+          e.preventDefault();
+          previous(e.key === "ArrowDown");
+        }
+        if (e.key === "End") {
+          e.preventDefault();
+          latest();
+        }
       }
       if (e.key === "Escape" && open) {
         e.preventDefault();
@@ -261,7 +389,15 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
     }
     const beforeEnd =
       rows[i + 1]?.kind === "end" && row.turnId === turn?.turnId && !proposal(task, entries);
-    return <EntryRow showActions={!beforeEnd} row={row} actions={actions} searching={!!find} />;
+    return (
+      <FindText
+        value={
+          hit === i && find && occurrence !== undefined ? { term: find, occurrence } : undefined
+        }
+      >
+        <EntryRow showActions={!beforeEnd} row={row} actions={actions} searching={open} />
+      </FindText>
+    );
   }
   const writing = rows.at(-1)?.kind === "writing";
   return (
@@ -276,6 +412,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
             aria-label={t.search}
             value={find}
             onChange={(e) => {
+              history.cancel();
               setFind(e.target.value);
               setIndex(0);
             }}
@@ -288,39 +425,43 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
             }}
           />
           <span className="k3 n t12" aria-live="polite">
-            {find && `${matches.length ? (index % matches.length) + 1 : 0} / ${matches.length}`}
+            {find && `${total ? (index % total) + 1 : 0} / ${total}`}
           </span>
           <IconButton
             label={t.prev}
             icon="up"
             size="sm"
             onClick={() => cycle(-1)}
-            disabled={!matches.length}
+            disabled={!total}
           />
           <IconButton
             label={t.next}
             icon="cd"
             size="sm"
             onClick={() => cycle(1)}
-            disabled={!matches.length}
+            disabled={!total}
           />
           <IconButton label={t.close} icon="x" size="sm" onClick={close} />
         </div>
       )}
       <SelectionBar task={task} view={scroller} />
       <div className="oc-history-frame">
-        {prompts.length > 1 && (
+        {(prompts.length > 1 || page?.older || page?.newer) && (
           <div className="mm oc-jumps">
-            <IconButton label={t.prompt} size="sm" icon="up" onClick={previous} />
+            <IconButton label={t.prompt} size="sm" icon="up" onClick={() => previous()} />
             {prompts.slice(-12).map((i) => (
               <button
                 type="button"
                 key={rows[i]?.key}
                 title={rows[i]?.text.slice(0, 40)}
                 aria-label={rows[i]?.text.slice(0, 40) || t.prompt}
-                onClick={() => jump(i)}
+                onClick={() => {
+                  history.cancel();
+                  jump(i);
+                }}
               />
             ))}
+            <IconButton label={t.nextPrompt} size="sm" icon="cd" onClick={() => previous(true)} />
           </div>
         )}
         <section
@@ -334,19 +475,35 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
               following.current = false;
           }}
           onWheel={(e) => {
-            if (e.deltaY < 0) following.current = false;
+            if (e.deltaY < 0) {
+              following.current = false;
+              if (page?.older && e.currentTarget.scrollTop < 48) extend(true);
+            }
+            if (e.deltaY > 0 && page?.newer && atBottom(e.currentTarget)) extend(false);
           }}
           onScroll={(e) => {
-            const near = atBottom(e.currentTarget);
+            const near = !page?.newer && atBottom(e.currentTarget);
             // A measured streaming row can grow between setting scrollTop and this event.
             const top = e.currentTarget.scrollTop;
-            if (near) following.current = true;
+            if (near && !open) following.current = true;
             else if (top < lastTop.current) following.current = false;
+            if (!open && top < lastTop.current && top < 32 && page?.older) extend(true);
             lastTop.current = top;
+            remember();
             setAway(!near && !following.current);
           }}
         >
           <div className="col" ref={column}>
+            {history.failed && (
+              <span className="rd t12" role="alert">
+                {t.pageFailed}
+              </span>
+            )}
+            {page?.older && (
+              <button type="button" className="btn sm" onClick={() => extend(true)}>
+                {t.older}
+              </button>
+            )}
             {!rows.length && !progress && task.state !== "running" && <Empty>{t.empty}</Empty>}
             {range ? (
               <div className="oc-window" style={{ height }}>
@@ -370,12 +527,18 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
                 </div>
               ))
             )}
-            {progress ? (
-              <Progress progress={progress} />
-            ) : task.state === "running" && !writing ? (
+            {page?.newer ? (
+              <button type="button" className="btn sm" onClick={() => extend(false)}>
+                {t.newer}
+              </button>
+            ) : progress ? (
+              <Progress progress={progress} recording={task.recording} />
+            ) : task.state === "running" && (!writing || task.recording) ? (
               <div className="wait1">
                 <Spinner />
-                {relativeLabel(task.workDir, task.progress?.label ?? t.working)}
+                {task.recording
+                  ? text.recording
+                  : relativeLabel(task.workDir, task.progress?.label ?? t.working)}
               </div>
             ) : task.state === "stopped" && rows.length > 0 ? (
               <div className="wait1">
@@ -385,8 +548,8 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
             ) : null}
           </div>
         </section>
-        {away && (
-          <button type="button" className="btn sm oc-bottom" onClick={bottom}>
+        {(away || page?.newer) && (
+          <button type="button" className="btn sm oc-bottom" onClick={latest}>
             <Icon name="cd" size="s" />
             {t.bottom}
           </button>

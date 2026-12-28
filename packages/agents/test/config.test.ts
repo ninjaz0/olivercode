@@ -27,9 +27,22 @@ test("pinned adapters require manual permissions and supported sign-in methods",
     id: "claude",
     command: "claude-agent-acp",
     adapterVersion: "0.120.1",
+    nativeSuggestions: true,
     minimumCliVersion: "2.1.327",
     env: { CLAUDE_CODE_EXECUTABLE: cli },
     modes: {
+      textOnlyMeta: {
+        claudeCode: {
+          options: {
+            tools: [],
+            settingSources: [],
+            skills: [],
+            strictMcpConfig: true,
+            allowDangerouslySkipPermissions: false,
+            settings: { disableAllHooks: true, useAutoModeDuringPlan: false },
+          },
+        },
+      },
       do: { mode: "default" },
       plan: { mode: "plan" },
       readOnly: { mode: "plan" },

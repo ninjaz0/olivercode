@@ -583,3 +583,19 @@ if (win || process.env.RUNNER_OS === "Windows") {
     assert.equal(diff.after, "edited");
   });
 }
+
+test("同路径同增删行数的文件再次变化时，复核标记必须失效", async (t) => {
+  const { write, snapshots } = await fixture(t);
+  write("a", "zero\n");
+  const before = await snapshots.take();
+  write("a", "蓝色\n");
+  const blue = await snapshots.take();
+  write("a", "绿色\n");
+  const green = await snapshots.take();
+  const fingerprint = async (id: string) =>
+    (await snapshots.changes(before.id, id)).changes[0]?.fingerprint;
+  const seen = await fingerprint(blue.id);
+  assert.ok(seen);
+  assert.equal(await fingerprint(blue.id), seen);
+  assert.notEqual(await fingerprint(green.id), seen);
+});

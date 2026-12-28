@@ -1,4 +1,92 @@
 export const copy = {
+  models: "显示哪些模型",
+  addModel: "加一个模型",
+  modelId: "模型型号",
+  modelName: "显示名字",
+  rename: "改名字",
+  modelDefault: "新任务默认模型",
+  useOriginal: "跟随程序",
+  currentOnly: "已经在进行的任务会保留原来的模型。",
+  trial: "试选",
+  trialHint: "会在临时文件夹新建一次会话，试选成功后才能使用。不会发消息。",
+  origin: {
+    reported: "本机程序",
+    stale: "上次查到，待复查",
+    pending: "手填，待试选",
+    selected: "手填，试选成功",
+  },
+  show: (name: string) => `显示 ${name}`,
+  moveUp: (name: string) => `上移 ${name}`,
+  moveDown: (name: string) => `下移 ${name}`,
+  noModels: "还没查到可选模型。有些 AI 在开始任务后才会提供列表。",
+  accountAdd: "再加一个账号",
+  keyLogin: "用 API 密钥",
+  keyHelp: "填写厂商指定的变量名和密钥。只在这个账号里使用。",
+  refreshModel: "重新查找模型",
+  loginAgain: "换登录",
+  shared: "共用登录",
+  separate: "单独登录",
+  loginUnknownScope: "这个程序自行管理登录，可能和其他程序共用账号。",
+  sharedWith: (names: string) => `与 ${names} 共用登录`,
+  groupDefault: "使用程序原来的登录",
+  accountHint: "使用新的设置文件夹，单独登录。不会复制原账号的变量。",
+  sharedHint: "共用这个登录。换登录或退出时会一起变化，变量和模型仍然分开。",
+  sharedOnly: "暂时无法确认这个程序支持单独登录。只能共用登录，变量和模型分开设置。",
+  profile: "设置文件夹",
+  noProfile: "由程序管理",
+  impact: "查看受影响的任务",
+  affected: "换登录或退出会影响这些任务",
+  noTasks: "没有任务在使用这个登录。",
+  busyTask: "进行中",
+  accountWarning: "请先停止进行中的任务。换登录后，原来的会话无法在新账号下继续。",
+  storage: {
+    encrypted: "已用系统加密保存",
+    memory: "系统加密不可用，变量只在本次运行有效。下次打开要重新填写。",
+    migration_pending:
+      "旧变量还没有安全转存。原文件仍保留，暂时不能修改。请检查系统加密和磁盘权限后重启。",
+    missing: "这些变量需要重新填写",
+  },
+  private: "只显示名字。系统加密不可用时，变量仅在本次运行有效。",
+  adapter: "连接程序的参数",
+  cli: "AI 程序的参数",
+  fixed: "检查版本",
+  fixedHint: "仅运行 --version，不带下面的参数和变量。登录使用程序自己的固定命令。",
+  argumentHelp: "每行一个参数。只允许连接所需的选项，请把密钥放在环境变量里。",
+  unsafe: "参数不受支持。请保留连接和手动确认选项，移除自动同意、跳过权限、切换账号或会话的参数。",
+  checkVersions: "检查更新",
+  notify: "有新版时提醒",
+  interval: "多久检查一次",
+  frequency: [
+    { value: 5, label: "5 分钟" },
+    { value: 30, label: "30 分钟" },
+    { value: 60, label: "1 小时" },
+  ] as const,
+  notifyHint: "只检查版本信息。安装前会请你确认。",
+  updateState: {
+    current: "已是最新版",
+    unknown: "查不到新版",
+    failed: "检查失败",
+    available: "有新版",
+  },
+  manualUpdate: "安装来源不确定，请用原来的方式更新。",
+  inUse: "请等任务结束后再检查更新。",
+  catalog: "ACP 官方目录",
+  docs: (name: string) => `查看 ${name} 的说明`,
+  search: "搜索 AI",
+  official: "厂商说明",
+  manual: "手动安装",
+  manualHint: "按当前系统列出安装方式。只有能核对来源、版本和校验值的程序可以直接安装。",
+  unsupported: "不支持当前系统",
+  noAcp: "还没有核实官方 ACP 接入。",
+  local: "添加本机程序",
+  open: "查看",
+  noneFound: "没有找到匹配的 AI",
+  digest: "SHA-256 校验值",
+  launch: "使用时运行",
+  platform: "适用系统",
+  pinned: "只安装这里列出的版本。下载后会先核对校验值。",
+  editLocked: "目录里的程序按核对过的命令运行，不能更改位置或参数。",
+  chooseAccount: "选择账号",
   title: "AI",
   welcome: "先连上一个 AI",
   start: "开始",
@@ -89,7 +177,8 @@ export const copy = {
   chooseProgram: "选择启动程序",
   needName: "请填上名字和启动命令。",
   invalidCommand: "请检查启动命令的引号，或点「选择」找到程序。",
-  invalidEnv: "每个变量要有不同的名字，只能用英文字母、数字和下划线，不能以数字开头。",
+  invalidEnv:
+    "每个变量要有不同的名字，只能用英文字母、数字和下划线，不能以数字开头。不能覆盖系统路径、账号目录和权限设置。",
   invalidArgs: "请检查启动参数，批处理程序的参数不能包含百分号或换行。",
   failedLoad: "没有读到 AI 设置，请重新检查。",
   failedSave: "没能保存，请检查磁盘空间和写入权限，再试一次。",
@@ -127,6 +216,27 @@ export const copy = {
 export function problem(error: unknown, fallback: string) {
   const code = error && typeof error === "object" && "code" in error ? error.code : error;
   switch (code) {
+    case "unsafe_argument":
+      return copy.unsafe;
+    case "tasks_busy":
+      return "请先等正在使用 AI 的任务结束，再试一次。";
+    case "login_mismatch":
+    case "shared_login":
+      return copy.sharedOnly;
+    case "plan_expired":
+      return "确认内容已变化或过期，请重新检查。";
+    case "vault_failed":
+      return "系统没有安全保存变量。请检查系统加密和磁盘权限。";
+    case "migration_pending":
+      return copy.storage.migration_pending;
+    case "invalid_model":
+      return "请检查型号和名字，型号不能重复。";
+    case "unverified_model":
+      return "程序还没有确认这个型号。请检查登录和型号后再试。";
+    case "manual_update":
+      return copy.manualUpdate;
+    case "cancelled":
+      return "已取消";
     case "invalid_environment":
       return copy.invalidEnv;
     case "invalid_path":

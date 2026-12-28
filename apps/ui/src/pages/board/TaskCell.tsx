@@ -226,6 +226,13 @@ const Footer = memo(function Footer({
   const { busy, run } = useAction(task, stop ? t.stopFailed : t.resumeFailed);
   const open = () => go({ page: "task", taskId });
   const failure = state === "failed" && taskFailure(task.reason);
+  if (task.recording)
+    return (
+      <span className="f k2">
+        <Spinner />
+        {statusOf(task).text}
+      </span>
+    );
   if (plan && canPlan && !blocked && !task.folderMissing)
     return (
       <>
@@ -276,7 +283,9 @@ const Footer = memo(function Footer({
           </>
         ) : (
           <>
-            {turn && <RestoreButtons key={turn.turnId} task={task} turn={turn} blocked={blocked} />}
+            {turn && !turn.noBackup && (
+              <RestoreButtons key={turn.turnId} task={task} turn={turn} blocked={blocked} />
+            )}
             {!turn?.undone && <ViewButtons key={task.workDir} task={task} />}
           </>
         )}

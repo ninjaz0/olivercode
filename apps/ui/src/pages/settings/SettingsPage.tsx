@@ -90,6 +90,7 @@ export default function SettingsPage() {
     agents: [...agents.values()].map((a) => a.status),
     mac: management.mac,
     space: management.space,
+    showSteps: key === "back" || !!query,
     trusted: projects.trusted,
   });
   const copies = useCopyGroups(preferences, ask, tasks, key === "wt" || !!query);

@@ -3,11 +3,13 @@ import { memo, type ReactNode, type RefObject, useLayoutEffect, useRef, useState
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import type { TaskDetail } from "../../app/store.ts";
+import { text as sharedText } from "../../app/text.ts";
 import { clock as timeOf } from "../../app/time.ts";
 import { DiffView } from "../../diff/DiffView.tsx";
 import { Icon, LineCount } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import type { IconName } from "../../kit/icons.ts";
+import { bytes } from "../settings/catalog.ts";
 import { responseLabel } from "../task/label.ts";
 import { PathLabel } from "../task/PathLabel.tsx";
 import { relativeLabel } from "../task/path.ts";
@@ -76,7 +78,7 @@ const RecordRow = memo(function RecordRow({
 }: {
   entry: DisplayEntry;
   cwd: string;
-  clock: "12" | "24";
+  clock: "12" | "24" | "local";
 }) {
   const [open, setOpen] = useState(false);
   const time = timeOf(e.at, clock);
@@ -186,7 +188,9 @@ export function Activity({
   const follow = useRef<number | null>(0);
   const { entries, progress } = detail;
   const tail = logEntries(entries, entry, task.workDir);
-  const backingUp = !!progress || task.backingUp;
+  const copying =
+    progress?.copying || (task.workspace.kind === "copy" && task.workspace.state === "preparing");
+  const backingUp = !!progress || task.backingUp || task.recording || copying;
   const live = task.state === "running" && !backingUp ? writing(tail.at(-1)) : undefined;
   useLayoutEffect(() => {
     const el = log.current;
@@ -231,11 +235,11 @@ export function Activity({
         ))}
         {backingUp && (
           <Row
-            icon="undo"
+            icon={copying ? "copy" : "undo"}
             tone="bl"
             style="b"
-            label={t.backup}
-            tail={progress && t.fileCount(progress.files)}
+            label={copying ? sharedText.copying : task.recording ? sharedText.recording : t.backup}
+            tail={progress && `${t.fileCount(progress.files)} · ${bytes(progress.bytes)}`}
           />
         )}
         {entry?.kind === "approval" && (

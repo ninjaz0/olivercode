@@ -1,4 +1,9 @@
-import type { AgentStatus, InstallProgress, SetupAgent } from "@olivercode/contracts";
+import type {
+  AgentStatus,
+  InstallProgress,
+  SetupAgent,
+  UpdatePreferences,
+} from "@olivercode/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
 import { useApp, useStore } from "../../../app/store.ts";
@@ -40,6 +45,7 @@ export function useSetup() {
     new Map<string, { failure: Failure; action: Operation }>(),
   );
   const [agents, setAgents] = useState<SetupAgent[]>();
+  const [updates, setUpdates] = useState<UpdatePreferences>();
   const [installs, setInstalls] = useState(new Map<string, InstallProgress>());
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -132,6 +138,7 @@ export function useSetup() {
       try {
         const result = await (refresh ? setup.refresh({}) : setup.status({}));
         setAgents(result.agents);
+        setUpdates(result.updates);
         setInstalls(new Map(result.installs?.map((run) => [run.agentId, run])));
         for (const agent of result.agents) {
           if (refresh && logins.get().get(agent.agentId)?.state === "failed")
@@ -181,13 +188,13 @@ export function useSetup() {
     };
   }, [setup, load, perform, error, logins]);
 
-  async function install(items: SetupAgent[]) {
-    for (const { agentId } of items) {
+  async function install(items: SetupAgent[], plans: { planId?: string }[]) {
+    for (const [index, { agentId }] of items.entries()) {
       const runId = crypto.randomUUID();
       const event: InstallProgress = { type: "install", agentId, runId, phase: "starting" };
       setInstalls((before) => new Map(before).set(agentId, event));
       try {
-        await setup.install({ agentId, runId });
+        await setup.install({ agentId, runId, planId: plans[index]?.planId });
       } catch (e) {
         setInstalls((before) => {
           if (before.get(agentId)?.runId !== runId) return before;
@@ -250,6 +257,17 @@ export function useSetup() {
   for (const [id, failure] of recovery) if (!errors.get(id)) errors.set(id, failure.message);
   return {
     agents,
+    updates,
+    async preferences(input: UpdatePreferences) {
+      await act("updates", copy.saving, copy.failedSave, async () =>
+        setUpdates(await setup.updatePreferences(input)),
+      );
+    },
+    async checkUpdates(agentId?: string) {
+      await act(agentId ?? "updates", copy.checking, copy.updateState.failed, async () => {
+        await setup.checkUpdates({ agentId });
+      });
+    },
     completed,
     logins,
     states,
