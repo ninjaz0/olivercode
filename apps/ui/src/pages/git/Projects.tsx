@@ -1,0 +1,343 @@
+import { useCallback, useState, useSyncExternalStore } from "react";
+import { useClient } from "../../app/client.tsx";
+import { go } from "../../app/route.ts";
+import { useSettings } from "../../app/settings.tsx";
+import { draftFor } from "../../composer/draft.ts";
+import { Button, Icon, Toggle } from "../../kit/basic.tsx";
+import { useToast } from "../../kit/overlay.tsx";
+import { clean, Pending, useAction, useRead, version, Window } from "./shared.tsx";
+import { gitText as t } from "./text.ts";
+
+type Mode = "newproj" | "clone";
+const listeners = new Set<() => void>();
+let active: Mode | undefined;
+function display(next?: Mode) {
+  active = next;
+  for (const f of listeners) f();
+}
+function subscribe(fn: () => void) {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+function current() {
+  return active;
+}
+export function ProjectActions({ close }: { close?: () => void }) {
+  const inProgress = useSyncExternalStore(subscribe, current);
+  return (
+    <>
+      {(["newproj", "clone"] as const).map((mode) => (
+        <button
+          type="button"
+          className={close ? "mi" : "pl f oc-git-action"}
+          key={mode}
+          disabled={!!inProgress}
+          onClick={() => {
+            close?.();
+            display(active ?? mode);
+          }}
+        >
+          <Icon name={mode === "clone" ? "ext" : "spark"} size="s" />
+          {t[mode]}
+        </button>
+      ))}
+    </>
+  );
+}
+export function ProjectDialogs() {
+  const mode = useSyncExternalStore(subscribe, current);
+  const [scene, setScene] = useState(() => {
+    const value = new URLSearchParams(location.search).get("scene");
+    return value === "clone" || value === "newproj" ? (value as Mode) : undefined;
+  });
+  const show = mode ?? scene;
+  return show ? (
+    <ProjectForm
+      mode={show}
+      close={() => {
+        setScene(undefined);
+        display();
+      }}
+    />
+  ) : null;
+}
+function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
+  const { git, shell } = useClient();
+  const action = useAction();
+  const clone = mode === "clone";
+  const [parent, setParent] = useState("");
+  const [url, setUrl] = useState("");
+  const [name, setName] = useState<string>();
+  const [track, setTrack] = useState(false);
+  const [hidden, setHidden] = useState(false);
+  const [done, setDone] = useState<string>();
+  const [picking, setPicking] = useState(false);
+  const folder =
+    name ??
+    (clone && /^https:\/\/[^@?#\s]+\/[^?#]+$/i.test(url)
+      ? (url
+          .replace(/\/$/, "")
+          .split("/")
+          .at(-1)
+          ?.replace(/\.git$/i, "") ?? "")
+      : "");
+  const pick = async () => {
+    setPicking(true);
+    try {
+      const { path } = await shell.pickFolder({});
+      if (path) setParent(path);
+    } catch {
+      action.setError(t.chooseFolder);
+    } finally {
+      setPicking(false);
+    }
+  };
+  function open(dir: string) {
+    close();
+    go({ page: "new", projectDir: dir });
+  }
+  const submit = () =>
+    void action.run(async (actionId) => {
+      if (clone && /[@?#]/.test(url)) {
+        action.setError(t.badURL);
+        return;
+      }
+      const input = { parent, name: folder, actionId };
+      const result = clone
+        ? await git.clone({ ...input, url })
+        : await git.create({ ...input, git: track });
+      setDone(result.projectDir);
+      if (!clone) open(result.projectDir);
+    });
+  if (hidden)
+    return (
+      <button type="button" className="g oc-git-bar" onClick={() => setHidden(false)}>
+        <Icon name="ext" size="s" />
+        {done ? t.done : action.busy ? action.message : t.show}
+      </button>
+    );
+  return (
+    <Window
+      width={clone ? 460 : 440}
+      title={clone ? t.cloneTitle : t.newproj}
+      close={close}
+      busy={action.busy}
+      error={action.error}
+      info={action.message}
+      stop={action.stop}
+      confirm={done ? t.open : clone ? t.download : t.make}
+      disabled={!done && (picking || !parent || !folder.trim() || (clone && !url.trim()))}
+      onConfirm={done ? () => open(done) : submit}
+    >
+      {done ? (
+        <>
+          <p>{t.done}</p>
+          <div className="path m">{clean(done)}</div>
+        </>
+      ) : (
+        <>
+          {clone && (
+            <input
+              className="fld"
+              placeholder={t.urlHint}
+              aria-label={t.url}
+              autoComplete="off"
+              disabled={action.busy}
+              value={url}
+              maxLength={2048}
+              onChange={(e) => setUrl(e.target.value.trim())}
+            />
+          )}
+          <input
+            className="fld"
+            placeholder={t.name}
+            aria-label={t.name}
+            value={folder}
+            disabled={action.busy}
+            maxLength={150}
+            onChange={(e) => setName(e.target.value)}
+          />
+          <div className="gp">
+            <div className="sr">
+              <span className="sp">
+                {t.folder}
+                <small className="m">{clean(parent)}</small>
+              </span>
+              <Button size="sm" disabled={action.busy || picking} onClick={() => void pick()}>
+                {t.chooseFolder}
+              </Button>
+            </div>
+            {!clone && (
+              <div className="sr">
+                {t.track}
+                <span className="sp" />
+                <Toggle
+                  label={t.track}
+                  checked={track}
+                  onChange={(v) => {
+                    if (!action.busy) setTrack(v);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+          {clone && <p className="t12">{t.trusted}</p>}
+          {clone && action.busy && (
+            <Button
+              size="sm"
+              onClick={() => {
+                display(mode);
+                setHidden(true);
+              }}
+            >
+              {t.background}
+            </Button>
+          )}
+        </>
+      )}
+    </Window>
+  );
+}
+export function PreparationButton({
+  workDir,
+  direct = false,
+}: {
+  workDir: string;
+  direct?: boolean;
+}) {
+  const client = useClient(),
+    draft = draftFor(client);
+  const state = useSyncExternalStore(draft.subscribe, draft.get);
+  const { settings } = useSettings();
+  const copy = !direct && (!!state.multi || (state.place ?? settings.copies.place) === "copy");
+  const [open, setOpen] = useState(false);
+  const chosen = state.setup?.dir === workDir && copy;
+  return (
+    <>
+      <button
+        type="button"
+        className="pl f oc-git-action"
+        aria-pressed={chosen}
+        onClick={() => setOpen(true)}
+      >
+        <Icon name={chosen ? "check" : "term"} size="s" />
+        {chosen ? t.queued : t.preparations}
+      </button>
+      {open && (
+        <Preparation
+          workDir={workDir}
+          copy={copy}
+          invalid={!!state.multi || !!state.plan}
+          close={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+function Preparation({
+  workDir,
+  copy,
+  invalid,
+  close,
+}: {
+  workDir: string;
+  copy: boolean;
+  invalid: boolean;
+  close: () => void;
+}) {
+  const client = useClient(),
+    draft = draftFor(client);
+  const read = useRead(
+    useCallback(() => client.git.preparations({ workDir, copy }), [client, workDir, copy]),
+  );
+  const action = useAction(),
+    toast = useToast();
+  const [index, setIndex] = useState(0);
+  const plan = read.data?.candidates[index];
+  const chosen = draft.get().setup;
+  const submit = () =>
+    void action.run(async (actionId) => {
+      if (!plan) return;
+      if (copy) {
+        draft.patch({ setup: { dir: workDir, planId: plan.planId, command: plan.command } });
+        toast(t.queued);
+      } else {
+        const result = await client.git.prepare({ workDir, actionId, ...version(plan) });
+        if (result.exitCode !== 0) {
+          action.setError(t.failed);
+          return;
+        }
+        toast(t.prepared);
+      }
+      close();
+    });
+  return (
+    <Window
+      title={t.preparations}
+      close={close}
+      busy={action.busy}
+      stop={action.stop}
+      info={action.message}
+      error={action.error}
+      confirm={action.error ? t.reload : !plan ? undefined : copy ? t.prepareCopy : t.prepareHere}
+      disabled={copy && invalid}
+      onConfirm={
+        action.error
+          ? () => {
+              action.setError(undefined);
+              read.retry();
+            }
+          : submit
+      }
+    >
+      <div className="path m">
+        {clean(workDir)}
+        {copy && <div>{t.before}</div>}
+      </div>
+      {copy && chosen?.dir === workDir && (
+        <div className="f">
+          <span className="sp">
+            {t.queued} · {clean(chosen.command)}
+          </span>
+          <Button
+            size="sm"
+            onClick={() => {
+              draft.patch({ setup: undefined });
+              close();
+            }}
+          >
+            {t.remove}
+          </Button>
+        </div>
+      )}
+      {!read.data ? (
+        <Pending {...read} />
+      ) : !plan ? (
+        <p>{t.noScript}</p>
+      ) : (
+        <>
+          <div className="gp oc-git-files">
+            {read.data.candidates.map((p, i) => (
+              <button
+                type="button"
+                key={p.planId}
+                className="sr"
+                disabled={action.busy}
+                aria-pressed={index === i}
+                onClick={() => setIndex(i)}
+              >
+                <span className="sp">
+                  {p.source}
+                  <small className="m oc-git-command">{clean(p.command)}</small>
+                </span>
+                {index === i && <Icon name="check" size="s" />}
+              </button>
+            ))}
+          </div>
+          <p className="am">{t.prepareHint}</p>
+          {copy && <p>{invalid ? t.copyPlan : t.copyHint}</p>}
+        </>
+      )}
+    </Window>
+  );
+}

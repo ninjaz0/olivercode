@@ -17,6 +17,7 @@ import { Composer } from "../../composer/Composer.tsx";
 import { CopyPicker } from "../../composer/CopyPicker.tsx";
 import { Button, Icon, Key, Meter, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../../kit/overlay.tsx";
+import { PreparationButton, ProjectActions } from "../git/Projects.tsx";
 import { checkProject, scratch } from "./NewProject.ts";
 
 function ToolStrip() {
@@ -236,6 +237,10 @@ export default function NewPage({ mac = false }: { mac?: boolean }) {
               {text.noFolder}
             </button>
             {projectDir && <CopyPicker key={projectDir} dir={projectDir} />}
+            <ProjectActions />
+            {projectDir && !temporary && (
+              <PreparationButton key={projectDir} workDir={projectDir} />
+            )}
             {busy && <Spinner />}
             <span className="sp" />
             {settings.sendKey === "enter" && (

@@ -16,6 +16,7 @@ import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { relativeLabel } from "../pages/task/path.ts";
+import { BatchRow } from "./BatchRow.tsx";
 import { folders, itemKey, pathKey, selectRange, taskList, toggle } from "./list.ts";
 import { go, useRoute } from "./route.ts";
 import { useSettings } from "./settings.tsx";
@@ -160,7 +161,7 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
     getScrollElement: () => area.current,
     getItemKey: (i) => itemKey(rows[i] as (typeof rows)[number]),
     estimateSize: (i) =>
-      rows[i] && "taskId" in rows[i]
+      rows[i] && ("taskId" in rows[i] || rows[i].batch)
         ? settings.textSize === "large"
           ? 59
           : 56
@@ -364,6 +365,15 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
                     busy={busy}
                     handle={handle}
                     tab={v.index === tabbable?.index}
+                  />
+                ) : row.batch ? (
+                  <BatchRow
+                    batch={row.batch}
+                    expanded={expanded.has(row.key)}
+                    expand={() => {
+                      setExpanded(toggle(expanded, row.key));
+                      setSelection(new Set());
+                    }}
                   />
                 ) : fold ? (
                   <button

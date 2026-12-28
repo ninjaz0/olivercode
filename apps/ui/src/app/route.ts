@@ -5,7 +5,17 @@ export type Panel = "changes" | "web" | "files" | "terminal" | "side";
 export type Route =
   | { page: "welcome" }
   | { page: "new"; projectDir?: string; text?: string; scratch?: boolean }
-  | { page: "task"; taskId: string; panel?: Panel; path?: string; entryId?: string; find?: boolean }
+  | {
+      page: "task";
+      taskId: string;
+      panel?: Panel;
+      path?: string;
+      entryId?: string;
+      find?: boolean;
+      search?: string;
+      open?: "swap" | "rewind" | "undo" | "putBack";
+    }
+  | { page: "batch"; batchId: string; view?: "web" | "diff" | "say" }
   | { page: "board"; notice?: string }
   | { page: "tools"; toolId?: string }
   // `editId` opens the editor of one schedule. `toolId` starts a new one from a tool.

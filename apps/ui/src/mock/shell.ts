@@ -5,6 +5,9 @@ import { missing } from "./missing.ts";
 export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] =>
   missing<AppClient["shell"]>("shell", {
     pathForFile: undefined,
+    pickFolder: async () => ({
+      path: new URLSearchParams(location.search).get("os") === "mac" ? "/项目" : "D:\\项目",
+    }),
     openUrl: async ({ url }) => {
       if (!openLoginLink?.(url)) throw new Error("mock_missing: shell.openUrl");
       return { ok: true };

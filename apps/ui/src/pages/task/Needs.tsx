@@ -11,15 +11,19 @@ import { useAction } from "../../composer/actions.ts";
 import { AgentMenu, usable } from "../../composer/Choices.tsx";
 import { TrustFolder, trust } from "../../composer/Composer.tsx";
 import { draftFor } from "../../composer/draft.ts";
-import { type Action, baseName, issue, mockScene } from "../../composer/model.ts";
+import { type Action, baseName, issue } from "../../composer/model.ts";
 import { words } from "../../composer/text.ts";
 import { Button, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import type { IconName } from "../../kit/icons.ts";
 import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx";
+import { PreparationButton } from "../git/Projects.tsx";
+import { gitText } from "../git/text.ts";
 import { LoginDialog } from "../settings/ai/LoginDialog.tsx";
 import { loginMethod, openAgent, useLogins } from "../settings/ai/login.ts";
 import { copy as aiText } from "../settings/ai/text.ts";
+import { CopyControl } from "./CopyActions.tsx";
+import { originalMissing } from "./copies.ts";
 import { Recovery } from "./integrations.tsx";
 import { PlanActions } from "./PlanActions.tsx";
 import { ApprovalCard, QuestionCard } from "./Requests.tsx";
@@ -222,8 +226,9 @@ function Status({ task }: { task: Task }) {
   const swap = useRef<HTMLButtonElement>(null);
   const name = agentName(task.agentId);
   useEffect(() => {
-    if (mockScene(client) === "popswap" && swap.current) setAnchor(anchorOf(swap.current));
-  }, [client]);
+    if (route.page === "task" && route.open === "swap" && swap.current)
+      setAnchor(anchorOf(swap.current));
+  }, [route]);
   const send = (action: Action) => void run(() => issue(engine, action));
   const resume = (
     <Button kind="primary" disabled={pending} onClick={() => send({ type: "continue", taskId })}>
@@ -314,8 +319,8 @@ function Status({ task }: { task: Task }) {
         </Button>
       </Banner>
     );
-  if (task.folderMissing || project?.missing || (project && !project.trusted)) {
-    const lost = task.folderMissing || project?.missing;
+  const lost = originalMissing(task, project?.missing);
+  if (lost || (project && !project.trusted)) {
     return (
       <>
         <Banner
@@ -382,6 +387,7 @@ function Status({ task }: { task: Task }) {
     if (task.workspace.state !== "ready")
       return (
         <Banner icon="fork" tone="w" title={t.copyGone} pending={pending}>
+          <CopyControl task={task} where="removed" />
           <Button disabled={pending} onClick={() => void run(() => branch(engine, task))}>
             {t.copyAnother}
           </Button>
@@ -443,6 +449,13 @@ function Status({ task }: { task: Task }) {
       );
     }
     case "failed": {
+      if (task.reason === "prepare_failed")
+        return (
+          <Banner icon="term" title={gitText.setupFailure} tone="e" pending={pending}>
+            <PreparationButton workDir={task.workDir} direct />
+            {resume}
+          </Banner>
+        );
       const failure = taskFailure(task.reason);
       if (failure?.action === "login")
         return <LoginBanner key={task.agentId} task={task} pending={pending} resume={resume} />;

@@ -25,6 +25,7 @@ import {
   type Journal,
   prepareDataDir,
   type Seed,
+  type Snapshot,
   Snapshots,
 } from "@olivercode/snapshots";
 import { Backups } from "./backups.ts";
@@ -66,6 +67,7 @@ export interface EngineSettings
   snapshotRetentionDays?: number;
 }
 export interface EngineOptions extends EngineSettings, SeedHooks {
+  setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
   resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
   dataDir: string;
   gitPath: string;
@@ -80,6 +82,14 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   resumeAfterRestart?: () => boolean;
 }
 export interface Engine extends EnginePort {
+  git: {
+    exclusive<T>(root: string, work: () => Promise<T>, creating?: boolean): Promise<T>;
+    snapshots(
+      taskId: string,
+      root: string,
+    ): AsyncIterable<{ before: Snapshot; after: Snapshot; mixed: boolean }>;
+    backup(root: string): Promise<void>;
+  };
   updateSettings(settings: EngineSettings): Promise<void>;
   copyOwner(workDir: string): Promise<string | undefined>;
   importConversation(conversation: ImportedConversation): Promise<"imported" | "duplicate">;
@@ -181,6 +191,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     copies,
     initialBackup,
     agents: new Map(options.agents),
+    setupCopy: options.setupCopy,
     resolveSeed: options.resolveSeed,
     snapshots,
     limit,
@@ -516,6 +527,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         c.type === "continue" ? (prior?.turn.mode ?? "do") : "mode" in c ? (c.mode ?? "do") : "do";
       const report =
         c.type === "continue" ? prior?.plan.report : "report" in c ? c.report : undefined;
+      if (
+        c.type === "create" &&
+        c.copy?.setupPlanId &&
+        (mode !== "do" || c.scheduleId || !options.setupCopy)
+      )
+        throw new Error("unsupported");
       if (mode === "plan" && (side || (c.type === "create" && c.seedId)))
         throw new Error("unsupported");
       const capability = side ? "readOnly" : mode === "plan" ? "plan" : undefined;
@@ -1068,6 +1085,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         const project = ledger.project(dir);
         if (c.type === "untrust") {
           if (
+            scheduler.reserved(dir) ||
             projectStatus(db, project).recoveryPending ||
             db
               .all("tasks")
@@ -1405,6 +1423,59 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     return result;
   }
   return {
+    git: {
+      async exclusive(root, work, creating = false) {
+        if (closed) throw new Error("engine_closed");
+        const owner = copies.record(root)?.projectDir;
+        if (
+          db
+            .all("tasks")
+            .some(
+              (t) =>
+                overlaps(t.workDir, root) &&
+                (t.state === "queued" || active(t.state) || changing.has(t.taskId)),
+            )
+        )
+          throw new Error("project_busy");
+        // Reserve the entire checkout (including sibling subprojects), then
+        // serialize shared refs with copy creation, removal and put-back.
+        const release = scheduler.reserve(root, false, owner);
+        return track(
+          copies
+            .serialized(owner ?? root, async () => {
+              if (!creating) {
+                await scheduler.trusted(root);
+                await scheduler.discardProject(root);
+              }
+              return work();
+            })
+            .finally(release),
+        );
+      },
+      async *snapshots(taskId, root) {
+        await scheduler.trusted(root);
+        const task = db.get("tasks", taskId);
+        if (!task || pathKey(task.workDir) !== pathKey(root) || task.sideOf) return;
+        const store = await snapshots(root);
+        const turns = db.all("turns", taskId).map((row) => row.turn);
+        if (turns.some((t) => !t.before || !t.after)) return;
+        for (const t of turns) {
+          if (!t.before || !t.after) return;
+          const before = await store.get(t.before).catch(() => undefined);
+          const after = await store.get(t.after).catch(() => undefined);
+          if (!before || !after) throw new Error("missing_snapshot");
+          yield {
+            before,
+            after,
+            mixed: !!(t.undone || t.undonePaths.length || t.mayIncludeUserChanges),
+          };
+        }
+      },
+      async backup(root) {
+        await scheduler.trusted(root);
+        await (await snapshots(root)).take({ phase: "backup" });
+      },
+    },
     copyOwner(root) {
       return track(copies.owner(root));
     },

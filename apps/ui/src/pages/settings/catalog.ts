@@ -19,6 +19,7 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
       ["chat", "msg"],
       ["threads", "list"],
       ["perm", "shield"],
+      ["wt", "fork"],
       ["back", "undo"],
       ["diff", "diff"],
       ["proj", "folder"],

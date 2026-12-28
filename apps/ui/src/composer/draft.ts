@@ -34,8 +34,10 @@ interface Draft extends Content {
   plan?: boolean;
   sideId?: string | null;
   multi?: string[];
+  startMenu?: "agent" | "permission" | "place" | "suggest";
   place?: "folder" | "copy";
   base?: { dir: string; branch: string };
+  setup?: { dir: string; planId: string; command: string };
 }
 function content(text = "", files: Attachment[] = []): Content {
   return {
@@ -87,6 +89,8 @@ export class DraftStore {
     else if (onMount) this.focusOnMount = true;
   }
   patch(value: Partial<Draft>) {
+    if ("place" in value || "base" in value || "multi" in value || "plan" in value)
+      this.state = { ...this.state, setup: undefined };
     this.state = { ...this.state, ...value };
     for (const fn of this.listeners) fn();
   }
@@ -181,7 +185,7 @@ export class DraftStore {
     if (d.text !== original.text || d.parts !== original.parts || d.editing !== original.editing)
       return;
     if (d.editing) this.cancelEdit();
-    else this.patch({ ...content(), plan: undefined });
+    else this.patch({ ...content(), plan: undefined, setup: undefined });
   }
 }
 const clients = new WeakMap<AppClient, Map<string | undefined, DraftStore>>();

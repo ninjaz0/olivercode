@@ -1,6 +1,7 @@
 import type { Task, Turn } from "@olivercode/contracts";
 import { memo, type RefObject, useEffect, useRef, useState } from "react";
 import { agentName } from "../../app/agents.ts";
+import { batches } from "../../app/batches.ts";
 import { useClient } from "../../app/client.tsx";
 import { go } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
@@ -32,6 +33,7 @@ import { previewAddress } from "../../panels/WebPanel/address.ts";
 import { baseName, issue } from "../settings/operations.ts";
 import { shared } from "../settings/text.ts";
 import { useAction } from "../settings/useAction.ts";
+import { canPut, PickButton } from "../task/CopyActions.tsx";
 import { PlanActions } from "../task/PlanActions.tsx";
 import { relativeLabel } from "../task/path.ts";
 import { t as taskText } from "../task/text.ts";
@@ -218,6 +220,8 @@ const Footer = memo(function Footer({
   const reset = useQuotaReset(task);
   const plan = useApp((s) => proposal(task, s.details.get(taskId)?.entries));
   const canPlan = useApp((s) => s.agents.get(task.agentId)?.status.capabilities.plan);
+  const batchId = task.batchId;
+  const pick = useApp((s) => !!batchId && canPut(task) && batches(s.tasks).has(batchId));
   const stop = state === "running" || state === "queued";
   const { busy, run } = useAction(task, stop ? t.stopFailed : t.resumeFailed);
   const open = () => go({ page: "task", taskId });
@@ -263,8 +267,19 @@ const Footer = memo(function Footer({
           <b className="gr">{t.done}</b>
         )}
         <span className="sp" />
-        {turn && <RestoreButtons key={turn.turnId} task={task} turn={turn} blocked={blocked} />}
-        {!turn?.undone && <ViewButtons key={task.workDir} task={task} />}
+        {pick && batchId && !turn?.undone && !blocked ? (
+          <>
+            <Button size="sm" onClick={() => go({ page: "batch", batchId })}>
+              {t.compare}
+            </Button>
+            <PickButton task={task} />
+          </>
+        ) : (
+          <>
+            {turn && <RestoreButtons key={turn.turnId} task={task} turn={turn} blocked={blocked} />}
+            {!turn?.undone && <ViewButtons key={task.workDir} task={task} />}
+          </>
+        )}
       </>
     );
   return (

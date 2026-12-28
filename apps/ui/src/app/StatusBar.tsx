@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Icon, Meter, Spinner } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
 import { counts } from "./Header.tsx";
@@ -8,6 +8,13 @@ import { useSettings } from "./settings.tsx";
 import { agentIcon, agentName, clock } from "./shared.tsx";
 import { useApp, useStore } from "./store.ts";
 import { text } from "./text.ts";
+
+const GitFooter = lazy(() =>
+  import("../pages/git/Branch.tsx").then((m) => ({ default: m.GitFooter })),
+);
+const ProjectDialogs = lazy(() =>
+  import("../pages/git/Projects.tsx").then((m) => ({ default: m.ProjectDialogs })),
+);
 
 function Backup({ id }: { id: string }) {
   const { settings } = useSettings();
@@ -86,6 +93,7 @@ export function StatusBar({ version }: { version?: string }) {
   const { settings } = useSettings();
   const store = useStore();
   const error = useApp((s) => s.syncError);
+  const task = useApp((s) => (route.page === "task" ? s.tasks.get(route.taskId) : undefined));
   const details = useApp((s) => route.page === "task" && s.detailErrors?.has(route.taskId));
   const partial = useApp((s) => s.missingLists);
   const agents = useApp((s) => s.agents);
@@ -100,6 +108,10 @@ export function StatusBar({ version }: { version?: string }) {
     .slice(0, 2);
   return (
     <footer className="sb">
+      <Suspense fallback={null}>
+        <ProjectDialogs />
+        {task && <GitFooter task={task} key={task.taskId} bar />}
+      </Suspense>
       {error || details ? (
         <button
           className="g rd"

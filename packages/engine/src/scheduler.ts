@@ -47,6 +47,7 @@ interface Connection {
 }
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
+  setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
   copies: Copies;
   initialBackup: Backups;
   resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
@@ -170,6 +171,9 @@ export class Scheduler {
       this.runtime.copies.blocked(root) ||
       this.db.all("projects").some((p) => p.recoveryPending && overlaps(p.projectDir, root))
     );
+  }
+  reserved(root: string) {
+    return [...this.locked].some((p) => overlaps(p, root));
   }
   reserve(root: string, recovery = false, other?: string) {
     const roots = other ? [root, other] : [root];
@@ -320,7 +324,7 @@ export class Scheduler {
         this.db.transaction(() => this.ledger.saveTask(task));
       }
       if (task.sideOf) {
-        if (this.reading >= 2) continue;
+        if (this.reading >= 2 || this.reserved(task.workDir)) continue;
       } else {
         ahead.push(task);
         if (this.full || waitingFor || this.occupied(task.workDir) || this.blocked(task.workDir))
@@ -558,7 +562,20 @@ export class Scheduler {
         await this.trusted(root);
       }
       if (job.abort) return;
-      const seedId = this.ledger.turn(job.taskId, job.turnId).plan.seedId;
+      const { commandId, seedId } = this.ledger.turn(job.taskId, job.turnId).plan;
+      const command = commandId ? this.db.get("commands", commandId)?.command : undefined;
+      if (command?.type === "create" && command.copy?.setupPlanId) {
+        if (!store || job.mode !== "do" || !this.runtime.setupCopy)
+          throw new AgentError("unsupported");
+        try {
+          await this.runtime.setupCopy(task, command.copy.setupPlanId, job.controller.signal);
+          await this.trusted(root);
+        } catch {
+          reason = "prepare_failed";
+          return;
+        }
+        if (job.abort) return;
+      }
       if (seedId) {
         if (job.mode !== "do") throw new AgentError("unsupported");
         store ??= await this.runtime.snapshots(root);

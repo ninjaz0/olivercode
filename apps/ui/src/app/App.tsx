@@ -33,9 +33,11 @@ import { text } from "./text.ts";
 import { noticeOf, titleInsets } from "./window.ts";
 
 // One file per page, loaded when opened. Each page fills the grid cells it needs itself.
+const CopyProvider = lazy(() => import("../pages/task/CopyActions.tsx"));
 const TaskPage = lazy(() => import("../pages/task/TaskPage.tsx"));
 const NewPage = lazy(() => import("../pages/start/NewPage.tsx"));
 const WelcomePage = lazy(() => import("../pages/start/WelcomePage.tsx"));
+const BatchPage = lazy(() => import("../pages/board/BatchPage.tsx"));
 const BoardPage = lazy(() => import("../pages/board/BoardPage.tsx"));
 const ToolsPage = lazy(() => import("../pages/tools/ToolsPage.tsx"));
 const AutoPage = lazy(() => import("../pages/auto/AutoPage.tsx"));
@@ -64,6 +66,8 @@ function Page({ mac }: { mac: boolean }) {
       return <NewPage mac={mac} />;
     case "welcome":
       return <WelcomePage />;
+    case "batch":
+      return <BatchPage key={route.batchId} route={route} />;
     case "board":
       return <BoardPage />;
     case "tools":
@@ -192,8 +196,12 @@ function Workspace({
   useScheduleNotices();
   const route = useRoute();
   const { page } = route;
-  const taskArea = page === "new" || page === "task" || page === "auto" || page === "usage";
+  const taskArea =
+    page === "new" || page === "task" || page === "batch" || page === "auto" || page === "usage";
   const toast = useToast();
+  // Keep pending receipts and the undo history alive across page changes.
+  const [copiesLoaded, keepCopies] = useState(false);
+  const withCopies = copiesLoaded || page === "task" || page === "batch" || page === "board";
   const [search, setSearch] = useState(false);
   const [quit, setQuit] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -208,24 +216,6 @@ function Workspace({
     if (!ready || launched.current) return;
     launched.current = true;
     const { agents, tasks } = store.get();
-    if (!window.olivercode && "scene" in client.engine && currentRoute().page === "new") {
-      switch (client.engine.scene) {
-        case "multi":
-        case "wtp":
-          return go({ page: "new", projectDir: tasks.get("form")?.projectDir });
-        case "plan":
-          return go({ page: "task", taskId: "plan" });
-        case "team":
-        case "stuck":
-        case "goal-paused":
-        case "goal-limit":
-          return go({ page: "task", taskId: "team" });
-        case "tside":
-          return go({ page: "task", taskId: "form", panel: "side" });
-        case "read":
-          return go({ page: "task", taskId: "done" });
-      }
-    }
     const available = [...agents.values()].some(
       ({ status: s }) =>
         s.installed &&
@@ -241,12 +231,14 @@ function Workspace({
       currentRoute().page === "new"
     )
       go({ page: "welcome" });
-  }, [ready, store, settings.welcomed, client]);
+  }, [ready, store, settings.welcomed]);
   useEffect(() => {
     if (infoError) toast(text.windowInfo);
   }, [infoError, toast]);
   const routed = useEffectEvent((next: Route) => {
-    if (next.page === "new" || next.page === "task") remembered.current = next;
+    if (withCopies) keepCopies(true);
+    if (next.page === "new" || next.page === "task" || next.page === "batch")
+      remembered.current = next;
     if (next.page !== "task") {
       lastRead.current = undefined;
       return;
@@ -328,6 +320,7 @@ function Workspace({
   const returnTask = () => {
     const last = remembered.current;
     if (last.page === "task" && store.get().tasks.has(last.taskId)) go(last);
+    else if (last.page === "batch") go(last);
     else if (last.page === "new" && !last.scratch) go(last);
     else go({ page: "new" });
   };
@@ -413,7 +406,13 @@ function Workspace({
             </main>
           }
         >
-          <Page mac={mac} />
+          {withCopies ? (
+            <CopyProvider>
+              <Page mac={mac} />
+            </CopyProvider>
+          ) : (
+            <Page mac={mac} />
+          )}
         </Suspense>
       ) : (
         <main className="mid pn">

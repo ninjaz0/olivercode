@@ -9,11 +9,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { useClient } from "../../app/client.tsx";
 import { go, type Panel, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
-import { isComposing, mockScene } from "../../composer/model.ts";
+import { isComposing } from "../../composer/model.ts";
 import { Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { End, type EntryActions, EntryRow, type FinishActions, Progress } from "./Entries.tsx";
@@ -82,9 +81,8 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
   const { rows, entries, progress } = useRows(taskId, task.workDir);
   const route = useRoute();
 
-  const scene = mockScene(useClient());
   const [find, setFind] = useState<string | undefined>(
-    scene === "find" && taskId === "done" ? t.findExample : undefined,
+    route.page === "task" ? route.search : undefined,
   );
   const [index, setIndex] = useState(0);
   const [away, setAway] = useState(false);

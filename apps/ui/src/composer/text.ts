@@ -143,6 +143,8 @@ export function placeholder(state?: TaskState, vague?: boolean) {
   return words.more;
 }
 const errors = new Map([
+  ["copy_removed", words.copyMissing],
+  ["invalid_copy", words.copyMissing],
   ["copy_missing", words.copyMissing],
   ["workspace_removed", words.copyMissing],
   ["workspace_missing", words.copyMissing],
@@ -162,6 +164,7 @@ const errors = new Map([
   ["archived", words.archived],
   ["folder_missing", words.missing],
   ["unknown_option", words.invalidChoice],
+  ["stale_plan", words.stale],
   ["stale_request", words.stale],
   ["login_required", words.unauthenticated],
   ["startup_timeout", words.startupTimeout],

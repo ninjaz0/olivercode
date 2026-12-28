@@ -2,7 +2,7 @@ import { visiblePath } from "../../diff/display.ts";
 import { cx } from "../../kit/cx.ts";
 import { projectPath } from "./path.ts";
 import { visible } from "./schema.ts";
-import { t } from "./text.ts";
+import { t } from "./shared/text.ts";
 import "./path.css";
 
 export function PathLabel({

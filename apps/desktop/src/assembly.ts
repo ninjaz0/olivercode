@@ -12,6 +12,7 @@ import {
 } from "@olivercode/contracts";
 import { type Engine, openEngine } from "@olivercode/engine";
 import { createFiles } from "@olivercode/files";
+import { createGit } from "@olivercode/git";
 import { createSchedules, pendingSeeds, systemClock } from "@olivercode/schedules";
 import { createSetup, getLogin } from "@olivercode/setup";
 import { createSpeech } from "@olivercode/speech";
@@ -20,7 +21,7 @@ import { type Script, type Step, testingModes } from "@olivercode/testing-agent"
 import { createTools } from "@olivercode/tools";
 import { z } from "zod";
 import { adapterEnvironment, modePaths, type Runtime } from "./config.ts";
-import { fileTarget, localPath } from "./policy.ts";
+import { fileTarget, inside, localPath, safePart, selectedFolder } from "./policy.ts";
 import { agentProvider, setupOptions } from "./programs.ts";
 import { modeSeeds } from "./seeds.ts";
 import { atomic, createSettings, readJson } from "./storage.ts";
@@ -70,6 +71,7 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
   const root = config.dataDir;
   const scratchDir = join(root, "scratch");
   let engine: Engine;
+  let git: Awaited<ReturnType<typeof createGit>>;
   let current: AppSettings;
   async function applySettings(next: AppSettings) {
     if (
@@ -108,6 +110,7 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
   engine = await openEngine({
     dataDir: paths.engine,
     gitPath: config.gitPath,
+    setupCopy: (task, id, signal) => git.setupCopy(task, id, signal),
     agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
     maxFileMegabytes: current.maxFileMegabytes,
     keepBackupsDays: current.keepBackupsDays,
@@ -234,7 +237,19 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
       releaseSeed: seeds.releaseSeed,
     },
   });
+  git = await createGit({
+    gitPath: config.gitPath,
+    isTrusted,
+    copyOwner: engine.copyOwner,
+    ...engine.git,
+    async tasks() {
+      const result = await engine.request({ type: "tasks" });
+      if (result.type !== "tasks") throw new ServiceError("project_busy");
+      return result.tasks;
+    },
+  });
   const services = {
+    git,
     schedules,
     settings,
     tools,
@@ -345,6 +360,17 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
     async dispatch(call: Call, grants: Grants = {}) {
       if (call.service === "shell") throw new ServiceError("invalid_service");
       if (call.service === "engine") return request(call.input as Request, grants);
+      if (call.service === "git" && (call.method === "clone" || call.method === "create")) {
+        const { parent, name } = call.input as { parent: string; name: string };
+        if (!parent || grants.folder !== parent || (await selectedFolder(parent, root)) !== parent)
+          throw new ServiceError("folder_not_selected");
+        if (!safePart(name)) throw new ServiceError("invalid_name");
+        // A previously trusted but missing folder must never confer trust on a new download.
+        const dest = join(parent, name).normalize("NFC").toLowerCase();
+        if ([...projects, ...known].some((dir) => inside(dest, dir.normalize("NFC").toLowerCase())))
+          throw new ServiceError("folder_exists");
+        return invoke(git.handlers, call);
+      }
       if (call.service === "terminal" && call.method === "login" && demo)
         throw new ServiceError("simulation_only");
       if (call.service === "tools" && call.method === "prepare") {
@@ -391,6 +417,7 @@ export async function assemble(config: Runtime, emit: (push: Push) => void, sign
         saveIndex,
         schedules.close(),
         settings.close(),
+        git.close(),
         services.files.close(),
         services.speech.close(),
         services.terminal.close(),

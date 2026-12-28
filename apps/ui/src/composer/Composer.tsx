@@ -19,6 +19,7 @@ import { branch } from "../app/taskActions.ts";
 import { Button, Icon, IconButton, Key, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
+import { ProjectActions } from "../pages/git/Projects.tsx";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { textAnswer } from "../pages/task/schema.ts";
 import { useAction } from "./actions.ts";
@@ -26,17 +27,7 @@ import { droppedPart, imagePart, pathPart } from "./attachments.ts";
 import { AgentChoices, ContextChoices, PermissionChoices, usable } from "./Choices.tsx";
 import { draftFor, message } from "./draft.ts";
 import { copyOptions, copyReason, goalText, launchBatch } from "./launch.ts";
-import {
-  agentIcon,
-  baseName,
-  firstMockMenu,
-  isComposing,
-  issue,
-  mockScene,
-  once,
-  selected,
-  validSettings,
-} from "./model.ts";
+import { agentIcon, baseName, isComposing, issue, once, selected, validSettings } from "./model.ts";
 import { useSuggestions } from "./Suggestions.tsx";
 import { permissions, placeholder, words } from "./text.ts";
 import { useVoice } from "./Voice.tsx";
@@ -239,7 +230,6 @@ function TaskComposer({
         : undefined,
     });
   };
-  const scene = isNew || taskId === "done" ? mockScene(client) : undefined;
   const close = () => setMenu(undefined);
   function chooseDir(path?: string) {
     setLocalDir(path);
@@ -287,31 +277,27 @@ function TaskComposer({
   }, [draft]);
   useLayoutEffect(() => {
     if (initialText) draft.seed(currentRoute(), initialText);
-    if (isNew && !draft.get().place && (scene === "multi" || scene === "wtp")) {
-      draft.patch({ place: "copy", multi: scene === "multi" ? ["codex", "claude"] : undefined });
-      if (scene === "multi") draft.seed(currentRoute(), words.multiExample);
-    }
     const el = input.current,
       d = draft.get();
     if (el) {
       el.setSelectionRange(d.start, d.end, d.direction);
       el.scrollTop = d.scroll;
     }
-    if (scene === "slash" && isNew) {
+    if (d.startMenu === "suggest") {
+      draft.patch({ startMenu: undefined });
       setSuggest(true);
       draft.requestFocus();
     }
-  }, [draft, initialText, scene, isNew]);
+  }, [draft, initialText]);
   useEffect(() => {
-    const button =
-      scene === "popperm"
-        ? permissionButton.current
-        : scene === "popmod" || scene === "popai" || scene === "multi"
-          ? agentButton.current
-          : null;
-    if (button && firstMockMenu(client))
-      setMenu({ type: scene === "popperm" ? "permission" : "agent", anchor: anchorOf(button) });
-  }, [scene, client]);
+    const type = draft.get().startMenu;
+    if (type !== "agent" && type !== "permission") return;
+    const button = type === "permission" ? permissionButton.current : agentButton.current;
+    if (button) {
+      draft.patch({ startMenu: undefined });
+      setMenu({ type, anchor: anchorOf(button) });
+    }
+  }, [draft]);
   useEffect(() => {
     if (state.editing && queue && !queue.some((m) => m.queueId === state.editing)) {
       draft.detachEdit();
@@ -526,7 +512,15 @@ function TaskComposer({
         permission,
         mode: turnMode,
         goal: goal ? { text: goal } : undefined,
-        copy: separate ? { base } : undefined,
+        copy: separate
+          ? {
+              base,
+              setupPlanId:
+                !multi && !planning && original.setup?.dir === folder
+                  ? original.setup.planId
+                  : undefined,
+            }
+          : undefined,
       };
       if (multi) {
         const { started, failed } = await launchBatch(engine, multi, common);
@@ -899,6 +893,7 @@ function TaskComposer({
                   <Icon name="plus" />
                   {words.choose}
                 </button>
+                <ProjectActions close={close} />
                 <button type="button" className="mi" onClick={() => chooseDir()}>
                   <Icon name="msg" />
                   {words.scratch}
@@ -937,6 +932,8 @@ function TaskComposer({
                   <Icon name="spark" />
                   {words.slash}
                 </button>
+                <div className="sep" />
+                <ProjectActions close={close} />
                 <div className="sep" />
                 <button type="button" className="mi" onClick={stash}>
                   <Icon name="box" />

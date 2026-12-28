@@ -1,4 +1,5 @@
 import type { Approval, EnginePort, Entry, Task } from "@olivercode/contracts";
+import { batches, waitingItems } from "../../app/batches.ts";
 import { isWaiting } from "../../app/status.ts";
 import { type Action, once } from "../../composer/model.ts";
 import { issue } from "../settings/operations.ts";
@@ -43,6 +44,7 @@ export function boardGroups(
   selection: readonly string[],
   arranged: boolean,
 ) {
+  const grouped = batches(tasks);
   const active = [...tasks.values()].filter((task) => task.box === "active");
   const ids =
     selection.length || arranged
@@ -59,9 +61,14 @@ export function boardGroups(
     selected,
     ids,
     hidden: active.filter((task) => !selected.has(task.taskId)),
-    waiting: active.filter(isWaiting),
+    waiting: waitingItems(tasks, grouped),
     next: active.filter((task) => task.state === "queued"),
-    done: active.filter((task) => task.state === "completed" && !isWaiting(task)),
+    done: active.filter(
+      (task) =>
+        task.state === "completed" &&
+        !isWaiting(task) &&
+        !(task.batchId && grouped.get(task.batchId)?.picking),
+    ),
   };
 }
 

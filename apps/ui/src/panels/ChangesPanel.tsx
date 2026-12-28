@@ -1,4 +1,4 @@
-import type { Change, Task, Turn } from "@olivercode/contracts";
+import type { Change, GitSource, Task, Turn } from "@olivercode/contracts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
 import { useSettings } from "../app/settings.tsx";
@@ -15,6 +15,9 @@ import { text } from "../diff/text.ts";
 import { Button, Empty, Icon, IconButton, LineCount, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
+import { Compare, History } from "../pages/git/History.tsx";
+import { useRepo } from "../pages/git/shared.tsx";
+import { gitText as g, problem } from "../pages/git/text.ts";
 import { displayPath, pathKey } from "../pages/task/path.ts";
 import "./ChangesPanel.css";
 
@@ -35,7 +38,7 @@ export interface ChangesPanelProps {
   turnId?: string;
   onNotes?: SendNotes;
 }
-type Scope = "turn" | "task";
+type Scope = "turn" | "task" | GitSource;
 type Layout = "unified" | "split";
 type Dialog = { type: "undo"; path?: string } | { type: "redo" };
 type Review = ReturnType<typeof useReview>;
@@ -91,10 +94,18 @@ function Body({
   const { settings } = useSettings();
   const { path } = change;
   const read = useCallback(() => api.file(path), [api, path]);
-  const { data, retry } = useResource(change.binary || change.kind === "renamed" ? null : read);
+  const { data, retry, error } = useResource(
+    change.binary || change.kind === "renamed" ? null : read,
+  );
   if (change.kind === "renamed") return <Empty>{text.renamed}</Empty>;
-  if (change.binary) return <Empty>{text.binary}</Empty>;
-  if (data === null) return <Problem message={text.cannotReadFile} retry={retry} />;
+  if (change.binary || data?.change.binary) return <Empty>{text.binary}</Empty>;
+  if (data === null)
+    return (
+      <Problem
+        message={typeof scope === "object" ? problem(error) : text.cannotReadFile}
+        retry={retry}
+      />
+    );
   if (!data)
     return (
       <div role="status" className="oc-reading">
@@ -115,16 +126,19 @@ function Body({
       colorblind={settings.diff.colors === "colorblind"}
       wrap={settings.wrapCode || layout === "split"}
       search={nameMatches(change, search) ? "" : search}
-      onComment={(line) =>
-        review.start({
-          taskId,
-          turnId,
-          scope,
-          path,
-          number: line.number,
-          side: line.side,
-          lineText: line.text,
-        })
+      onComment={
+        typeof scope === "object"
+          ? undefined
+          : (line) =>
+              review.start({
+                taskId,
+                turnId,
+                scope,
+                path,
+                number: line.number,
+                side: line.side,
+                lineText: line.text,
+              })
       }
       comment={
         draft?.path === path
@@ -140,12 +154,16 @@ function Body({
 }
 
 function ScopeMenu({
+  git,
+  history,
   scope,
   setScope,
   ignore,
   setIgnore,
 }: {
   scope: Scope;
+  git: boolean;
+  history: () => void;
   setScope: (v: Scope) => void;
   ignore: boolean;
   setIgnore: (v: boolean) => void;
@@ -160,7 +178,11 @@ function ScopeMenu({
         aria-haspopup="dialog"
         onClick={(e) => setAnchor(anchorOf(e.currentTarget))}
       >
-        {text[scope]}
+        {typeof scope === "object"
+          ? scope.kind === "commit"
+            ? g.single
+            : g[scope.kind]
+          : text[scope]}
         <Icon name="cd" size="xs" />
       </button>
       {anchor && (
@@ -186,6 +208,24 @@ function ScopeMenu({
               {s === scope && <Icon name="check" size="s" />}
             </button>
           ))}
+          {git &&
+            (["working", "main", "commit"] as const).map((s) => (
+              <button
+                type="button"
+                className="mi"
+                key={s}
+                aria-pressed={typeof scope === "object" && scope.kind === s}
+                onClick={() => {
+                  setAnchor(undefined);
+                  if (s === "commit") history();
+                  else setScope(s === "main" ? { kind: s, includeWorking: true } : { kind: s });
+                }}
+              >
+                {s === "commit" ? g.single : g[s]}
+                <span className="sp" />
+                {typeof scope === "object" && scope.kind === s && <Icon name="check" size="s" />}
+              </button>
+            ))}
           <div className="sep" />
           <button
             type="button"
@@ -213,7 +253,10 @@ function Panel({
   turn,
 }: ChangesPanelProps & { turn?: Turn }) {
   const { taskId, projectDir } = task;
-  const { engine } = useClient();
+  const { engine, git } = useClient();
+  const statusGit = useRepo(task.workDir, task.state);
+  const repo = statusGit.data?.kind === "git" ? statusGit.data : undefined;
+  const [history, setHistory] = useState(false);
   const { settings } = useSettings();
   const [scope, setScope] = useState<Scope>("turn");
   const [layout, setLayout] = useState<Layout>();
@@ -227,15 +270,31 @@ function Panel({
   const listRef = useRef<HTMLDivElement>(null);
   const findButton = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  const whole = scope === "task";
+  const source = typeof scope === "object" ? scope : undefined;
+  const whole = scope !== "turn";
+  function choose(value: Scope) {
+    setScope(value);
+    setPage(0);
+    setTarget(undefined);
+    setSearchOpen(new Map());
+    setHistory(false);
+    listRef.current?.scrollTo(0, 0);
+  }
   const review = useReview(engine, JSON.stringify([taskId, turnId, scope]));
   const status = useRestoreStatus(projectDir);
   const blocked = isBusy(task) || task.folderMissing || status.blocked;
   const api = useMemo(
-    () => queries(engine, taskId, turnId, whole),
-    [engine, taskId, turnId, whole],
+    () =>
+      queries(
+        engine,
+        taskId,
+        turnId,
+        whole,
+        source ? { api: git, workDir: task.workDir, source } : undefined,
+      ),
+    [engine, taskId, turnId, whole, git, task.workDir, source],
   );
-  const result = useResource(api.list);
+  const result = useResource(api.list, source ? repo?.checkedAt : undefined);
   const changes = result.data?.changes;
   const preview = useResource(
     !whole && !blocked && changes?.length ? api.preview : null,
@@ -347,7 +406,7 @@ function Panel({
                 candidate?.modified && <span className="t12 am">{text.modified}</span>
               ))}
             <span className="sp" />
-            <LineCount added={change.additions ?? 0} removed={change.deletions ?? 0} />
+            {!source && <LineCount added={change.additions ?? 0} removed={change.deletions ?? 0} />}
             <Squares {...change} />
           </button>
           {!whole && (
@@ -389,18 +448,16 @@ function Panel({
       <div className="tl">
         <ScopeMenu
           scope={scope}
-          setScope={(s) => {
-            setScope(s);
-            setPage(0);
-            setTarget(undefined);
-          }}
+          git={!!repo}
+          history={() => setHistory(true)}
+          setScope={choose}
           ignore={ignoreValue}
           setIgnore={setIgnore}
         />
         {!!changes?.length && (
           <>
             <span className="n k2">{text.files(active.length)}</span>
-            <LineCount added={added} removed={removed} />
+            {!source && <LineCount added={added} removed={removed} />}
           </>
         )}
         <span className="sp" />
@@ -448,6 +505,26 @@ function Panel({
           </Button>
         )}
       </div>
+      {source && (
+        <Compare
+          workDir={task.workDir}
+          root={repo?.root}
+          source={source}
+          view={result.data?.git}
+          change={choose}
+          history={() => setHistory(true)}
+          reload={result.retry}
+        />
+      )}
+      {history && (
+        <History
+          workDir={task.workDir}
+          main={repo?.main}
+          head={repo?.head}
+          choose={choose}
+          close={() => setHistory(false)}
+        />
+      )}
       {search !== undefined && (
         <div className="note oc-find">
           <Icon name="search" size="s" />
@@ -477,7 +554,10 @@ function Panel({
       <RecoveryBanner projectDir={projectDir} />
       <div className="pb" ref={listRef}>
         {result.data === null ? (
-          <Problem message={text.cannotRead} retry={result.retry} />
+          <Problem
+            message={source ? problem(result.error) : text.cannotRead}
+            retry={result.retry}
+          />
         ) : !changes ? (
           <Empty>
             <Spinner /> {text.loading}
@@ -511,7 +591,7 @@ function Panel({
         )}
         <Skipped files={skipped} cwd={task.workDir} />
       </div>
-      <Notes review={review} cwd={task.workDir} onNotes={onNotes} />
+      {!source && <Notes review={review} cwd={task.workDir} onNotes={onNotes} />}
       {dialog?.type === "undo" && (
         <UndoDialog
           task={task}

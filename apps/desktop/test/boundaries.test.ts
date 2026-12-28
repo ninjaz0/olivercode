@@ -54,6 +54,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
   assert.deepEqual(Object.keys(client).sort(), [
     "engine",
     "files",
+    "git",
     "schedules",
     "settings",
     "setup",
@@ -67,6 +68,8 @@ test("the bridge only exposes the contract and checks both directions", async ()
   await assert.rejects(client.shell.pickFolder({ extra: true } as never));
   await assert.rejects(client.shell.setBadge({ waiting: -1 }));
   await assert.rejects(client.engine.request({ type: "run" } as never));
+  await assert.rejects(client.git.status({ workDir: ".", args: ["--help"] } as never));
+  await assert.rejects(client.git.push({ force: true } as never));
   assert.equal(sent.length, 1);
   for (const method of ["__proto__", "toString", "constructor", "subscribe", "send", ""]) {
     assert.throws(() => parseCall({ service: "shell", method, input: {} }));

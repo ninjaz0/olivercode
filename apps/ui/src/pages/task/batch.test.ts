@@ -54,7 +54,7 @@ test("先给方案只读，先写记录再等人，接受命令只生效一次�
   const accept = { type: "accept_plan", entryId, taskId: "new" } as const;
   const receipt = await run(accept, "accept");
   assert.deepEqual(await run(accept, "accept"), receipt);
-  await assert.rejects(run(accept), /stale_request/);
+  await assert.rejects(run(accept), /stale_plan/);
   const after = await read("new");
   assert.equal(after.task.planReady, undefined);
   assert.equal(after.turns.length, 2);
@@ -73,6 +73,9 @@ test("另开任务执行和取消方案均保留原方案正文，停止规划�
   );
   assert.deepEqual((await read(taskId)).entries, before.entries);
   assert.equal((await read("other")).task.forkedFrom, taskId);
+  assert.equal((await read("other")).task.workDir, before.task.workDir);
+  assert.deepEqual((await read("other")).task.workspace, before.task.workspace);
+  assert.equal((await read(taskId)).task.planReady, undefined);
   await run({ type: "send", taskId, text: "再看看", mode: "plan" });
   ctx.mock.timers.tick(5);
   await run({ type: "stop", taskId });
@@ -80,7 +83,7 @@ test("另开任务执行和取消方案均保留原方案正文，停止规划�
   const second = demo();
   await second.run({ type: "dismiss_plan", taskId, entryId });
   assert.equal((await second.read(taskId)).task.planReady, undefined);
-  await assert.rejects(second.run({ type: "accept_plan", taskId, entryId }), /stale_request/);
+  await assert.rejects(second.run({ type: "accept_plan", taskId, entryId }), /stale_plan/);
 });
 test("旁边问单独限额，无快照、不进搜索、不打断原任务，删除时一起清掉", async (ctx) => {
   ctx.mock.timers.enable({ apis: ["setTimeout"] });
@@ -96,10 +99,13 @@ test("旁边问单独限额，无快照、不进搜索、不打断原任务，�
   await assert.rejects(run({ ...request, taskId: "book" }), /unsupported/);
   await run(request);
   await run({ ...request, newTaskId: "s2" });
-  await assert.rejects(run({ ...request, newTaskId: "s3" }), /side_limit/);
+  await run({ ...request, newTaskId: "s3" });
   ctx.mock.timers.tick(1);
   assert.equal((await read("s")).task.state, "running");
+  assert.equal((await read("s2")).task.state, "running");
+  assert.equal((await read("s3")).task.state, "queued");
   ctx.mock.timers.tick(1000);
+  assert.equal((await read("s3")).task.state, "running");
   assert.deepEqual(await read("form"), before);
   const c = await read("s");
   assert.equal(c.task.sideOf, "form");
@@ -178,7 +184,7 @@ test("批量副本并行，放回前处理占用与冲突，有未保存改动�
   await run({ type: "undo_put_back", taskId });
   assert.ok(!(await ask({ type: "put_back_preview", taskId })).files[0]?.same);
   await run({ type: "remove_copy", taskId, force: true });
-  await assert.rejects(run({ type: "send", taskId, text: "继续" }), /copy_missing/);
+  await assert.rejects(run({ type: "send", taskId, text: "继续" }), /copy_removed/);
 });
 test("副本不可用时拒绝另开任务，复制未完成时不能在旁边问", async (ctx) => {
   ctx.mock.timers.enable({ apis: ["setTimeout"] });
@@ -188,11 +194,66 @@ test("副本不可用时拒绝另开任务，复制未完成时不能在旁边�
     /no_space/,
   );
   await assert.rejects(full.read("failed"), /not_found/);
-  const { run } = demo();
+  const { run, read } = demo();
   await run(create);
   const side = { type: "ask_side", taskId: "new", newTaskId: "side", text: "怎么样" } as const;
-  await assert.rejects(run(side), /copy_missing/);
+  await assert.rejects(run(side), /task_busy/);
   for (let i = 0; i < 2; i++) ctx.mock.timers.tick(1000);
   await run(side);
+  assert.deepEqual((await read("side")).task.workspace, (await read("new")).task.workspace);
   await assert.rejects(run({ ...side, taskId: "side", newTaskId: "nested" }), /unsupported/);
+});
+
+test("放回前读清单不写文件，保留冲突的文件，退回只处理选中的文件", async () => {
+  const { ask, run, events } = demo("cpback");
+  const taskId = "done";
+  const preview = () => ask({ type: "put_back_preview", taskId });
+  const before = await preview();
+  assert.deepEqual(
+    before.files.filter((f) => f.conflict).map((f) => f.change.path),
+    ["样式/样式.css"],
+  );
+  assert.equal(events.length, 0);
+  const paths = before.files.filter((f) => !f.conflict).map((f) => f.change.path);
+  const request = { type: "put_back", taskId, paths } as const;
+  const receipt = await run(request, "pick");
+  const total = events.length;
+  assert.deepEqual(await run(request, "pick"), receipt);
+  assert.equal(events.length, total);
+  assert.deepEqual(
+    (await preview()).files.filter((f) => f.same).map((f) => f.change.path),
+    paths,
+  );
+  assert.equal(
+    (await ask({ type: "copies" })).copies.find((c) => c.taskId === taskId)?.unsaved,
+    true,
+  );
+  await run({ type: "undo_put_back", taskId });
+  assert.deepEqual(await preview(), before);
+});
+test("预览后新冲突和退回冲突只在明确同意覆盖后生效", async () => {
+  for (const [scene, failure, type] of [
+    ["batch", "late_conflict", "put_back"],
+    ["cpok", "undo_conflict", "undo_put_back"],
+  ] as const) {
+    const { read, run } = demo(scene, failure);
+    const taskId = scene === "batch" ? "winter-a" : "done";
+    const before = await read(taskId);
+    const r = await run({ type, taskId });
+    assert.ok(r.status === "conflict" && r.conflicts?.length);
+    assert.deepEqual(await read(taskId), before);
+    assert.equal((await run({ type, taskId, overwrite: r.conflicts })).status, "done");
+    assert.notDeepEqual((await read(taskId)).task.workspace, before.task.workspace);
+  }
+});
+test("模拟清理只移除干净的副本，保留任务和没放回的改动", async () => {
+  const { run, read, ask } = demo("s_wt");
+  await assert.rejects(run({ type: "remove_copy", taskId: "done" }), /unsaved_copy/);
+  await run({ type: "remove_copy", taskId: "clean" });
+  const { workspace } = (await read("clean")).task;
+  assert.ok(workspace.kind === "copy" && workspace.state === "removed");
+  assert.equal(
+    (await ask({ type: "copies" })).copies.some((c) => c.taskId === "clean"),
+    false,
+  );
 });

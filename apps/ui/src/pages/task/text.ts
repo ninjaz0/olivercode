@@ -1,7 +1,10 @@
 import type { Change, Skip, Step } from "@olivercode/contracts";
 import { agentName } from "../../app/agents.ts";
 
+import { t as shared } from "./shared/text.ts";
+
 export const t = {
+  ...shared,
   loading: "正在读",
   empty: "还没有对话",
   missing: "找不到这个任务",
@@ -114,7 +117,6 @@ export const t = {
   sideWaiting: "正在回答",
   sideFailed: "没能答完，请再问一次。",
   sideQuoteLimit: "选中的内容超过 4,000 字，请缩短后再试。",
-  quote: "引用",
   quoteActions: "选中文字的操作",
   branch: "从这里另开一个任务",
   branched: "来自",
@@ -133,7 +135,6 @@ export const t = {
   autoAllowed: "自动同意了",
   autoDenied: "自动拒绝了",
   answered: "已回答",
-  outOfProject: "项目外",
   actions: {
     read: "读取",
     image: "查看",
@@ -254,3 +255,45 @@ export function duration(ms: number) {
   if (seconds < 60) return t.sec(Math.round(seconds * 10) / 10);
   return `${t.min(Math.floor(seconds / 60))} ${t.sec(Math.floor(seconds) % 60)}`;
 }
+
+export const copyText = {
+  put: "放回文件夹",
+  short: "放回",
+  undo: "退回",
+  pick: "用这一份",
+  title: (name: string) => `放回「${name}」？`,
+  undoTitle: (name: string) => `退回「${name}」里的改动？`,
+  why: "原来的文件会先备份，放回后还能退回。",
+  undoWhy: "放回后你又改过这些文件。退回要一起恢复，选「用备份」会替换现在的内容。",
+  changedHere: "你在文件夹里也改过",
+  mine: "留我的",
+  theirs: "用它的",
+  backup: "用备份",
+  same: "已经一样",
+  skipped: "没法放回",
+  unchanged: "单独一份，原文件夹没动",
+  again: "这一份又有改动",
+  count: (n: number) => `放回 ${n} 个文件`,
+  at: (time: string) => `已放回，${time}`,
+  placed: (name: string) => `放回「${name}」了`,
+  settled: (n: number) => (n === 1 ? "另一份收好了" : `其余 ${n} 份收好了`),
+  returned: "文件夹恢复成放回之前的样子了",
+  restored: "其余的任务也拿回来了",
+  noChange: "没有需要放回的改动",
+  remaining: "还有文件没放回",
+  retry: "再试一次",
+  failedSettle: "文件已放回，这些任务还没收好",
+  failedRestore: "文件已退回，这些任务还没拿回来",
+  busy: "有任务正在用原文件夹，等它停下后再试。",
+  taskBusy: "任务还在做或等你处理，处理完再试。",
+  folderMissing: "找不到原文件夹，请检查它是不是被移动或删除了。",
+  missing: "找不到单独这一份，它可能已被清理或移动了。",
+  trust: "请先确认信任这个文件夹。",
+  recover: "请先处理原文件夹里上次没完成的恢复。",
+  changed: "任务或文件有变化，请重新查看后再试。",
+  pending: "还没收到操作完成的确认，请先检查文件和任务状态。",
+  unsaved: "还有没放回的改动，已保留这一份。",
+  error: "没能确认操作完成，请先检查原文件夹和这一份的内容。",
+  unsafe: "有文件不能安全替换，请检查文件名、读写权限和文件夹里的链接。",
+  lateConflict: "文件夹里的内容又变了，请重新确认。",
+} as const;

@@ -1,0 +1,69 @@
+.oc-put {
+  overflow-wrap: anywhere;
+}
+.oc-put-files {
+  margin: 12px -8px 0;
+  max-height: min(300px, 45vh);
+  overflow: auto;
+}
+.oc-put-files .pk {
+  align-items: center;
+  text-align: start;
+}
+.oc-put-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.oc-put-files .pk > .cb,
+.oc-put-files .pm {
+  flex: none;
+}
+.oc-conflict {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px 6px 36px;
+  margin-top: -2px;
+}
+.oc-put .path {
+  white-space: pre-wrap;
+}
+.oc-copy-result {
+  margin: 8px 0 4px;
+  min-height: 42px;
+  flex-wrap: wrap;
+}
+.oc-copy-result > .el {
+  max-width: 70%;
+}
+.oc-copy-foot {
+  gap: 8px;
+  padding: 7px 8px 7px 14px;
+  border-top: 1px solid var(--line2);
+  flex: none;
+}
+.oc-changes:has(.oc-copy-foot) {
+  min-height: 132px;
+}
+.oc-copy-foot .btn,
+.oc-copy-result .btn {
+  flex: none;
+}
+.oc-put label.pk {
+  position: relative;
+}
+.oc-put label.pk:hover {
+  background: var(--bg3);
+}
+.oc-put label.pk input {
+  position: absolute;
+  opacity: 0;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+.oc-put label.pk:has(:focus-visible) {
+  outline: 2px solid var(--blue);
+  outline-offset: -2px;
+}

@@ -37,6 +37,9 @@ importers:
       '@olivercode/files':
         specifier: workspace:*
         version: link:../../packages/files
+      '@olivercode/git':
+        specifier: workspace:*
+        version: link:../../packages/git
       '@olivercode/schedules':
         specifier: workspace:*
         version: link:../../packages/schedules
@@ -184,6 +187,15 @@ importers:
       iconv-lite:
         specifier: 0.7.3
         version: 0.7.3
+
+  packages/git:
+    dependencies:
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@olivercode/snapshots':
+        specifier: workspace:*
+        version: link:../snapshots
 
   packages/schedules:
     dependencies:

@@ -2,6 +2,8 @@ import type { Task } from "@olivercode/contracts";
 import { useState } from "react";
 import { Button, Icon, IconButton, Segmented, Waiting } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
+import { BatchRow } from "./BatchRow.tsx";
+import { batches, waitingItems } from "./batches.ts";
 import { go, useRoute } from "./route.ts";
 import { useSettings } from "./settings.tsx";
 import { Avatar, agentIcon, MenuItems, TaskStatus, useSave } from "./shared.tsx";
@@ -10,16 +12,17 @@ import { useApp } from "./store.ts";
 import { text } from "./text.ts";
 
 export function counts(tasks: ReadonlyMap<string, Task>) {
-  const waiting: Task[] = [];
+  const grouped = batches(tasks);
+  const waiting = waitingItems(tasks, grouped);
   let running = 0,
     queued = 0,
     done = 0;
   for (const t of tasks.values()) {
     if (t.box !== "active") continue;
-    if (isWaiting(t)) waiting.push(t);
     if (t.state === "running") running++;
     if (t.state === "queued") queued++;
-    if (t.state === "completed" && !isWaiting(t)) done++;
+    if (t.state === "completed" && !isWaiting(t) && !(t.batchId && grouped.get(t.batchId)?.picking))
+      done++;
   }
   return { waiting, running, queued, done };
 }
@@ -75,7 +78,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
             }}
           />
         ) : (
-          (page === "new" || page === "task" || outsideTabs) && (
+          (page === "new" || page === "task" || page === "batch" || outsideTabs) && (
             <IconButton
               icon="side"
               label={side ? text.sideClose : text.sideOpen}
@@ -153,22 +156,26 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
           onClose={() => setAnchor(undefined)}
         >
           <MenuItems label={waitLabel}>
-            {waiting.map((task) => (
-              <button
-                type="button"
-                key={task.taskId}
-                className="row"
-                onClick={() => {
-                  setAnchor(undefined);
-                  go({ page: "task", taskId: task.taskId });
-                }}
-              >
-                <Avatar icon={agentIcon(task.agentId)} />
-                <span className="b el">{task.title || text.untitled}</span>
-                <span />
-                <TaskStatus task={task} />
-              </button>
-            ))}
+            {waiting.map((task) =>
+              "members" in task ? (
+                <BatchRow key={task.id} batch={task} close={() => setAnchor(undefined)} />
+              ) : (
+                <button
+                  type="button"
+                  key={task.taskId}
+                  className="row"
+                  onClick={() => {
+                    setAnchor(undefined);
+                    go({ page: "task", taskId: task.taskId });
+                  }}
+                >
+                  <Avatar icon={agentIcon(task.agentId)} />
+                  <span className="b el">{task.title || text.untitled}</span>
+                  <span />
+                  <TaskStatus task={task} />
+                </button>
+              ),
+            )}
             {!waiting.length && <div className="none">{waitLabel}</div>}
           </MenuItems>
         </Popover>

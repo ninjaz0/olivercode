@@ -318,7 +318,7 @@ export class Copies {
       }
     }
   }
-  private async serialized<T>(root: string, fn: () => Promise<T>) {
+  async serialized<T>(root: string, fn: () => Promise<T>) {
     const key = pathKey(root);
     const previous = this.creating.get(key);
     const next = Promise.resolve(previous).then(fn);

@@ -1,0 +1,35 @@
+.oc-batch-row .av {
+  position: relative;
+}
+.oc-batch-row .av > span {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  width: 17px;
+  height: 17px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: var(--raise);
+  box-shadow: 0 0 0 1px var(--line);
+}
+.oc-batch-row.foldable .s {
+  padding-right: 18px;
+}
+.oc-batch-toggle {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 24px;
+  height: 23px;
+  color: var(--ink3);
+  display: grid;
+  place-items: center;
+  border-radius: 7px;
+}
+.oc-batch-toggle:hover {
+  background: var(--bg3);
+}
+.oc-batch-toggle[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}

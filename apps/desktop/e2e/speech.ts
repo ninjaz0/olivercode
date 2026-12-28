@@ -39,6 +39,9 @@ async function simulated(
     { index: join(code, "ui", "index.html"), query },
   );
   const page = await opened;
+  // CI displays are only 1024 wide, where the window is clamped and the app
+  // folds its sidebar away. Fix the layout these tests navigate.
+  await page.setViewportSize({ width: 1440, height: 900 });
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   try {

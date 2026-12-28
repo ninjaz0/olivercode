@@ -4,6 +4,7 @@ import { z } from "zod";
 
 export * from "./app.ts";
 export * from "./files.ts";
+export * from "./git.ts";
 export * from "./schedules.ts";
 export * from "./service.ts";
 export * from "./settings.ts";
@@ -501,7 +502,7 @@ export const Command = z.discriminatedUnion("type", [
     mode: TurnMode.optional(),
     goal: z.strictObject({ text, maxRounds: z.int().min(1).max(50).optional() }).optional(),
     // Absent means the folder itself. `base` is a Git branch, only for folders with Git.
-    copy: z.strictObject({ base: id.optional() }).optional(),
+    copy: z.strictObject({ base: id.optional(), setupPlanId: z.uuid().optional() }).optional(),
     batchId: id.optional(),
     scheduleId: id.optional(),
     report: Report.optional(),

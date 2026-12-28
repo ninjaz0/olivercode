@@ -6,7 +6,7 @@ import { useSettings } from "../../app/settings.tsx";
 import { useApp, useStore } from "../../app/store.ts";
 import { useAction } from "../../composer/actions.ts";
 import { Composer } from "../../composer/Composer.tsx";
-import { baseName, isComposing, issue, mockScene } from "../../composer/model.ts";
+import { baseName, isComposing, issue } from "../../composer/model.ts";
 import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
@@ -83,8 +83,8 @@ function Workspace({ task }: { task: Task }) {
   const toast = useToast();
   const store = useStore();
   const { run, pending } = useAction();
-  const scene = taskId === "done" ? mockScene(client) : undefined;
   const route = useRoute();
+  const open = route.page === "task" ? route.open : undefined;
   const panel = route.page === "task" && settings.sidebar.rightOpen ? route.panel : undefined;
   const path = route.page === "task" ? route.path : undefined;
   const turn = useApp((s) =>
@@ -98,7 +98,7 @@ function Workspace({ task }: { task: Task }) {
   const web = !!url;
   const [inline, setInline] = useState<{ panel: Panel; path: string }>();
   const [rewind, setRewind] = useState<Message | undefined>(() =>
-    scene === "rewind"
+    open === "rewind"
       ? store
           .get()
           .details.get(taskId)
@@ -106,7 +106,7 @@ function Workspace({ task }: { task: Task }) {
       : undefined,
   );
   const [redo, setRedo] = useState<boolean | undefined>(() =>
-    scene === "undo" ? false : undefined,
+    open === "undo" ? false : undefined,
   );
 
   const busy =

@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const tag = "v2.56.1-1";
@@ -64,23 +64,47 @@ export async function installGit(stage: string, cache: string, out: string, plat
 
   const windows = platform === "windows-x64";
   const prefix = windows ? "ucrt64/" : "";
-  const binaries = windows
-    ? ["git.exe", "libiconv-2.dll", "libintl-8.dll", "libpcre2-8-0.dll", "zlib1.dll"]
-    : ["git"];
-  const files = binaries.map((name) => `./${prefix}bin/${name}`);
-  if (windows) {
-    files.push("./LICENSE.txt");
-    for (const lib of ["libiconv", "gettext-runtime", "pcre2", "zlib"])
-      files.push(`./ucrt64/share/licenses/${lib}/`);
-  }
+  // The HTTPS helper may be a hard link to git-remote-http. Unpack the
+  // pinned archive privately before selecting files, so tar resolves it.
   const root = join(stage, "extract");
   await mkdir(root);
-  execFileSync(system("tar"), ["-xzf", archive, ...files], { cwd: root });
-  await mkdir(out, { recursive: true });
-  await rename(join(root, prefix, "bin"), join(out, "bin"));
+  execFileSync(system("tar"), ["-xzf", archive], { cwd: root });
+  const source = join(root, prefix);
+  const bin = join(out, "bin"),
+    helpers = join(out, "libexec", "git-core");
+  await mkdir(bin, { recursive: true });
+  await mkdir(helpers, { recursive: true });
+  const exe = windows ? "git.exe" : "git";
+  await copyFile(join(source, "bin", exe), join(bin, exe));
+  for (const kind of ["http", "https"]) {
+    const name = `git-remote-${kind}${windows ? ".exe" : ""}`;
+    const file = ["libexec/git-core", "bin"]
+      .map((dir) => join(source, dir, name))
+      .find((path) => existsSync(path));
+    if (!file) throw new Error(`Git 下载包缺少 ${name}，无法通过 HTTPS 传输。`);
+    await copyFile(file, join(helpers, name));
+  }
+  // Keep the original layout for relocatable dylibs. Git for Windows uses
+  // the bundled DLLs on its private PATH, with the native certificate store.
+  for (const dir of ["bin", "lib", "libexec/git-core"]) {
+    const at = join(source, dir);
+    if (!existsSync(at)) continue;
+    for (const name of await readdir(at)) {
+      if (!/\.(?:dll|dylib)$/i.test(name)) continue;
+      await mkdir(join(out, dir), { recursive: true });
+      await copyFile(join(at, name), join(out, dir, name));
+    }
+  }
   if (windows) {
-    await rename(join(root, "ucrt64", "share", "licenses"), join(out, "licenses"));
+    await rename(join(source, "share", "licenses"), join(out, "licenses"));
     await rename(join(root, "LICENSE.txt"), join(out, "LICENSE.txt"));
+  }
+  for (const dir of [source, root]) {
+    const ca = join(dir, "etc", "ssl", "certs", "ca-bundle.crt");
+    if (existsSync(ca)) {
+      await copyFile(ca, join(out, "ca-bundle.crt"));
+      break;
+    }
   }
   await cp(join(import.meta.dirname, "Git-COPYING.txt"), join(out, "COPYING"));
   await writeFile(

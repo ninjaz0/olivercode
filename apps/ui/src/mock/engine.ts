@@ -302,7 +302,11 @@ export class MockEngine implements EnginePort {
   readonly scene: string;
   private readonly failure?: string | null;
   private readonly originals = new Map<string, Map<string, string>>();
-  private readonly putBack = new Map<string, Map<string, string | undefined>>();
+  readonly previews = new Map<string, string>();
+  private readonly putBack = new Map<
+    string,
+    Map<string, { before?: string; written?: string }>[]
+  >();
   constructor(
     scene = "",
     mac = false,
@@ -687,6 +691,131 @@ export class MockEngine implements EnginePort {
       {},
       24,
     );
+    if (
+      ["batch", "batchd", "batchs", "cpdone", "cpback", "cpok", "s_wt", "multi"].includes(scene)
+    ) {
+      Object.assign(form.task, this.copy(cafe, {}, "seed"));
+      if (scene.startsWith("batch")) {
+        const winter = (
+          taskId: string,
+          agentId: string,
+          seconds: number,
+          text: string,
+          stats: [string, number, number][],
+        ) => {
+          const title =
+            failure === "untrusted"
+              ? "<img src=x onerror=alert(1)>\u202e.txt"
+              : "给首页换一套圣诞配色";
+          const files = stats.map(([path, additions, deletions], i) => {
+            if (i === 0 && failure === "untrusted") path = title;
+            const file = patch(path, `${deletions ? "-原配色\n" : ""}+${text.split("\n")[0]}`);
+            Object.assign(file.change, { additions, deletions });
+            return file;
+          });
+          const waiting = agentId === "claude" ? failure : undefined;
+          const state =
+            waiting === "approval"
+              ? "awaiting_approval"
+              : waiting === "question"
+                ? "awaiting_answer"
+                : waiting === "failed" || waiting === "stopped" || waiting === "running"
+                  ? waiting
+                  : "completed";
+          const decision =
+            waiting === "plan"
+              ? { kind: "plan", entryId: "winter-plan", steps: [], markdown: text }
+              : waiting === "approval"
+                ? {
+                    kind: "approval",
+                    approval: {
+                      ...approval,
+                      requestId: "winter-approval",
+                      title: "要改样式文件",
+                      toolKind: "edit",
+                      command: undefined,
+                      paths: ["样式/样式.css"],
+                      options: [deny, { optionId: "once", kind: "allow_once", name: "允许一次" }],
+                    },
+                  }
+                : waiting === "question"
+                  ? { kind: "question", question: { ...question, requestId: "winter-question" } }
+                  : undefined;
+          const item = seed(
+            taskId,
+            cafe,
+            agentId,
+            title,
+            state,
+            seconds,
+            [],
+            [
+              note(title, "user"),
+              ...files.map((f) => edit(f, 3100)),
+              decision ?? note(failure === "untrusted" ? title : text),
+            ],
+            files,
+            {
+              ...this.copy(cafe, {}, "seed"),
+              batchId: "winter",
+              planReady: waiting === "plan" ? "winter-plan" : undefined,
+              pending:
+                waiting === "approval"
+                  ? "要改样式文件"
+                  : waiting === "question"
+                    ? question.message
+                    : undefined,
+              updatedAt: now,
+            },
+          );
+          if (waiting === "plan") current(item).mode = "plan";
+          if (failure !== "no_web" && state === "completed" && !item.task.planReady)
+            this.previews.set(taskId, item.task.workDir);
+          if (failure === "skipped")
+            current(item).skipped.push({ path: "原片.mp4", reason: "too_large" });
+        };
+        winter(
+          "winter-a",
+          "codex",
+          192,
+          "换成了深绿配米白，按钮是红色。\n\n- 首图背景加了很淡的雪花\n- 价目和表单只换了颜色，位置没动\n- 1 月 2 日以后想换回来，改样式最上面一行就行",
+          [
+            ["首页.html", 9, 4],
+            ["样式/样式.css", 31, 14],
+            ["图片/雪花.svg", 2, 0],
+          ],
+        );
+        winter(
+          "winter-b",
+          "claude",
+          245,
+          "用酒红和金色，整体偏暖。\n\n- 顶栏换成酒红，标题下面加了一条金线\n- 没有加图片，打开速度和原来一样",
+          [
+            ["首页.html", 5, 3],
+            ["样式/样式.css", 31, 18],
+          ],
+        );
+        if (failure === "three" || failure === "settle_partial")
+          winter("winter-c", "anti", 123, "沿用米白的页面，标题换成红色。", [["首页.html", 2, 2]]);
+      } else if (scene !== "multi") {
+        Object.assign(done.task, this.copy(cafe, {}, "seed"));
+        this.previews.set("done", done.task.workDir);
+        if (scene === "cpback")
+          this.originals.set(keyOf(cafe), new Map([["样式/样式.css", "用户的改动"]]));
+        if (scene === "cpok") {
+          this.updateCopy(done, { type: "put_back", commandId: id(), taskId: "done" });
+          if (done.task.workspace.kind === "copy")
+            done.task.workspace.putBackAt = demoEnd(now, 312);
+        }
+        if (failure === "skipped")
+          current(done).skipped.push({ path: "原片.mp4", reason: "too_large" });
+        if (scene === "s_wt")
+          seed("clean", cafe, "claude", "整理页脚", "completed", 60, [], [note("已检查")], [], {
+            ...this.copy(cafe, {}, "seed"),
+            box: "settled",
+          });
+      }
+    }
     if (scene === "undone") {
       const turn = current(done);
       turn.undone = turn.canRedo = true;
@@ -736,7 +865,11 @@ export class MockEngine implements EnginePort {
       [],
       { box: "settled" },
     );
-    if (["plan", "board", "team"].includes(scene)) {
+    if (
+      ["plan", "board", "team", "batch", "batchd", "batchs", "cpdone", "cpok", "cpback"].includes(
+        scene,
+      )
+    ) {
       const proposal = seed(
         "plan",
         folder("记账"),
@@ -963,9 +1096,23 @@ export class MockEngine implements EnginePort {
       },
     };
   }
+  private updateWorkspace(c: Conversation, workspace: Task["workspace"]) {
+    for (const item of this.conversations.values())
+      if (item.task.workDir === c.task.workDir)
+        this.task(item, {
+          workspace,
+          folderMissing:
+            this.project(item.task.projectDir).missing ||
+            (workspace.kind === "copy" && workspace.state === "missing"),
+        });
+  }
   private changed(c: Conversation) {
+    const turns = [...this.conversations.values()]
+      .filter((x) => x.task.workDir === c.task.workDir && !x.task.sideOf)
+      .flatMap((x) => x.turns)
+      .sort((a, b) => a.startedAt - b.startedAt);
     return new Map(
-      c.turns.flatMap((t) =>
+      turns.flatMap((t) =>
         (this.files.get(t.turnId) ?? [])
           .filter((f) => !t.undonePaths.includes(f.change.path))
           .map((f) => [f.change.path, f] as const),
@@ -974,12 +1121,27 @@ export class MockEngine implements EnginePort {
   }
   private preview(c: Conversation): Extract<Response, { type: "put_back_preview" }> {
     const { workspace, projectDir } = c.task;
+    if (this.failure === "folder_missing" || this.project(projectDir).missing)
+      throw new Error("folder_missing");
+    if (workspace.kind === "copy" && workspace.state === "removed") throw new Error("copy_removed");
+    if (
+      workspace.kind === "copy" &&
+      (this.failure === "copy_missing" || workspace.state === "missing")
+    ) {
+      if (workspace.state !== "missing")
+        this.updateWorkspace(c, { ...workspace, state: "missing" });
+      throw new Error("invalid_copy");
+    }
     if (workspace.kind !== "copy" || workspace.state !== "ready") throw new Error("copy_missing");
     const original = this.originals.get(keyOf(projectDir));
     const files = Array.from(this.changed(c).values(), ({ change, after }) => {
       const value = original?.get(change.path);
       const same = value !== undefined && value === after;
-      const conflict = !same && (value !== undefined || this.failure === "conflict");
+      const prior = this.putBack
+        .get(c.task.workDir)
+        ?.findLast((m) => m.has(change.path))
+        ?.get(change.path);
+      const conflict = !same && (value !== prior?.written || this.failure === "conflict");
       return { change, conflict, same };
     });
     return { type: "put_back_preview", files, skipped: c.turns.flatMap((t) => t.skipped) };
@@ -988,48 +1150,76 @@ export class MockEngine implements EnginePort {
     c: Conversation,
     cmd: Extract<Command, { type: "put_back" | "undo_put_back" | "remove_copy" }>,
   ) {
-    const { workspace, projectDir, taskId } = c.task;
-    if (workspace.kind !== "copy" || c.task.sideOf) throw new Error("unsupported");
-    if (busy(c.task.state)) throw new Error("task_busy");
-    const { files } = this.preview(c);
+    const { workspace, projectDir, workDir, taskId } = c.task;
+    if (workspace.kind !== "copy" || c.task.sideOf) throw new Error("not_a_copy");
+    if (busy(c.task.state) || this.ahead(workDir, taskId)) throw new Error("project_busy");
+    if (this.failure === cmd.type) throw new Error("io_error");
+    if (cmd.type === "remove_copy" && workspace.state === "removed") return this.receipt(cmd);
+    if (!this.project(projectDir).trusted) throw new Error("untrusted_project");
+    if (this.project(projectDir).missing || this.failure === "folder_missing")
+      throw new Error("folder_missing");
+    if (
+      cmd.type !== "remove_copy" &&
+      (this.ahead(projectDir, taskId) ||
+        (this.failure === "project_busy" &&
+          (this.scene !== "cpok" || cmd.type === "undo_put_back")))
+    )
+      throw new Error("project_busy");
+    this.receipt(cmd, "accepted");
+    const { files, skipped } =
+      cmd.type === "undo_put_back" ? { files: [], skipped: [] } : this.preview(c);
     if (cmd.type === "remove_copy") {
-      if (!cmd.force && files.some((f) => !f.same)) throw new Error("unsaved_copy");
-      this.task(c, { workspace: { ...workspace, state: "removed", canUndoPutBack: false } });
-      this.putBack.delete(taskId);
+      if (!cmd.force && (skipped.length || files.some((f) => !f.same)))
+        throw new Error("unsaved_copy");
+      this.updateWorkspace(c, { ...workspace, state: "removed" });
       return this.receipt(cmd);
     }
-    if (!this.project(projectDir).trusted) throw new Error("untrusted_project");
-    if (this.ahead(projectDir, taskId)) throw new Error("project_busy");
     const key = keyOf(projectDir);
     const original = this.originals.get(key) ?? new Map<string, string>();
     const changes = this.changed(c);
     const undo = cmd.type === "undo_put_back";
-    const previous = this.putBack.get(taskId);
-    if (undo && !previous) throw new Error("invalid_transition");
+    const stack = this.putBack.get(workDir) ?? [];
+    const previous = stack.at(-1);
+    if (undo && !previous) throw new Error("no_put_back");
+    const selection = cmd.type === "put_back" ? (cmd.paths ?? files.map((f) => f.change.path)) : [];
     const paths = undo
       ? [...required(previous).keys()]
-      : (cmd.paths ?? files.filter((f) => !f.same).map((f) => f.change.path));
+      : selection.filter((path) => !files.some((f) => f.change.path === path && f.same));
     if (!paths.length || (!undo && paths.some((p) => !changes.has(p))))
       throw new Error("invalid_selection");
     const conflicts = paths.filter(
       (path) =>
         !cmd.overwrite?.includes(path) &&
         (undo
-          ? original.get(path) !== changes.get(path)?.after
-          : files.some((f) => f.change.path === path && f.conflict)),
+          ? original.get(path) !== previous?.get(path)?.written || this.failure === "undo_conflict"
+          : files.some((f) => f.change.path === path && f.conflict) ||
+            (this.failure === "late_conflict" && path === paths[0])),
     );
     if (conflicts.length) return this.receipt(cmd, "conflict", { conflicts });
-    this.receipt(cmd, "accepted");
-    if (undo) this.putBack.delete(taskId);
-    else this.putBack.set(taskId, new Map(paths.map((path) => [path, original.get(path)])));
+    if (undo) stack.pop();
+    else
+      stack.push(
+        new Map(
+          paths.map((path) => [
+            path,
+            { before: original.get(path), written: changes.get(path)?.after },
+          ]),
+        ),
+      );
+    this.putBack.set(workDir, stack);
     for (const path of paths) {
-      const content = undo ? previous?.get(path) : changes.get(path)?.after;
+      const content = undo ? previous?.get(path)?.before : changes.get(path)?.after;
       if (content === undefined) original.delete(path);
       else original.set(path, content);
     }
     this.originals.set(key, original);
-    this.task(c, {
-      workspace: { ...workspace, putBackAt: undo ? undefined : Date.now(), canUndoPutBack: !undo },
+    this.updateWorkspace(c, {
+      ...workspace,
+      putBackAt:
+        !undo && files.every((f) => selection.includes(f.change.path)) && !skipped.length
+          ? Date.now()
+          : undefined,
+      canUndoPutBack: stack.length > 0,
     });
     return this.receipt(cmd);
   }
@@ -1056,25 +1246,48 @@ export class MockEngine implements EnginePort {
         return this.options(q.projectDir);
       case "put_back_preview":
         return this.preview(this.conversation(q.taskId));
-      case "copies":
+      case "copies": {
+        const seen = new Set<string>();
         return {
           type,
           copies: Array.from(this.conversations.values()).flatMap((c) => {
             const { taskId, projectDir, workDir, workspace, updatedAt, sideOf } = c.task;
-            if (sideOf || workspace.kind !== "copy" || workspace.state !== "ready") return [];
+            if (
+              sideOf ||
+              workspace.kind !== "copy" ||
+              workspace.state === "removed" ||
+              seen.has(workDir)
+            )
+              return [];
+            seen.add(workDir);
             return [
               {
                 taskId,
                 projectDir,
                 workDir,
                 method: workspace.method,
-                bytes: 1280000,
+                bytes:
+                  this.failure === "unknown_size" ||
+                  workspace.state !== "ready" ||
+                  this.failure === "copy_missing" ||
+                  this.failure === "folder_missing"
+                    ? undefined
+                    : taskId === "clean"
+                      ? 134217728
+                      : 1280000,
                 lastUsedAt: updatedAt,
-                unsaved: this.preview(c).files.some((f) => !f.same),
+                unsaved:
+                  workspace.state !== "ready" ||
+                  this.failure === "folder_missing" ||
+                  this.failure === "copy_missing" ||
+                  this.project(projectDir).missing ||
+                  c.turns.some((t) => t.skipped.length > 0) ||
+                  this.preview(c).files.some((f) => !f.same),
               },
             ];
           }),
         };
+      }
       case "agents":
         return { type, agents: [...this.agents.values()] };
       case "groups":
@@ -1406,6 +1619,7 @@ export class MockEngine implements EnginePort {
       this.entry(c, { kind: "divider", divider: "context_compacted" });
     this.move(c, state);
     if (intent) this.receipt(intent);
+    if (task.sideOf) this.scheduleSides();
     const queued = c.queue.find((m) => !m.paused);
     if (queued && !advance) this.deliver(c, queued.queueId);
     else if (
@@ -1427,6 +1641,23 @@ export class MockEngine implements EnginePort {
         if (ahead) this.task(candidate, { waitingFor: ahead.task.taskId });
         else this.play(candidate, this.work(candidate));
       }
+  }
+  private scheduleSides() {
+    const sides = [...this.conversations.values()].filter((c) => c.task.sideOf);
+    const occupied = (c: Conversation) => active(c.task.state) || this.jobs.has(c.task.taskId);
+    let slots = 2 - sides.filter(occupied).length;
+    for (const c of sides) {
+      if (!slots) break;
+      if (c.task.state !== "queued" || occupied(c)) continue;
+      this.play(c, this.work(c));
+      slots--;
+    }
+  }
+  private checkWorkspace(task: Task) {
+    if (task.workspace.kind !== "copy") return;
+    if (task.workspace.state === "preparing") throw new Error("task_busy");
+    if (task.workspace.state === "removed") throw new Error("copy_removed");
+    if (task.workspace.state === "missing") throw new Error("invalid_copy");
   }
   private ahead(dir: string, except: string) {
     return Array.from(this.conversations.values()).find(
@@ -1463,16 +1694,9 @@ export class MockEngine implements EnginePort {
     if (cmd.type === "create" && cmd.batchId && this.failure === agentId)
       throw new Error("startup_timeout");
     const sideOf = patch.sideOf ?? old?.task.sideOf;
-    if (sideOf) {
-      if (mode === "plan" || !a.status.capabilities.readOnly) throw new Error("unsupported");
-      if (
-        Array.from(this.conversations.values()).filter((c) => c.task.sideOf && busy(c.task.state))
-          .length >= 2
-      )
-        throw new Error("side_limit");
-    }
-    if (old?.task.workspace.kind === "copy" && old.task.workspace.state !== "ready")
-      throw new Error("copy_missing");
+    if (sideOf && (mode === "plan" || !a.status.capabilities.readOnly))
+      throw new Error("unsupported");
+    if (old) this.checkWorkspace(old.task);
     const settings = { ...old?.task.settings, ...("settings" in cmd ? cmd.settings : undefined) };
     const configOptions = configured(a.status.configOptions, settings);
     if (cmd.type === "compact" && !a.status.capabilities.compact) throw new Error("unsupported");
@@ -1532,6 +1756,8 @@ export class MockEngine implements EnginePort {
     });
     if (task.permission === "auto" && !a.status.capabilities.autoReview)
       throw new Error("unsupported_permission");
+    if (intent.type === "accept_plan" && intent.newTaskId)
+      this.task(this.conversation(intent.taskId), { planReady: undefined, unread: false });
     const c = old ?? { task, turns: [], entries: [], queue: [] };
     c.task = task;
     c.turns.push({ ...baseTurn(task), mode, goalRound });
@@ -1549,7 +1775,8 @@ export class MockEngine implements EnginePort {
       attachments: "attachments" in cmd ? cmd.attachments : undefined,
     });
     const r = this.receipt(intent, "accepted");
-    if (!ahead) this.play(c, this.work(c));
+    if (sideOf) this.scheduleSides();
+    else if (!ahead) this.play(c, this.work(c));
     else if (ahead.task.state === "running" && !this.jobs.has(ahead.task.taskId))
       this.play(ahead, this.work(ahead));
     return r;
@@ -1787,6 +2014,7 @@ export class MockEngine implements EnginePort {
   private branch(c: Conversation, cmd: Extract<Command, { type: "branch" }>) {
     const { task: t } = c;
     if (t.sideOf) throw new Error("unsupported");
+    if (!cmd.copy) this.checkWorkspace(t);
     if (this.conversations.has(cmd.newTaskId)) throw new Error("invalid_transition");
     const end = cmd.entryId
       ? c.entries.findIndex((e) => e.entryId === cmd.entryId)
@@ -1807,7 +2035,8 @@ export class MockEngine implements EnginePort {
       title: `${t.title}（另一份）`,
       forkedFrom: t.taskId,
       projectDir: t.projectDir,
-      workDir: t.projectDir,
+      workDir: t.workDir,
+      workspace: t.workspace,
       ...(cmd.copy ? this.copy(t.projectDir, cmd.copy, "ready") : {}),
     });
     const entries = c.entries
@@ -1843,13 +2072,14 @@ export class MockEngine implements EnginePort {
       entry.removed ||
       !entry.markdown?.trim()
     )
-      throw new Error("stale_request");
+      throw new Error("stale_plan");
     if (cmd.type === "dismiss_plan") {
       this.task(c, { planReady: undefined, progress: undefined });
       return this.receipt(cmd);
     }
-    const text = "照这个方案做。";
-    const permission = cmd.permission ?? t.permission;
+    this.checkWorkspace(t);
+    const text = `请按以下已经同意的方案执行。\n\n${entry.markdown}`;
+    const permission = cmd.permission ?? (cmd.newTaskId ? "ask" : t.permission);
     if (!cmd.newTaskId)
       return this.start(
         { type: "send", taskId: t.taskId, text, commandId: cmd.commandId },
@@ -1857,7 +2087,7 @@ export class MockEngine implements EnginePort {
         cmd,
         { permission },
       );
-    const receipt = this.start(
+    return this.start(
       {
         type: "create",
         taskId: cmd.newTaskId,
@@ -1866,17 +2096,14 @@ export class MockEngine implements EnginePort {
         settings: t.settings,
         modelId: t.modelId,
         title: `${t.title}（另一份）`,
-        text: `${text}\n${entry.markdown}`,
+        text,
         commandId: cmd.commandId,
         permission,
-        copy: {},
       },
       undefined,
       cmd,
-      { forkedFrom: t.taskId },
+      { forkedFrom: t.taskId, workDir: t.workDir, workspace: t.workspace },
     );
-    this.task(c, { planReady: undefined, progress: undefined });
-    return receipt;
   }
   private execute(cmd: Exclude<Command, { type: "login" }>): Receipt {
     switch (cmd.type) {
@@ -1894,8 +2121,7 @@ export class MockEngine implements EnginePort {
         if (task.sideOf || !this.agent(task.agentId).status.capabilities.readOnly)
           throw new Error("unsupported");
         if (task.box === "archived") throw new Error("archived");
-        if (task.workspace.kind === "copy" && task.workspace.state !== "ready")
-          throw new Error("copy_missing");
+        this.checkWorkspace(task);
         return this.start(
           {
             type: "create",
@@ -1908,7 +2134,7 @@ export class MockEngine implements EnginePort {
           },
           undefined,
           cmd,
-          { sideOf: task.taskId, workDir: task.workDir },
+          { sideOf: task.taskId, workDir: task.workDir, workspace: task.workspace },
         );
       }
       case "accept_plan":
@@ -1992,6 +2218,13 @@ export class MockEngine implements EnginePort {
         this.task(c, { groupId: cmd.groupId ?? undefined });
         break;
       case "set_box":
+        if (
+          (cmd.box === "settled" &&
+            (this.failure === "settle" ||
+              (this.failure === "settle_partial" && task.taskId === "winter-c"))) ||
+          (cmd.box === "active" && this.failure === "restore")
+        )
+          throw new Error("io_error");
         this.task(c, { box: cmd.box, wakeAt: cmd.wakeAt, wakeOnQuota: cmd.wakeOnQuota ?? false });
         break;
       case "set_auto_resume":
@@ -2009,6 +2242,7 @@ export class MockEngine implements EnginePort {
           }
         this.conversations.delete(task.taskId);
         this.publish({ type: "task_deleted", taskId: task.taskId });
+        this.scheduleSides();
         break;
       }
       case "relocate": {
@@ -2160,9 +2394,17 @@ export class MockEngine implements EnginePort {
     const prior = this.receipts.get(cmd.commandId);
     if (prior && JSON.stringify(prior.command) !== JSON.stringify(cmd))
       throw new Error("command_id_reused");
-    return structuredClone(
-      prior?.receipt ?? (cmd.type === "login" ? await this.login(cmd) : this.execute(cmd)),
-    );
+    if (prior) return structuredClone(prior.receipt);
+    if (cmd.type === "put_back" || cmd.type === "undo_put_back" || cmd.type === "remove_copy") {
+      try {
+        return structuredClone(this.execute(cmd));
+      } catch (e) {
+        return structuredClone(
+          this.receipt(cmd, "failed", { error: e instanceof Error ? e.message : "io_error" }),
+        );
+      }
+    }
+    return structuredClone(cmd.type === "login" ? await this.login(cmd) : this.execute(cmd));
   }
 }
 function progress(steps: Step[]) {

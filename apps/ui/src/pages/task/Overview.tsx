@@ -26,6 +26,8 @@ import {
 } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import { useToast } from "../../kit/overlay.tsx";
+import { GitFooter } from "../git/Branch.tsx";
+import { CopyControl } from "./CopyActions.tsx";
 import { MiniTerminal, openPanel, PanelBody } from "./integrations.tsx";
 import { PathLabel } from "./PathLabel.tsx";
 import { displayPath, relativeLabel } from "./path.ts";
@@ -262,6 +264,12 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
             )}
           </div>
         )}
+        <CopyControl task={task} where="foot" />
+        <GitFooter
+          task={task}
+          key={task.taskId}
+          showChanges={count || changes.length || skipped.length ? undefined : () => open()}
+        />
       </section>
       <MiniTerminal task={task} />
     </>

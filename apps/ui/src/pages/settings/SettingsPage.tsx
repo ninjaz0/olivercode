@@ -2,7 +2,6 @@ import { Fragment, useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go, useRoute } from "../../app/route.ts";
 import { useApp } from "../../app/store.ts";
-import { mockScene } from "../../composer/model.ts";
 import { errorCode } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
@@ -10,11 +9,12 @@ import { useAiResults } from "./AiSearch.tsx";
 import { AiSettings, ImportDialog } from "./ai";
 import { Confirm, type Confirmation } from "./Confirm.tsx";
 import { group, toggle } from "./Controls.tsx";
+import { useCopyGroups } from "./Copies.tsx";
 import { type Catalog, navigation, type SettingRow, search, sectionOf } from "./catalog.ts";
 import { useManagement } from "./Management.tsx";
 import { type Ask, usePreferenceGroups } from "./Preferences.tsx";
 import { useProjectGroups } from "./Projects.tsx";
-import { sections, shared, words as w } from "./text.ts";
+import { copySettings, sections, shared, words as w } from "./text.ts";
 import { useAction, usePreferences, useRead } from "./useAction.ts";
 import { useVoiceGroups } from "./voice";
 import "./settings.css";
@@ -60,17 +60,11 @@ function useAIMode(active: boolean) {
 
 export default function SettingsPage() {
   const route = useRoute();
-  const scene = mockScene(useClient());
-  const [initial] = useState(route);
-  const requested = route.page === "settings" ? route.section : undefined;
-  const section =
-    route === initial && requested === "ai" && (scene === "saic" || scene === "addai")
-      ? scene
-      : requested;
+  const section = route.page === "settings" ? route.section : undefined;
   const key = sectionOf(section);
   const [searchBox, setSearchBox] = useState(() => ({
     route,
-    value: section === "sfind" || (section === "find" && scene === "sfind") ? w.sampleQuery : "",
+    value: section === "sfind" ? w.sampleQuery : "",
   }));
   const input = searchBox.route === route ? searchBox.value : "";
   const setInput = (value: string) => setSearchBox({ route, value });
@@ -98,7 +92,8 @@ export default function SettingsPage() {
     space: management.space,
     trusted: projects.trusted,
   });
-  const busy = saving || management.busy;
+  const copies = useCopyGroups(preferences, ask, tasks, key === "wt" || !!query);
+  const busy = saving || management.busy || copies.busy;
   const mode = useAIMode(key === "ai" || !!query);
   const open = (section: string) => {
     setInput("");
@@ -106,6 +101,7 @@ export default function SettingsPage() {
   };
   const catalog: Catalog = {
     ...groups,
+    wt: copies.groups,
     voice: useVoiceGroups(preferences, key === "voice" || !!query),
     proj: projects.proj,
     arc: management.arc,
@@ -217,6 +213,11 @@ export default function SettingsPage() {
                 }}
               >
                 <h2>{query ? w.searchTitle(query) : sections[key]}</h2>
+                {!query && key === "wt" && (
+                  <p className="k2" style={{ margin: "-8px 0 14px" }}>
+                    {copySettings.intro}
+                  </p>
+                )}
                 {query ? (
                   matches.length ? (
                     matches.map((match) => (

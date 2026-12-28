@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { lstat, realpath } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import {
   type AppSettings,
   type Handlers,
@@ -402,6 +402,11 @@ export function attachBridge(options: Options) {
       }
     }
     const grants: Grants = {};
+    if (call.service === "git" && (call.method === "clone" || call.method === "create")) {
+      const { parent } = call.input as { parent: string };
+      if (!folders.has(parent)) throw new ServiceError("folder_not_selected");
+      grants.folder = parent;
+    }
     if (call.service === "engine") {
       const input = call.input as Request;
       if ("attachments" in input) {
@@ -433,6 +438,15 @@ export function attachBridge(options: Options) {
     if (call.service === "tools") await tools(call);
     if (!options.accepting()) throw new ServiceError("engine_unavailable");
     const result = await host.call(call, grants);
+    if (call.service === "git" && grants.folder) {
+      const { projectDir } = result as { projectDir: string };
+      if (
+        dirname(projectDir) !== grants.folder ||
+        (await selectedFolder(projectDir, dataDir)) !== projectDir
+      )
+        throw new ServiceError("folder_changed");
+      folders.add(projectDir);
+    }
     if (grants.folder && (call.input as Request).type === "trust") {
       folders.delete(grants.folder);
       scratch.delete(grants.folder);

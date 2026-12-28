@@ -7,6 +7,7 @@
     "@olivercode/contracts": "workspace:*",
     "@olivercode/engine": "workspace:*",
     "@olivercode/files": "workspace:*",
+    "@olivercode/git": "workspace:*",
     "@olivercode/schedules": "workspace:*",
     "@olivercode/setup": "workspace:*",
     "@olivercode/snapshots": "workspace:*",

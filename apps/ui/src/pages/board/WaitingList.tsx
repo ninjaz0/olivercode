@@ -1,5 +1,6 @@
 import type { Task } from "@olivercode/contracts";
 import { memo, useRef } from "react";
+import { BatchRow } from "../../app/BatchRow.tsx";
 import { go, useRoute } from "../../app/route.ts";
 import { TaskTime } from "../../app/shared.tsx";
 import { isWaiting } from "../../app/status.ts";
@@ -24,7 +25,7 @@ interface TodoProps {
   restore?: (id: string) => void;
   saving: boolean;
 }
-const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
+export const Todo = memo(function Todo({ task, restore, saving }: TodoProps) {
   const { detail, failed, retry } = useConversation(task.taskId);
   const { blocked } = useRestoreStatus(task.projectDir);
   const plan = proposal(task, detail?.entries);
@@ -151,14 +152,18 @@ export function WaitingList({
         </div>
       )}
       <div className="pb">
-        {waiting.map((task) => (
-          <Todo
-            key={task.taskId}
-            task={task}
-            restore={selected.has(task.taskId) ? undefined : add}
-            saving={saving}
-          />
-        ))}
+        {waiting.map((task) =>
+          "members" in task ? (
+            <BatchRow key={task.id} batch={task} />
+          ) : (
+            <Todo
+              key={task.taskId}
+              task={task}
+              restore={selected.has(task.taskId) ? undefined : add}
+              saving={saving}
+            />
+          ),
+        )}
         {!waiting.length && <Empty>{t.nothing}</Empty>}
       </div>
       <div className="board-lists">

@@ -21,9 +21,14 @@ export class Resumes {
     const tasks = new Map(this.ledger.db.all("tasks").map((t) => [t.taskId, t]));
     const running: [string, string][] = [];
     const queued: [string, string][] = [];
-    for (const { turn } of this.ledger.db.all("turns")) {
+    for (const { turn, plan } of this.ledger.db.all("turns")) {
       const task = tasks.get(turn.taskId);
       if (!task || task.turnId !== turn.turnId || task.sideOf) continue;
+      // Approval of a preparation command is one-shot and held in memory.
+      const command = plan.commandId
+        ? this.ledger.db.get("commands", plan.commandId)?.command
+        : undefined;
+      if (command?.type === "create" && command.copy?.setupPlanId) continue;
       if (active(task.state)) running.push([task.taskId, task.turnId]);
       else if (task.state === "queued") queued.push([task.taskId, task.turnId]);
     }

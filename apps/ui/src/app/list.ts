@@ -1,4 +1,5 @@
 import type { AppSettings, Task } from "@olivercode/contracts";
+import { type Batch, batches } from "./batches.ts";
 import { isWaiting } from "./status.ts";
 import type { AppState } from "./store.ts";
 import { text } from "./text.ts";
@@ -47,6 +48,7 @@ type Heading = {
   title: string;
   length: number;
   icon?: "folder" | "list";
+  batch?: Batch;
   fold?: "settled" | "snoozed";
   path?: string;
 };
@@ -60,6 +62,7 @@ export function taskList(
 ) {
   const { group, hiddenFolders } = sidebar;
   const hidden = new Set(hiddenFolders.map(pathKey));
+  const grouped = batches(lists.tasks);
   const sections = new Map<string, Task[]>();
   const rows: ListItem[] = [];
   const paths = new Map<string, string>();
@@ -67,6 +70,8 @@ export function taskList(
     for (const f of folders(lists, manual)) paths.set(pathKey(f.path), f.path);
   for (const t of lists.tasks.values()) {
     if (t.box === "archived" || hidden.has(pathKey(t.projectDir))) continue;
+    const batch = t.box === "active" && t.batchId ? grouped.get(t.batchId) : undefined;
+    if (batch && batch.first !== t) continue;
     let key: string = t.box;
     if (t.box === "active") {
       if (group === "folder") {
@@ -74,6 +79,14 @@ export function taskList(
         if (!paths.has(pathKey(t.projectDir))) paths.set(pathKey(t.projectDir), t.projectDir);
       } else if (group === "group")
         key = t.groupId && lists.groups.has(t.groupId) ? `group-${t.groupId}` : "other";
+      else if (batch)
+        key = batch.waiting
+          ? "waiting"
+          : batch.running
+            ? "doing"
+            : batch.finished === batch.members.length
+              ? "completed"
+              : "stopped";
       else
         key = t.pinned
           ? "pinned"
@@ -100,9 +113,18 @@ export function taskList(
     if (!tasks) return;
     rows.push({ key, title, length: tasks.length, ...options });
     if (options.fold && !expanded.has(options.fold)) return;
-    rows.push(
-      ...tasks.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt),
-    );
+    for (const task of tasks.sort(
+      (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt,
+    )) {
+      const batch = task.box === "active" && task.batchId ? grouped.get(task.batchId) : undefined;
+      if (!batch) {
+        rows.push(task);
+        continue;
+      }
+      const key = `batch-${batch.id}`;
+      rows.push({ key, title: task.title, length: batch.members.length, batch });
+      if (expanded.has(key)) rows.push(...batch.members);
+    }
   }
   if (group === "progress") {
     for (const key of ["pinned", "waiting", "doing", "stopped", "completed"] as const)

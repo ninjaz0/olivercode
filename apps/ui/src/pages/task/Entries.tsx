@@ -9,6 +9,7 @@ import { useAction } from "../../composer/actions.ts";
 import { DiffView } from "../../diff/DiffView.tsx";
 import { Button, Done, Icon, IconButton, LineCount, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import { CopyControl, canPut } from "./CopyActions.tsx";
 import { openPanel } from "./integrations.tsx";
 import { responseLabel, stepLabel } from "./label.ts";
 import { MarkdownText, useCopy } from "./MarkdownText.tsx";
@@ -400,6 +401,7 @@ export function Progress({ progress }: { progress: SnapshotProgress }) {
     </div>
   );
 }
+
 export interface FinishActions {
   restore: (redo: boolean) => void;
   save: () => void;
@@ -461,17 +463,23 @@ export function End({
             <Button size="sm" onClick={() => actions.restore(false)}>
               {t.undo}
             </Button>
-            <Button size="sm" kind={web ? undefined : "primary"} onClick={() => open("changes")}>
+            <Button
+              size="sm"
+              kind={web || canPut(task) ? undefined : "primary"}
+              onClick={() => open("changes")}
+            >
               {t.viewDiff}
             </Button>
           </>
         )}
         {!turn.undone && web && panel !== "web" && (
-          <Button kind="primary" size="sm" onClick={() => open("web")}>
+          <Button kind={canPut(task) ? undefined : "primary"} size="sm" onClick={() => open("web")}>
             {t.viewWeb}
           </Button>
         )}
+        {!turn.undone && <CopyControl task={task} where="end" />}
       </div>
+      <CopyControl task={task} where="status" />
       {answer && (
         <ReplyActions
           taskId={task.taskId}

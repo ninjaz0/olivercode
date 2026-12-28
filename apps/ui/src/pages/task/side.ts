@@ -1,7 +1,7 @@
 import type { AppClient, Task } from "@olivercode/contracts";
 import { go } from "../../app/route.ts";
 import { draftFor } from "../../composer/draft.ts";
-import { t } from "./text.ts";
+import { t } from "./shared/text.ts";
 
 export function workspaceReady(task: Task) {
   return (

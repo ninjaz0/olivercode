@@ -1,0 +1,109 @@
+.oc-git-foot {
+  gap: 8px;
+  padding: 7px 8px 7px 14px;
+  border-top: 1px solid var(--line2);
+  flex: none;
+}
+.oc-git-foot .k2 {
+  overflow-wrap: anywhere;
+}
+.oc-git-branch,
+.oc-git-action,
+.oc-git .f,
+.oc-git-compare {
+  gap: 7px;
+  min-width: 0;
+}
+.oc-git-branch,
+.oc-git-summary {
+  color: var(--ink2);
+}
+.oc-git-branch:hover {
+  color: var(--blueink);
+}
+.oc-git-bar {
+  max-width: min(22vw, 280px);
+}
+.oc-git-summary {
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+.oc-git {
+  max-width: calc(100% - 32px);
+  overflow-wrap: anywhere;
+}
+.oc-git .f h3 {
+  margin: 0;
+  min-width: 0;
+}
+.oc-git > :not(:first-child, .bs) {
+  margin-top: 10px;
+}
+.oc-git .gp .sr {
+  width: 100%;
+}
+.oc-git .sr .sp,
+.oc-git .pk {
+  min-width: 0;
+}
+.oc-git .sr[aria-pressed="true"],
+.oc-git-action[aria-pressed="true"] {
+  color: var(--blueink);
+  background: var(--bluebg);
+}
+.oc-git .sr small.oc-git-command {
+  white-space: pre-wrap;
+  user-select: text;
+  color: var(--ink);
+}
+.oc-git-files {
+  max-height: min(34vh, 280px);
+  overflow: auto;
+}
+.oc-git-group {
+  padding: 7px 10px 4px;
+  background: var(--bg2);
+  font-weight: 600;
+}
+.oc-git-row {
+  padding: 0 6px;
+}
+.oc-git-row .cb {
+  width: 16px;
+  height: 16px;
+}
+.oc-git-partial {
+  padding: 0 6px 7px 28px;
+  flex-wrap: wrap;
+}
+.oc-git-partial .fld {
+  width: auto;
+  max-width: 160px;
+}
+.oc-git-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  line-height: 1.6;
+}
+.oc-git .oc-git-notice .btn {
+  flex: none;
+}
+.oc-git-compare {
+  padding: 5px 10px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line2);
+  flex: none;
+}
+.oc-git-compare .pl {
+  max-width: 100%;
+}
+.oc-git-compare .oc-git-point {
+  overflow-wrap: anywhere;
+}
+.oc-git-row .cb,
+.oc-git .pk .cb {
+  pointer-events: none;
+}

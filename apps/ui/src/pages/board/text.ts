@@ -1,5 +1,13 @@
 export const t = {
   board: "指挥台",
+  compare: "挑一份",
+  together: (n: number) => `${n} 个 AI 一起做`,
+  web: "效果",
+  changes: "改动",
+  say: "说明",
+  edit: "接着改",
+  noAnswer: "还没有说明",
+  batchGone: "这一批已收好，或只剩一个任务。",
   empty: "还没有任务，在下面派一个",
   hidden: "都收起来了",
   all: "全部放回来",

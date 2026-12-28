@@ -1,7 +1,11 @@
 import { type AppClient, AppSettings } from "@olivercode/contracts";
 import { go, type Panel, type Route } from "../app/route.ts";
+import { draftFor } from "../composer/draft.ts";
+import { words } from "../composer/text.ts";
+import { t } from "../pages/task/text.ts";
 import { MockEngine } from "./engine.ts";
 import { filesMock } from "./files.ts";
+import { gitMock } from "./git.ts";
 import { schedulesMock } from "./schedules.ts";
 import { setupMock } from "./setup.ts";
 import { shellMock } from "./shell.ts";
@@ -9,7 +13,26 @@ import { speechMock } from "./speech.ts";
 import { terminalMock } from "./terminal.ts";
 import { toolsMock } from "./tools.ts";
 
-export function sceneRoute(scene: string): Route | undefined {
+export function sceneRoute(scene: string, mac = false): Route | undefined {
+  if (scene === "batch" || scene === "batchd" || scene === "batchs")
+    return {
+      page: "batch",
+      batchId: "winter",
+      view: scene === "batchs" ? "say" : scene === "batchd" ? "diff" : undefined,
+    };
+  if (scene === "cpback") return { page: "task", taskId: "done", open: "putBack" };
+  if (scene === "multi" || scene === "wtp")
+    return {
+      page: "new",
+      projectDir: mac ? "/文稿/咖啡店网站" : "D:\\咖啡店网站",
+      text: scene === "multi" ? words.multiExample : undefined,
+    };
+  if (scene === "tside") return { page: "task", taskId: "form", panel: "side" };
+  if (scene === "popswap") return { page: "task", taskId: "form", open: "swap" };
+  if (scene === "find") return { page: "task", taskId: "done", search: t.findExample };
+  if (scene === "rewind" || scene === "undo") return { page: "task", taskId: "done", open: scene };
+  if (scene === "saic" || scene === "addai" || scene === "sfind")
+    return { page: "settings", section: scene };
   const panel: Record<string, Panel> = {
     diff: "changes",
     split: "changes",
@@ -35,7 +58,6 @@ export function sceneRoute(scene: string): Route | undefined {
       "limit",
       "failed",
       "lost",
-      "popswap",
       "group",
       "folders",
       "sel",
@@ -48,14 +70,17 @@ export function sceneRoute(scene: string): Route | undefined {
     ppt: ["ask"],
     book: ["paused", "signin"],
     menu: ["queue"],
+    plan: ["plan"],
+    team: ["team", "stuck", "goal-paused", "goal-limit"],
     done: [
+      "commit",
       "done",
+      "read",
+      "cpdone",
+      "cpok",
       "micget",
       "micdl",
-      "find",
-      "rewind",
       "recover",
-      "undo",
       "undone",
       "popmod",
       "popperm",
@@ -66,7 +91,8 @@ export function sceneRoute(scene: string): Route | undefined {
     if (names.includes(scene)) return { page: "task", taskId };
   if (scene === "welcome") return { page: "welcome" };
   if (scene === "slash") return { page: "new", text: "/" };
-  if (["empty", "new", "trust", "popai", "imp"].includes(scene)) return { page: "new" };
+  if (["clone", "newproj", "empty", "new", "trust", "popai", "imp"].includes(scene))
+    return { page: "new" };
   if (["board", "board3", "boardnew", "boardempty"].includes(scene)) return { page: "board" };
   if (scene === "auto" || scene === "jobed") return { page: "auto" };
   if (scene === "use" || scene === "uset" || scene === "usel")
@@ -76,13 +102,8 @@ export function sceneRoute(scene: string): Route | undefined {
     };
   if (["tools", "toolp", "tooled", "toolnew", "timp", "timp2"].includes(scene))
     return { page: "tools" };
-  if (/^s(ai|aic|gen|look|perm|back|keys|about|find|_\w+)$/.test(scene) || scene === "addai") {
-    const section =
-      scene === "sgen"
-        ? "general"
-        : scene === "saic" || scene === "addai"
-          ? "ai"
-          : scene.replace(/^s_?/, "");
+  if (/^s(ai|aic|gen|look|perm|back|keys|about|find|_\w+)$/.test(scene)) {
+    const section = scene === "sgen" ? "general" : scene.replace(/^s_?/, "");
     return { page: "settings", section };
   }
 }
@@ -93,18 +114,20 @@ export function createMockClient(): AppClient {
   const route =
     loginWindow && scene === "saic"
       ? ({ page: "settings", section: "ai/agent/claude" } as const)
-      : sceneRoute(scene);
+      : sceneRoute(scene, params.get("os") === "mac");
   if (route) go(route);
   const theme = params.get("theme");
   let settings = AppSettings.parse({
     welcomed: scene !== "welcome",
+    openAtLastPrompt: scene.startsWith("cp") ? false : undefined,
     theme: theme === "dark" || theme === "light" ? theme : "system",
     sidebar: { group: scene === "group" ? "group" : scene === "folders" ? "folder" : "progress" },
     diff: { layout: scene === "split" ? "split" : "unified" },
     board: {
       columns: scene === "board3" ? 3 : 2,
-      taskIds:
-        scene === "boardempty"
+      taskIds: scene.startsWith("batch")
+        ? ["winter-a", "winter-b", "winter-c"]
+        : scene === "boardempty"
           ? []
           : scene === "board3"
             ? ["form", "inv", "book", "ppt", "menu", "done"]
@@ -126,8 +149,19 @@ export function createMockClient(): AppClient {
     failOnce: params.get("failure") === "login",
     signedIn: (id) => engine.signedIn(id),
   });
-  return {
+  for (const [taskId, projectDir] of engine.previews) {
+    void terminal.create({
+      taskId,
+      projectDir,
+      terminalId: crypto.randomUUID(),
+      command: "npm run dev",
+      cols: 80,
+      rows: 24,
+    });
+  }
+  const client: AppClient = {
     engine,
+    git: gitMock(params),
     files: filesMock(),
     terminal,
     tools: toolsMock(),
@@ -148,4 +182,16 @@ export function createMockClient(): AppClient {
       },
     },
   };
+  if (scene === "s_wt")
+    client.shell.pickFolder = async () => ({
+      path: params.get("os") === "mac" ? "/文稿/OliverCode/工作副本" : "D:\\OliverCode\\工作副本",
+    });
+  const draft = draftFor(client, route?.page === "task" ? route.taskId : undefined);
+  if (scene === "wtp") draft.patch({ place: "copy", startMenu: "place" });
+  if (scene === "multi")
+    draft.patch({ place: "copy", multi: ["codex", "claude"], startMenu: "agent" });
+  if (scene === "popmod" || scene === "popai") draft.patch({ startMenu: "agent" });
+  if (scene === "popperm") draft.patch({ startMenu: "permission" });
+  if (scene === "slash") draft.patch({ startMenu: "suggest" });
+  return client;
 }

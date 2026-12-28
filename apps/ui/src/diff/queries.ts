@@ -1,4 +1,12 @@
-import type { Change, EnginePort, FileDiff } from "@olivercode/contracts";
+import type {
+  AppClient,
+  Change,
+  EnginePort,
+  FileDiff,
+  GitChanges,
+  GitSource,
+  Skip,
+} from "@olivercode/contracts";
 import { useEffect, useState } from "react";
 import { visiblePath } from "./display.ts";
 import { schedule } from "./jobs.ts";
@@ -7,21 +15,46 @@ export function useResource<T>(
   load: ((signal: AbortSignal) => Promise<T>) | null,
   revision?: unknown,
 ) {
-  const [current, set] = useState<{ load: typeof load; data: T | null; revision: unknown }>();
+  const [current, set] = useState<{
+    load: typeof load;
+    data: T | null;
+    error?: unknown;
+    revision: unknown;
+  }>();
   const settled = current && current.load === load && current.revision === revision;
   useEffect(() => {
     if (!load || settled) return;
     const controller = new AbortController();
-    const finish = (data: T | null) => {
-      if (!controller.signal.aborted) set({ load, data, revision });
+    const finish = (data: T | null, error?: unknown) => {
+      if (!controller.signal.aborted) set({ load, data, error, revision });
     };
-    void load(controller.signal).then(finish, () => finish(null));
+    void load(controller.signal).then(finish, (e) => finish(null, e));
     return () => controller.abort();
   }, [load, settled, revision]);
-  return { data: settled ? current.data : undefined, retry: () => set(undefined) };
+  return {
+    error: settled ? current.error : undefined,
+    data: settled ? current.data : undefined,
+    retry: () => set(undefined),
+  };
 }
-export function queries(engine: EnginePort, taskId: string, turnId: string, whole: boolean) {
-  async function list() {
+export function queries(
+  engine: EnginePort,
+  taskId: string,
+  turnId: string,
+  whole: boolean,
+  comparison?: { api: AppClient["git"]; workDir: string; source: GitSource },
+) {
+  let view: GitChanges | undefined;
+  async function list(
+    signal?: AbortSignal,
+  ): Promise<{ changes: Change[]; skipped: Skip[]; git?: GitChanges }> {
+    if (comparison) {
+      const { api, workDir, source } = comparison;
+      const current = await api.changes({ workDir, source });
+      signal?.throwIfAborted();
+      view = current;
+      return { changes: view.changes, skipped: [], git: view };
+    }
     const res = await engine.request(
       whole ? { type: "task_changes", taskId } : { type: "changes", taskId, turnId },
     );
@@ -29,6 +62,10 @@ export function queries(engine: EnginePort, taskId: string, turnId: string, whol
     return res;
   }
   async function file(path: string): Promise<FileDiff> {
+    if (comparison) {
+      if (!view) throw new Error("stale_plan");
+      return comparison.api.file({ workDir: comparison.workDir, viewId: view.viewId, path });
+    }
     const res = await engine.request(
       whole ? { type: "task_diff", taskId, path } : { type: "diff", taskId, turnId, path },
     );
@@ -52,7 +89,8 @@ export function queries(engine: EnginePort, taskId: string, turnId: string, whol
       if (nameMatches(change, search)) {
         result.push(change);
       } else if (!change.binary && change.kind !== "renamed") {
-        const { before, after } = await file(change.path);
+        const { before, after, change: detail } = await file(change.path);
+        if (detail.binary) continue;
         signal.throwIfAborted();
         const matched = await new Promise<boolean>((resolve, reject) => {
           const cancel = schedule(

@@ -6,7 +6,6 @@ import { Button, Icon, Spinner } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
 import { draftFor } from "./draft.ts";
 import { type CopyOptions, copyOptions, copyReason } from "./launch.ts";
-import { firstMockMenu, mockScene } from "./model.ts";
 import { words } from "./text.ts";
 
 export function CopyPicker({ dir }: { dir: string }) {
@@ -36,9 +35,11 @@ export function CopyPicker({ dir }: { dir: string }) {
     };
   }, [client, dir, options]);
   useEffect(() => {
-    if (mockScene(client) === "wtp" && place.current && firstMockMenu(client))
+    if (draft.get().startMenu === "place" && place.current) {
+      draft.patch({ startMenu: undefined });
       show({ branches: false, anchor: anchorOf(place.current) });
-  }, [client]);
+    }
+  }, [draft]);
   const choose = (next: "folder" | "copy") => {
     draft.patch({ place: next });
     show(undefined);
