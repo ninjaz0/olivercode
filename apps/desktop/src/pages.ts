@@ -3,6 +3,8 @@ import { extname, join } from "node:path";
 import { dictionaries, dictionaryRequest } from "@olivercode/health/desktop";
 import { protocol, type Session, session, type WebContents } from "electron";
 
+import { pendingDocument, takeDocument } from "./tool-documents.ts";
+
 const scheme = "olivercode";
 export const home = "olivercode://app/index.html";
 export const isolated = {
@@ -35,6 +37,7 @@ export function lockContents(contents: WebContents, allowed: (url: string) => bo
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-attach-webview", (event) => event.preventDefault());
   contents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame && contents.getURL() === home && pendingDocument(event.url)) return;
     if (!allowed(event.url)) event.preventDefault();
   });
   contents.on("will-redirect", (event) => {
@@ -53,7 +56,7 @@ const csp = [
   "font-src 'self'",
   "connect-src 'none'",
   "object-src 'none'",
-  "frame-src 'none'",
+  "frame-src olivercode://widget",
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'none'",
@@ -87,6 +90,7 @@ export async function serveUI(dir: string, canvas?: () => string) {
     done({
       cancel:
         !assets.has(request.url) &&
+        !(request.resourceType === "subFrame" && pendingDocument(request.url)) &&
         !(
           process.platform === "win32" &&
           main.isSpellCheckerEnabled() &&
@@ -95,6 +99,8 @@ export async function serveUI(dir: string, canvas?: () => string) {
     }),
   );
   main.protocol.handle(scheme, async (request) => {
+    if (request.method === "GET" && pendingDocument(request.url))
+      return takeDocument(request.url) ?? new Response(null, { status: 404 });
     const resource = assets.get(request.url);
     if (request.method !== "GET" || !resource) return new Response(null, { status: 404 });
     const file = await readFile(resource.path);

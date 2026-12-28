@@ -101,6 +101,7 @@ interface Records {
   groups: Group;
   tasks: Task;
   turns: TurnRecord;
+  appPages: import("@olivercode/contracts").ToolDocument;
   entries: Entry;
   agents: Status;
   projects: Project;
@@ -525,7 +526,7 @@ export function sqlite(
         this.put("retired", command.commandId, { digest: digest(command), receipt });
       }
       db.prepare(
-        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('drafts','entries','turns','commands','queues','contexts','sideArchives','branches','goals') AND owner=?)",
+        "DELETE FROM records WHERE (bucket='tasks' AND id=?) OR (bucket IN ('drafts','appPages','entries','turns','commands','queues','contexts','sideArchives','branches','goals') AND owner=?)",
       ).run(id, id);
       // Trim a prefix so all remaining sequence numbers stay contiguous.
       db.prepare(`DELETE FROM events WHERE seq <= (SELECT MAX(seq) FROM events WHERE

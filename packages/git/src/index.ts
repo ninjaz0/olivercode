@@ -231,11 +231,18 @@ export async function createGit(host: Host) {
       };
       return action(actionId, async (transfer) => {
         transfer.access = await claim(info.url, input.access);
-        await project(host, git, { parent, name, url: info.url, actionId }, transfer, undefined, {
-          commit: info.commit,
-          empty,
-          verify,
-        });
+        await project(
+          host,
+          git,
+          { parent, name, url: info.url, actionId, depth: input.depth },
+          transfer,
+          undefined,
+          {
+            commit: info.commit,
+            empty,
+            verify,
+          },
+        );
         emit({ type: "changed", workDir });
         return { ok: true as const };
       });
@@ -453,7 +460,7 @@ export async function createGit(host: Host) {
     },
     async preparations({ workDir, copy }) {
       await trusted(workDir);
-      const plans = await candidates(workDir, copy);
+      const plans = await candidates(workDir, copy, !copy && !!(await host.copyOwner(workDir)));
       for (const p of plans) preparation.save(workDir, p, p);
       return { candidates: plans };
     },
@@ -465,6 +472,8 @@ export async function createGit(host: Host) {
         if (location && !location.allowed) fail("needs_root");
         return host.exclusive(location?.root ?? input.workDir, async () => {
           await trusted(input.workDir);
+          if (plan.layout === "remove" && !(await host.copyOwner(input.workDir)))
+            fail("invalid_copy");
           progress("preparing");
           try {
             return await prepare(plan, input.workDir, signal);

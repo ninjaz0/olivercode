@@ -8,6 +8,7 @@ import { useApp } from "../../app/store.ts";
 import { Button, Empty, Icon, Meter, Segmented, Spinner } from "../../kit/basic.tsx";
 import { hasLayer } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
+import { Prices, Sources } from "./Balances.tsx";
 import { ModelPicker, QuotaCard, YearReview } from "./Extra.tsx";
 
 export { ComposerUsage } from "./Extra.tsx";
@@ -292,7 +293,7 @@ export default function UsagePage() {
   const route = useRoute();
   const {
     settings: {
-      usage: { excludedAgents },
+      usage: { excludedAgents, pricing },
     },
   } = useSettings();
   const [models, select] = useState<UsageModel[]>();
@@ -333,6 +334,7 @@ export default function UsagePage() {
           {text.review}
         </Button>
         <span className="sp" />
+        {tab === "cost" && <Prices />}
         {tab !== "quota" && (
           <Button size="sm" onClick={() => setPicker(true)}>
             {models ? text.selected(models.length) : text.allModels}
@@ -350,10 +352,13 @@ export default function UsagePage() {
       </div>
       <div className="pb" key={tab === "quota" ? "quota" : range}>
         {tab === "quota" ? (
-          <Quotas />
+          <>
+            <Sources />
+            <Quotas />
+          </>
         ) : (
           <History
-            key={JSON.stringify(filter)}
+            key={JSON.stringify([filter, pricing])}
             filter={filter}
             range={range}
             tokens={tab === "tokens"}

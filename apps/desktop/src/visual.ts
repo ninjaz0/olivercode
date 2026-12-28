@@ -13,12 +13,7 @@ export function applyVisualTheme(parent: BrowserWindow, dark: boolean) {
   charts.get(parent)?.(dark);
 }
 
-export function visualHandlers(
-  parent: BrowserWindow,
-  save: Save,
-): Methods & {
-  showApp(html: string, dark: boolean): Promise<{ ok: true }>;
-} {
+export function visualHandlers(parent: BrowserWindow, save: Save): Methods {
   let current: BrowserWindow | undefined;
   const partition = session.fromPartition(`chart-${randomUUID()}`, { cache: false });
   lockSession(partition);
@@ -104,14 +99,6 @@ export function visualHandlers(
     },
   };
   return {
-    showApp(html, dark) {
-      const policy =
-        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'; object-src 'none'";
-      return viewer.showDocument(
-        `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">${html}`,
-        dark,
-      );
-    },
     async showVisual({ visual, dark }) {
       return viewer.showDocument(visualPage(visual, dark), dark);
     },

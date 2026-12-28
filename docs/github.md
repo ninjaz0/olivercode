@@ -79,3 +79,13 @@ async function issues(request: GitHubRequest, signal: AbortSignal) {
 ## 离线演示和验证
 
 UI 假数据可用 `?scene=pr`、`prcode`、`prck`、`prmg`、`prgd`、`tpr`、`s_git`、`commit`、`prcommit` 切换。演示不需要真实账号。测试注入假 gh 子进程、假接口和临时裸仓库，Git 测试环境只允许本机文件协议。新增包复用锁文件已有的 fflate 0.8.4 和 zod 4.6.7，均为 MIT，无安装生命周期脚本。
+
+## 连接其他代码网站
+
+在「设置 → 代码网站 → 添加代码网站」选择平台，核对 HTTPS 网站和项目路径。GitLab 支持「群组/子组/仓库」，Azure DevOps 使用「组织/项目/仓库」，Bitbucket Data Center 使用「项目键/仓库」。同一站点可以分别添加多个仓库。GitLab 根路径站点可沿用 glab，安装在子路径时使用访问令牌。Azure DevOps 可沿用 az，GitCafe、Cursor Origin 和 TanStack Source 分别使用 cafe、origin 和 src。Cursor Origin 仅支持命令行。其他提供令牌入口的站点需要可用的系统加密，令牌不随项目和对话保存。
+
+连接后在「合并请求」点仓库名切换。GitLab、Gitea、Forgejo、Bitbucket 云与企业版和 Azure DevOps 共用列表、文件、检查和讨论页。允许普通评论后仍需核对内容再发送。GitCafe、Origin 和用 src 登录的 TanStack Source 只读。TanStack Source 令牌连接可以授权评论。不同平台返回的文件、检查和讨论详情有差异。未能读取的信息会标出，部分文件只有路径或行数统计。GitHub 的行内评审、批量关闭、自动合并、重跑和日志等入口仅在对应能力可用时显示。
+
+「新建项目」和「从网址下载」可以直接选有明确 Git 下载地址的已连接仓库。想发布到已有仓库，请在连接时开启发布目标。确认前检查仓库、账号、历史、公开范围和上传地址。未绑定地址的本地项目会把确认的仓库设为 origin。首次发布应使用空仓库或没有该分支的仓库。Git 使用自己的登录许可。GitLab 还可在上传后新建合并请求，软件会再次核对两端分支和是否已有对应请求。新建远程空库仍使用 GitHub。
+
+在「导读」里可以换用关联任务提供的模型，再点生成或重写。导读按网站连接、账号、合并请求和两端版本区分。当前列表有多个已关联的请求时，可以批量选择并顺序生成。模型不可用时保留文件摘要。工单的范围和写入授权见[工单说明](issues.md)。

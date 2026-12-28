@@ -52,6 +52,7 @@ export function same(a: IssueAccount, b: IssueAccount) {
 export function resolve(scope: IssueScope, connection: IssueConnection, value: string): IssueRef {
   const code = connection.scopes.find((x) => x.id === scope.scope)?.code ?? fail("wrong_scope");
   let key = value.trim();
+  const numeric = scope.tracker !== "linear" && scope.tracker !== "jira";
   if (key.includes("/")) {
     let url: URL;
     try {
@@ -67,16 +68,23 @@ export function resolve(scope: IssueScope, connection: IssueConnection, value: s
         fail("wrong_scope");
       key = path[2] ?? "";
     } else {
-      const prefix = scope.tracker === "github" ? `/${scope.scope}/issues/` : "/browse/";
+      const prefix =
+        scope.tracker === "gitlab"
+          ? `/${scope.scope}/-/issues/`
+          : scope.tracker === "azure"
+            ? `/${scope.scope.split("/").map(encodeURIComponent).join("/")}/_workitems/edit/`
+            : numeric
+              ? `/${scope.scope}/issues/`
+              : "/browse/";
       if (!url.pathname.toLowerCase().startsWith(prefix.toLowerCase())) fail("wrong_scope");
       key = url.pathname.slice(prefix.length).replace(/\/$/, "");
     }
   }
-  if (scope.tracker !== "github" && key.startsWith("#")) fail("wrong_scope");
+  if (!numeric && key.startsWith("#")) fail("wrong_scope");
   key = key.toUpperCase().replace(/^#/, "");
-  if (scope.tracker !== "github" && key.startsWith(`${code}-`)) key = key.slice(code.length + 1);
+  if (!numeric && key.startsWith(`${code}-`)) key = key.slice(code.length + 1);
   if (!/^[1-9][0-9]{0,14}$/.test(key)) fail("wrong_scope");
-  return { ...scopeOf(scope), key: scope.tracker === "github" ? key : `${code}-${key}` };
+  return { ...scopeOf(scope), key: numeric ? key : `${code}-${key}` };
 }
 export function timestamp(value: string) {
   const time = Date.parse(value);

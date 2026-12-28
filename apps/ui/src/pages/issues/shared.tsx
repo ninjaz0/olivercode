@@ -179,7 +179,7 @@ export function Field({
   );
 }
 export function keyLabel(ref: IssueRef) {
-  return ref.tracker === "github" ? `#${ref.key}` : ref.key;
+  return ref.tracker !== "jira" && ref.tracker !== "linear" ? `#${ref.key}` : ref.key;
 }
 export function accountLabel(status: IssueStatus, account: IssueAccount) {
   const conn = status.connections.find((c) => same(c, account));

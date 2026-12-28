@@ -16,12 +16,11 @@ import {
   type Service,
 } from "@olivercode/contracts";
 import { z } from "zod";
-import { check, type Edit, edits, respond, stamp } from "./actions.ts";
-import { createCli } from "./cli.ts";
+import { check, type Edit, stamp } from "./actions.ts";
 import { mergeMessage } from "./credits.ts";
-import { github } from "./github.ts";
+import { gitHubDriver, type SiteDriver } from "./driver.ts";
 import { links } from "./links.ts";
-import { type Host, local, taskFor } from "./local.ts";
+import { type Host, taskFor } from "./local.ts";
 import {
   codeOf,
   type Event,
@@ -35,6 +34,8 @@ import {
   Records,
   verifyText,
 } from "./safety.ts";
+import { connections } from "./sites/connection.ts";
+import { siteDriver } from "./sites/driver.ts";
 
 export type { GitHubOperation, GitHubRequest } from "@olivercode/contracts";
 export { createGitHubRequest } from "./issues.ts";
@@ -45,6 +46,7 @@ const version = (x: { number: number; head: string; base: string }) => ({
   head: x.head,
   base: x.base,
 });
+const guideKey = (s: Input<"guide">) => key(s, s.number, s.head, s.base);
 const draftKey = (s: Input<"draft">) =>
   s.kind === "reply"
     ? key(s, s.kind, s.number, s.head, s.base, s.threadId ?? fail())
@@ -68,15 +70,15 @@ export async function createForge(options: Host) {
   });
   if (db && (!db.isFile() || db.nlink !== 1)) fail("unsafe_path");
   const store = new Records(join(host.dir, "forge.sqlite"));
-  const cli = createCli(host, store),
-    gh = github(cli, store),
-    projects = local(host, cli, gh, store);
+  const registry = connections(host, store);
+  const remote = siteDriver(registry, store);
+  const { cli, driver: github, projects } = gitHubDriver(host, store, registry, remote);
+  const site = (s: Pick<ForgeScope, "repo">): SiteDriver => (s.repo.site ? remote : github);
   const listeners = new Set<(event: Event) => void>();
   const emit = (event: Event) => {
     for (const fn of listeners) fn(event);
   };
-  const tasks = links(host, gh, store, emit);
-  const writes = edits(cli, gh, store);
+  const tasks = links(host, site, store, emit);
   const plans = new Plans<{
     input: Input<"plan">;
     transfer?: GitPushPlan;
@@ -103,13 +105,14 @@ export async function createForge(options: Host) {
     const s = { repo, account };
     const epoch = revision;
     verifyText(input);
-    await cli.verify(s, signal);
+    if (repo.site && !["comment", "view", "open", "upload"].includes(a.kind)) fail("unsupported");
+    await site(s).verify(s, signal);
     if (!("number" in a)) {
       const p = await projects.prepare(s, a, input, signal, retained);
       verifyText(p.preview.hooks);
       return { preview: p.preview, version: hash([epoch, p.version]), local: p };
     }
-    const snapshot = await gh.read(s, a.number, signal),
+    const snapshot = await site(s).read(s, a.number, signal),
       d = snapshot.detail;
     if (d.head !== a.head || d.base !== a.base) fail("stale_plan");
     let taskStamp: unknown;
@@ -139,7 +142,8 @@ export async function createForge(options: Host) {
       replayBranches = [bottom.baseBranch, ...d.stack.map((x) => x.headBranch)];
       if (new Set(replayBranches).size !== replayBranches.length) fail("invalid_stack");
       for (const layer of d.stack) {
-        const value = layer.number === a.number ? snapshot : await gh.read(s, layer.number, signal);
+        const value =
+          layer.number === a.number ? snapshot : await site(s).read(s, layer.number, signal);
         const row = value.detail;
         if (
           row.state !== "open" ||
@@ -159,7 +163,8 @@ export async function createForge(options: Host) {
       }
     } else
       for (const edit of layers(a)) {
-        const value = edit.number === a.number ? snapshot : await gh.read(s, edit.number, signal);
+        const value =
+          edit.number === a.number ? snapshot : await site(s).read(s, edit.number, signal);
         check(s, edit, value.detail);
         items.push({ edit, value });
       }
@@ -214,11 +219,13 @@ export async function createForge(options: Host) {
     const current = await inspect(stored, signal, transfer);
     if (current.version !== input.version || signal.aborted) fail("stale_plan");
     if (current.preview.sensitive.length && !input.checkedSensitive) fail("confirmation_required");
+    if (s.repo.site && a.kind === "upload" && !current.preview.private && !input.confirmPublic)
+      fail("confirmation_required");
     let result: ForgeReceipt;
     if (!("number" in a) && current.local)
       result = await projects.execute(s, a, current.local, input, signal);
     else if (a.kind === "threads" && current.items?.[0])
-      return respond(cli, store, s, a, current.items[0].value.detail, signal);
+      return site(s).respond(s, a, current.items[0].value.detail, signal);
     else if (a.kind === "copy")
       result = await (copy ?? fail("stale_plan")).apply(input.copyAccess, signal);
     else if (a.kind === "replay") {
@@ -242,9 +249,9 @@ export async function createForge(options: Host) {
       const finished: NonNullable<ForgeReceipt["layers"]> = [];
       for (const { edit, value } of current.items) {
         try {
-          const fresh = a.kind === "stack" ? await gh.read(s, edit.number, signal) : value;
+          const fresh = a.kind === "stack" ? await site(s).read(s, edit.number, signal) : value;
           if (stamp(fresh) !== stamp(value)) fail("stale_plan");
-          const outcome = await writes(s, edit, fresh, signal);
+          const outcome = await site(s).write(s, edit, fresh, signal);
           finished.push({ number: edit.number, outcome });
           if (outcome === "unknown") break;
         } catch (e) {
@@ -295,9 +302,24 @@ export async function createForge(options: Host) {
     }
   }
   const handlers: Handlers<typeof ForgeApi> = {
+    async sites() {
+      return { sites: registry.sites() };
+    },
+    connectSite: (input) =>
+      exclusive(randomUUID(), async () => {
+        const item = await registry.connect(input);
+        emit({ type: "account", host: item.repo.host });
+        return item;
+      }),
+    forgetSite: (input) =>
+      exclusive(randomUUID(), async () => {
+        const item = await registry.forget(input.id);
+        emit({ type: "account", host: item.repo.host });
+        return { ok: true as const };
+      }),
     target: projects.target,
     async connection(input) {
-      const status = await cli.connection(input);
+      const status = await (input.repo ? site({ repo: input.repo }) : github).connection(input);
       if (status.api === "ok" && input.repo && status.active) {
         const s = { repo: input.repo, account: status.active };
         const previous = store.get(
@@ -307,7 +329,7 @@ export async function createForge(options: Host) {
         );
         if (previous && Date.now() - previous.at < 3600000) status.git = previous.git;
         try {
-          status.access = await gh.capabilities(s);
+          status.access = await site(s).capabilities(s);
         } catch (e) {
           if (codeOf(e) === "account_mismatch") status.api = "mismatch";
           else if (codeOf(e) === "rate_limited") status.api = "limited";
@@ -328,6 +350,7 @@ export async function createForge(options: Host) {
       }),
     select: (input) =>
       exclusive(randomUUID(), async () => {
+        if (input.repo.site) fail("unsupported");
         await cli.select(input);
         emit({ type: "account", host: input.repo.host });
         return { ok: true as const };
@@ -338,18 +361,18 @@ export async function createForge(options: Host) {
       return { ok: true };
     },
     async list(s) {
-      const result = await gh.list(s);
+      const result = await site(s).list(s);
       await associate(s, s.taskId, result.pulls);
       return result;
     },
     async detail(s) {
-      const d = (await gh.read(s, s.number)).detail;
+      const d = (await site(s).read(s, s.number)).detail;
       await associate(s, s.taskId, [d]);
       tasks.update(s, d);
       return d;
     },
-    commit: gh.commit,
-    log: gh.log,
+    commit: (s) => site(s).commit(s),
+    log: (s) => site(s).log(s),
     async plan(raw) {
       const input = structuredClone(ForgeApi.methods.plan.input.parse(raw));
       const id = input.actionId ?? randomUUID();
@@ -414,12 +437,26 @@ export async function createForge(options: Host) {
       await tasks.watch(input);
       return { ok: true };
     },
-    assist: tasks.assist,
+    async guide(s) {
+      if (s.repo.site) registry.find(s);
+      return { text: store.get("guide", guideKey(s), z.string()) };
+    },
+    async assist(input) {
+      const answer = await tasks.assist(input);
+      if (!closed && input.kind === "guide" && answer.source === "model") {
+        try {
+          store.put("guide", guideKey(input), answer.text);
+        } catch {
+          /* A blocked or full local store must not trigger a second paid call. */
+        }
+      }
+      return answer;
+    },
   };
   const driver: ForgeDriver = {
     identify,
-    capabilities: gh.capabilities,
-    read: async (s, n) => (await gh.read(s, n)).detail,
+    capabilities: (s) => site(s).capabilities(s),
+    read: async (s, n) => (await site(s).read(s, n)).detail,
     write(plan, signal) {
       return exclusive(plan.planId, (own) =>
         perform(
@@ -451,5 +488,11 @@ export async function createForge(options: Host) {
       : exclusive(randomUUID(), (own) =>
           cli.request(scope, input, signal ? AbortSignal.any([own, signal]) : own),
         );
-  return { ...service, driver, request };
+  // Private desktop port. The renderer only supplies a saved connection ID.
+  async function openIssues(id: string) {
+    const row = registry.sites().find((s) => s.repo.site.id === id) ?? fail("login_required");
+    const { site, request } = await registry.open(row);
+    return { site, request };
+  }
+  return { ...service, driver, request, openIssues };
 }

@@ -7,6 +7,7 @@ import type {
 import { useCallback, useEffect, useState } from "react";
 import { agentName } from "../../../app/agents.ts";
 import { useClient } from "../../../app/client.tsx";
+import { go } from "../../../app/route.ts";
 import { useApp } from "../../../app/store.ts";
 import { Button, Spinner } from "../../../kit/basic.tsx";
 import { choice, group, row, Select, toggle } from "../Controls.tsx";
@@ -270,6 +271,22 @@ export function useHealthGroups(
     ),
     group(
       "用量统计",
+      row(
+        "额度来源",
+        <Button size="sm" onClick={() => go({ page: "usage", tab: "quota" })}>
+          管理
+        </Button>,
+        "",
+        "官方登录 通用接口 中转服务 余额 凭据 CLIProxyAPI New API OpenRouter 启停",
+      ),
+      row(
+        "模型价格和别名",
+        <Button size="sm" onClick={() => go({ page: "usage", tab: "cost" })}>
+          编辑
+        </Button>,
+        "",
+        "每百万 输入 输出 缓存读取 缓存写入 模型合并",
+      ),
       choice<UsageSettings["keepDays"]>(
         "任务用量记录保留多久",
         u.keepDays,

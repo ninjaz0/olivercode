@@ -28,6 +28,15 @@ export function Secret({ task, request }: { task: Task; request: SecretRequest }
   const { result, retry } = useSources();
   const sources = result?.sources ?? [];
   const [choice, setChoice] = useState<Choice | Alias>();
+  const [remember, allow] = useState(false);
+  const automation =
+    choice &&
+    "reference" in choice &&
+    sources.some(
+      (s) => s.sourceId === choice.reference.sourceId && s.kind === "connect" && s.unattended,
+    )
+      ? request.automation
+      : undefined;
   const [filled, setFilled] = useState(false);
   const [pick, setPick] = useState<"saved" | "match" | "items" | "pasted">();
   const matches = matchingSecrets(result?.saved ?? [], request);
@@ -68,6 +77,7 @@ export function Secret({ task, request }: { task: Task; request: SecretRequest }
   }, [choice, result, pasted]);
   function choose(next: Choice | Alias) {
     if (input.current?.value) return toast(v.replace);
+    allow(false);
     setChoice(next);
     setError("");
     setPick(undefined);
@@ -87,7 +97,11 @@ export function Secret({ task, request }: { task: Task; request: SecretRequest }
         setError("");
         if (!give) result = secrets.decline(ticket);
         else if (choice && "reference" in choice)
-          result = secrets.submitReference({ ...ticket, reference: choice.reference });
+          result = secrets.submitReference({
+            ...ticket,
+            reference: choice.reference,
+            remember: !!automation && remember,
+          });
         else {
           const value = choice ? aliases.take(owner, choice) : el.value;
           if (choice) setChoice(undefined);
@@ -120,7 +134,8 @@ export function Secret({ task, request }: { task: Task; request: SecretRequest }
           <span className="k3 t12">{h.private}</span>
         </div>
         <div className="k2 t12 oc-secret-about">
-          <bdi>{visible(purpose)}</bdi> · {h.once}
+          <bdi>{visible(purpose)}</bdi>
+          {!remember || !automation ? ` · ${h.once}` : ""}
         </div>
         <div className="note">
           <bdi className="k2 t12 el">{visible(field)}</bdi>
@@ -170,6 +185,17 @@ export function Secret({ task, request }: { task: Task; request: SecretRequest }
             </div>
           )}
         </div>
+        {automation && (
+          <label className="oc-secret-tools t12">
+            <input
+              type="checkbox"
+              disabled={pending}
+              checked={remember}
+              onChange={(e) => allow(e.target.checked)}
+            />
+            {v.remember(automation)}
+          </label>
+        )}
         {error && (
           <div className="oc-secret-tools t12" role="alert">
             {error}

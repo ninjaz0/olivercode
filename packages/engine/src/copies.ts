@@ -10,6 +10,7 @@ import {
   type PutBackRecord,
   type Query,
   type Receipt,
+  type RepositorySet,
   type Response,
   type SnapshotProgress,
   type Task,
@@ -26,13 +27,19 @@ import {
   copyDirectory,
   copyGitChanged,
   copyOptions,
+  discoverRepositories,
   disposeCopy,
   type Journal,
+  layoutFor,
   locateCopy,
+  type Member,
   materialize,
+  materializeMember,
+  memberOf,
   putBackPreview,
   readAdvice,
   reconnectCopy,
+  recoverAttachment,
   relocateCopy,
   reusableDraft,
   type Snapshot,
@@ -53,13 +60,22 @@ type Copy = Extract<Workspace, { kind: "copy" }>;
 type TransferCommand = Extract<Command, { type: "put_back" | "undo_put_back" }>;
 type CopyCommand = Extract<
   Command,
-  { type: "put_back" | "undo_put_back" | "remove_copy" | "clean_copy_cache" | "restore_copy" }
+  {
+    type:
+      | "attach_repo"
+      | "put_back"
+      | "undo_put_back"
+      | "remove_copy"
+      | "clean_copy_cache"
+      | "restore_copy";
+  }
 >;
 type CopyQuery = Extract<
   Query,
   {
     type:
       | "copies"
+      | "project_repos"
       | "copy_options"
       | "put_back_preview"
       | "restore_copy_preview"
@@ -68,7 +84,47 @@ type CopyQuery = Extract<
 >;
 type Direction = "finish" | "rollback";
 
-type ReturnJournal = Journal & { record?: PutBackRecord };
+type ReturnJournal = Journal & { record?: PutBackRecord; repository?: string };
+function destinationOf(row: CopyRecord, repository?: string) {
+  if (!repository) return row.projectDir;
+  const member = row.layout?.members.find((m) => m.external && m.path === repository);
+  if (!member) throw new Error("invalid_selection");
+  return member.root;
+}
+function scopeSnapshot(row: CopyRecord, s: Snapshot, repository?: string): Snapshot {
+  const external = row.layout?.members.filter((m) => m.external).map((m) => `${m.path}/`) ?? [];
+  const prefix = repository ? `${repository}/` : "";
+  const take = (path: string) =>
+    prefix ? path.startsWith(prefix) : !external.some((p) => path.startsWith(p));
+  const project = <T extends { path: string }>(items: T[]) =>
+    items.filter((f) => take(f.path)).map((f) => ({ ...f, path: f.path.slice(prefix.length) }));
+  return {
+    ...s,
+    files: project(s.files),
+    skipped: project(s.skipped.filter((f) => !metadata(row, f.path))),
+    directories: s.directories?.filter(take).map((p) => p.slice(prefix.length)),
+  };
+}
+function metadata(row: CopyRecord, path: string) {
+  return (
+    (!!row.tree && path === ".git") ||
+    !!row.layout?.members.some((m) => m.tree && path === `${m.path}/.git`)
+  );
+}
+function expose(row: CopyRecord) {
+  row.workspace.repositories = row.layout?.members.map(
+    ({ path, root, branches, current, external, base, tree }) => ({
+      path,
+      root,
+      branches,
+      current: base ?? current,
+      external,
+      // Rebuilt from a snapshot: the files are there, the Git checkout is not.
+      unavailable: tree ? undefined : true,
+    }),
+  );
+}
+
 type Peer = { taskId: string; turnId: string; updatedAt: number };
 type PeerMove = { id: string; turnId: string; before?: number; after: number };
 
@@ -83,6 +139,8 @@ export function trackSettlement(db: Store, task: Task) {
 }
 
 export interface CopyRecord extends CopyLocation {
+  selection?: RepositorySet;
+  attaching?: Member;
   taskId: string;
   workspace: Copy;
   baseline?: string;
@@ -136,6 +194,7 @@ export function copyProject(db: Store, root: string): Project | undefined {
       row.workspace.state === "ready" &&
       !row.draft &&
       !row.restoring &&
+      !row.attaching &&
       !row.removing,
     recoveryPending: !!row.recoveryPending,
     missing: row.workspace.state !== "ready",
@@ -300,6 +359,7 @@ export class Copies {
           (r) =>
             overlaps(dirname(r.workDir), root) ||
             (r.restoring && overlaps(dirname(r.restoring.target.workDir), root)) ||
+            r.workspace.recoveredRepositories?.some((dir) => overlaps(dir, root)) ||
             r.unfinished?.some((dir) => overlaps(dirname(dir), root)),
         )
     )
@@ -316,13 +376,22 @@ export class Copies {
       throw new Error("overlapping_data");
     return join(parent, "w");
   }
-  assign(task: Task, copy?: { base?: string; baseCommit?: string; branchStem?: string }) {
+  assign(
+    task: Task,
+    copy?: {
+      base?: string;
+      baseCommit?: string;
+      branchStem?: string;
+      repositories?: RepositorySet;
+    },
+  ) {
     if (this.db.all("copies", task.taskId).length) throw new Error("duplicate_task");
     this.protectProject(task.projectDir);
     task.workDir = task.projectDir;
     task.workspace = { kind: "folder" };
     if (!copy) return;
     const row = this.newCopy(task.taskId, task.projectDir, copy.base);
+    row.selection = copy.repositories ?? this.ledger.project(task.projectDir).repositories;
     row.baseCommit = copy.baseCommit;
     row.branchStem = copy.branchStem;
     task.workDir = row.workDir;
@@ -416,6 +485,7 @@ export class Copies {
     if (requested?.fromTaskId) {
       const task = this.ledger.task(requested.fromTaskId);
       if (
+        requested.repositories ||
         requested.branchStem ||
         requested.base ||
         requested.setupPlanId ||
@@ -432,6 +502,8 @@ export class Copies {
     }
     if (
       !requested ||
+      requested.repositories ||
+      this.ledger.project(root).repositories ||
       requested.branchStem ||
       requested.base ||
       !this.settings.copies.prepareWhileTyping
@@ -472,6 +544,7 @@ export class Copies {
     });
   }
   private async validDraft(row: CopyRecord) {
+    if (row.layout) return false;
     if (!row.baseline) return false;
     await this.original(row);
     const work = await this.runtime.snapshots(row.workDir);
@@ -530,13 +603,15 @@ export class Copies {
     if (row.workspace.state === "preparing" || row.restoring || row.draft)
       throw new Error("task_busy");
     if (!sameRoot(row.projectDir, task.projectDir)) throw new Error("invalid_copy");
-    if (row.recoveryPending) throw new Error("recovery_pending");
+    if (row.recoveryPending || row.attaching) throw new Error("recovery_pending");
   }
   blocked(root: string) {
     return this.db.all("copies").some((c) => c.recoveryPending && overlaps(c.workDir, root));
   }
   private async original(row: CopyRecord) {
     if (!this.ledger.project(row.projectDir).trusted) throw new Error("untrusted_project");
+    for (const m of row.layout?.members ?? [])
+      if (m.external && !this.ledger.project(m.root).trusted) throw new Error("untrusted_project");
     const real = await canonical(row.projectDir).catch(() => undefined);
     const valid = !!real && sameRoot(real, row.projectDir);
     this.ledger.folder(row.projectDir, !valid);
@@ -544,6 +619,7 @@ export class Copies {
   }
   async check(row: CopyRecord) {
     if (
+      row.attaching ||
       row.restoring ||
       row.removing ||
       row.workspace.state === "removed" ||
@@ -596,6 +672,21 @@ export class Copies {
     if (matches.length > 1) throw new Error("multiple_recoveries");
     return matches[0]?.workDir ?? root;
   }
+  private async cancelAttachment(row: CopyRecord) {
+    const member = row.attaching;
+    if (!member) return;
+    await this.original(row);
+    if (member.external && !this.ledger.project(member.root).trusted)
+      throw new Error("untrusted_project");
+    const saved = await recoverAttachment(row, member, this.runtime.git, this.runtime.max(), () =>
+      this.db.transaction(() => this.write(row)),
+    );
+    if (saved) {
+      row.workspace.recoveredRepositories = [...(row.workspace.recoveredRepositories ?? []), saved];
+    }
+    row.attaching = undefined;
+    this.db.transaction(() => this.publish(row));
+  }
   async startup() {
     for (const row of this.db.all("copies")) {
       try {
@@ -606,6 +697,7 @@ export class Copies {
         }
         if (!this.ledger.project(row.projectDir).trusted) continue;
         await this.serialized(row.projectDir, async () => {
+          await this.cancelAttachment(row);
           if (row.workspace.state === "preparing") await this.discard(row);
           else if (!row.removing) await this.check(row);
         });
@@ -649,6 +741,14 @@ export class Copies {
         const checkpoint = () => this.db.transaction(() => this.write(row));
         cancel.throwIfAborted();
         await this.original(row);
+        row.layout = await layoutFor(
+          row.projectDir,
+          this.runtime.git,
+          (dir) => this.ledger.project(dir).trusted,
+          row.selection,
+        );
+        if (row.layout && row.draft) throw new Error("unsupported");
+        checkpoint();
         const plan = await materialize(
           row,
           this.runtime.git,
@@ -659,11 +759,11 @@ export class Copies {
           progress,
         );
         row.include = plan.include;
+        expose(row);
         checkpoint();
         const store = await this.runtime.snapshots(row.workDir);
         const baseline = await store.take({ signal: cancel });
-        if (baseline.skipped.some((s) => s.path !== ".git" || !row.tree))
-          throw new Error("unsupported");
+        if (baseline.skipped.some((s) => !metadata(row, s.path))) throw new Error("unsupported");
         await this.original(row);
         await verifyCopy(row, this.runtime.git);
         cancel.throwIfAborted();
@@ -739,13 +839,20 @@ export class Copies {
     }
     return this.runtime.snapshots(await scheduler.trusted(task.workDir));
   }
-  private async expected(row: CopyRecord, work: Snapshots, original: Snapshots) {
+  private async expected(
+    row: CopyRecord,
+    work: Snapshots,
+    original: Snapshots,
+    repository?: string,
+  ) {
     if (!row.baseline) throw new Error("copy_removed");
     const baseline = await work.get(row.baseline);
     return advanceCopy(
-      baseline,
+      scopeSnapshot(row, baseline, repository),
       await Promise.all(
-        row.stack.map(async (j) => ({ paths: j.paths, target: await original.get(j.target) })),
+        row.stack
+          .filter((j) => j.repository === repository)
+          .map(async (j) => ({ paths: j.paths, target: await original.get(j.target) })),
       ),
     );
   }
@@ -767,7 +874,7 @@ export class Copies {
     const target = await work.view({ include, localLinksOnly: true });
     const dirs = new Set(target.directories);
     if (target.skipped.some((s) => s.reason !== "ignored")) return "unknown";
-    if (target.skipped.some((s) => s.path !== ".git" || !row.tree)) return "unsaved";
+    if (target.skipped.some((s) => !metadata(row, s.path))) return "unsaved";
     // An ignored file or a new empty folder can be the user's only copy.
     for (const item of [...target.files, ...expected.files]) {
       const parts = item.path.split("/");
@@ -779,11 +886,23 @@ export class Copies {
       row.approved = target.files.map((item) => [item.path, item.stamp ?? ""]);
       row.approvedDirs = target.directories;
     }
-    if (!copyChanges(expected, target).changes.length)
+    for (const m of row.layout?.members ?? []) {
+      if (!m.external) continue;
+      const external = await this.runtime.snapshots(m.root);
+      const start = await this.expected(row, work, external, m.path);
+      if (
+        putBackPreview(start, scopeSnapshot(row, target, m.path), await external.view()).files.some(
+          (f) => !f.same,
+        )
+      )
+        return "unsaved";
+    }
+    const local = scopeSnapshot(row, target);
+    if (!copyChanges(expected, local).changes.length)
       return row.stack.length ? "returned" : "unchanged";
     const view = await original.view({ include });
     if (view.skipped.some((s) => s.reason !== "ignored")) return "unknown";
-    if (putBackPreview(expected, target, view).files.some((file) => !file.same)) return "unsaved";
+    if (putBackPreview(expected, local, view).files.some((file) => !file.same)) return "unsaved";
     return "returned";
   }
   changed(task: Task) {
@@ -892,6 +1011,11 @@ export class Copies {
         ...(await this.restorePreview(this.owned(q.taskId))),
       }));
     }
+    if (q.type === "project_repos") {
+      const root = await scheduler.trusted(await canonical(q.projectDir));
+      const found = await discoverRepositories(root, this.runtime.git, q.details);
+      return { type: q.type, ...found, selection: this.ledger.project(root).repositories };
+    }
     if (q.type === "copy_options") {
       const root = await scheduler.trusted(await canonical(q.projectDir));
       this.protectProject(root);
@@ -909,14 +1033,18 @@ export class Copies {
     }
     const row = this.owned(q.taskId);
     await this.ready(row);
-    const original = await this.runtime.snapshots(row.projectDir);
+    const original = await this.runtime.snapshots(destinationOf(row, q.repository));
     const work = await this.runtime.snapshots(row.workDir);
-    const expected = await this.expected(row, work, original);
+    const expected = await this.expected(row, work, original, q.repository);
     const include = this.included(row, expected);
     const target = await work.view({ include, localLinksOnly: true });
     return {
       type: q.type,
-      ...putBackPreview(expected, target, await original.view({ include })),
+      ...putBackPreview(
+        expected,
+        scopeSnapshot(row, target, q.repository),
+        await original.view({ include: new Set(expected.files.map((f) => f.path)) }),
+      ),
     };
   }
   private peers(row: CopyRecord, batchId: string, taskId: string) {
@@ -1043,11 +1171,15 @@ export class Copies {
             unchangedPeers: [],
           };
           applied.moves = this.movePeers(row, record, true, command.pick?.peers);
-          row.stack.push({ ...journal, record });
+          row.stack.push({ ...journal, record, repository: command.repository });
         }
         if (previous?.record) applied.moves = this.movePeers(row, previous.record, false);
         row.workspace.putBackAt =
-          command.type === "put_back" && journal.completeCopy ? Date.now() : undefined;
+          command.type === "put_back" &&
+          journal.completeCopy &&
+          !row.layout?.members.some((m) => m.external)
+            ? Date.now()
+            : undefined;
       } else if (direction === "rollback" && row.applied?.id === journal.id) {
         const record =
           command.type === "put_back"
@@ -1102,7 +1234,10 @@ export class Copies {
     });
   }
   private async transfer(row: CopyRecord, command: TransferCommand, scheduler: Scheduler) {
-    const { projectDir, workDir } = row;
+    const { workDir } = row;
+    const repository =
+      command.type === "undo_put_back" ? row.stack.at(-1)?.repository : command.repository;
+    const projectDir = destinationOf(row, repository);
     if (command.type === "put_back") this.confirmPick(row, command);
     else if (command.putBackId && command.putBackId !== row.stack.at(-1)?.id)
       throw new Error("source_changed");
@@ -1122,7 +1257,7 @@ export class Copies {
     const put = async () => {
       await this.ready(row);
       const work = await this.runtime.snapshots(workDir);
-      const expected = await this.expected(row, work, original);
+      const expected = await this.expected(row, work, original, repository);
       options.include = this.included(row, expected);
       const target = await work.take({ include: options.include, localLinksOnly: true });
       if (task) this.db.transaction(() => this.remember(task, target.id));
@@ -1133,8 +1268,9 @@ export class Copies {
       )
         throw new Error("unsupported");
       await this.ready(row);
-      return original.putBack(work, expected, target, {
+      return original.putBack(work, expected, scopeSnapshot(row, target, repository), {
         ...options,
+        include: new Set(expected.files.map((f) => f.path)),
         selection: command.type === "put_back" ? command.paths : undefined,
       });
     };
@@ -1305,6 +1441,14 @@ export class Copies {
       directoryId: target.directoryId,
       storageId: target.storageId,
       tree: undefined,
+      layout: row.layout && {
+        ...row.layout,
+        members: row.layout.members.map((m) => ({
+          ...m,
+          tree: undefined,
+          directoryId: undefined,
+        })),
+      },
       restoring: undefined,
       approved: undefined,
       removing: false,
@@ -1317,6 +1461,7 @@ export class Copies {
         putBackAt: undefined,
       },
     };
+    expose(next);
     this.db.transaction(() => {
       const tasks = this.tasks(row);
       this.db.remove("copies", pathKey(row.workDir));
@@ -1361,8 +1506,7 @@ export class Copies {
           include: new Set(row.approved?.map(([path]) => path)),
           localLinksOnly: true,
         });
-        if (last.skipped.some((s) => s.path !== ".git" || !row.tree))
-          throw new Error("unsaved_copy");
+        if (last.skipped.some((s) => !metadata(row, s.path))) throw new Error("unsaved_copy");
         row.latest = { id: last.id, at: Date.now() };
       }
       await this.ready(row);
@@ -1394,10 +1538,73 @@ export class Copies {
         command.type === "undo_put_back" ||
         command.type === "clean_copy_cache";
       this.assertIdle(row, original);
-      unlock = scheduler.reserve(row.workDir, false, original ? row.projectDir : undefined);
+      const destination =
+        command.type === "put_back"
+          ? destinationOf(row, command.repository)
+          : command.type === "undo_put_back"
+            ? destinationOf(row, row.stack.at(-1)?.repository)
+            : command.type === "attach_repo"
+              ? command.projectDir
+              : row.projectDir;
+      unlock = scheduler.reserve(
+        row.workDir,
+        false,
+        original || command.type === "attach_repo" ? destination : undefined,
+      );
       ids.push(...new Set([row.taskId, ...this.tasks(row).map((t) => t.taskId)]));
       for (const id of ids) this.runtime.changing.add(id);
       this.db.transaction(() => this.ledger.receipt(command, "accepted"));
+      if (command.type === "attach_repo") {
+        return await this.serialized(row.projectDir, async () => {
+          await this.cancelAttachment(row);
+          await this.ready(row);
+          if (!row.baseline) throw new Error("invalid_copy");
+          const m = await memberOf(
+            row.projectDir,
+            command.projectDir,
+            this.runtime.git,
+            (dir) => this.ledger.project(dir).trusted,
+            command.base,
+          );
+          if (row.layout?.members.some((x) => sameRoot(x.root, m.root)))
+            throw new Error("duplicate_repository");
+          if (m.external) await scheduler.trusted(m.root);
+          const work = await this.runtime.snapshots(row.workDir);
+          const checkpoint = () => this.db.transaction(() => this.write(row));
+          let next: Snapshot;
+          try {
+            const additions = await materializeMember(
+              row,
+              m,
+              this.runtime.git,
+              this.runtime.max(),
+              this.shutdown.signal,
+              () => {
+                row.attaching = m;
+                checkpoint();
+              },
+              () => {},
+            );
+            const include = [...(row.include ?? []), ...additions];
+            next = await work.take({ include: new Set(include) });
+            const baseline = await work.extendBaseline(row.baseline, next, `${m.path}/`);
+            row.include = include;
+            row.baseline = baseline;
+          } catch (error) {
+            await this.cancelAttachment(row);
+            throw error;
+          }
+          row.attaching = undefined;
+          row.layout ??= { members: [], omit: [], shared: true };
+          row.layout.members.push(m);
+          expose(row);
+          row.latest = { id: next.id, at: Date.now() };
+          return this.db.transaction(() => {
+            this.publish(row);
+            return this.ledger.receipt(command, "done");
+          });
+        });
+      }
       if (command.type === "remove_copy") {
         if (command.cleanup && command.force) throw new Error("invalid_selection");
         await this.remove(row, scheduler, command.force, command.cleanup);
@@ -1503,7 +1710,11 @@ export class Copies {
         if (row.baseline) keep.add(row.baseline);
         if (row.latest) keep.add(row.latest.id);
       }
-      if (!sameRoot(row.projectDir, root)) continue;
+      if (
+        !sameRoot(row.projectDir, root) &&
+        !row.layout?.members.some((m) => m.external && sameRoot(m.root, root))
+      )
+        continue;
       for (const j of row.stack) {
         keep.add(j.backup);
         keep.add(j.target);
@@ -1573,14 +1784,17 @@ export class Copies {
   async relocateWorktrees(tasks: Task[], root: string) {
     for (const task of tasks) {
       const row = this.record(task.workDir);
-      if (row?.tree && row.workspace.state !== "removed")
-        await relocateCopy(row, this.runtime.git, root);
+      if (row && row.workspace.state !== "removed") await relocateCopy(row, this.runtime.git, root);
     }
   }
   relocate(task: Task, root: string) {
     const row = this.record(task.workDir);
     if (row) {
-      if (row.tree && row.workspace.state === "missing") row.workspace.state = "ready";
+      const members = row.layout?.members ?? [];
+      if ((row.tree || members.some((m) => m.tree)) && row.workspace.state === "missing")
+        row.workspace.state = "ready";
+      for (const m of members) if (!m.external) m.root = join(root, m.path);
+      if (members.length) expose(row);
       task.workspace = row.workspace;
       row.projectDir = root;
       this.write(row);

@@ -71,6 +71,63 @@ async function setup(
   const calls = () => trace(f.agentDir).filter((v) => v.startsWith("mcp app"));
   return { ...f, services, create, approve, tasks, calls, cleanup: temp.cleanup };
 }
+test("同一目录带附件发话，同意卡列明接收方和文件，重复发送只排一次", async (t) => {
+  const f = await setup(t, [
+    [],
+    [app("send_attachments", { taskId: "target", text: "复核", files: ["日报.md"] }, 2)],
+    [],
+  ]);
+  writeFileSync(join(f.projectDir, "日报.md"), "sample");
+  await f.create("接收", "target");
+  await f.wait("completed", "target");
+  await f.create("发送", "t", "all");
+  const card = await f.approve();
+  assert.match(card.command ?? "", /日报\.md/);
+  await f.wait("completed");
+  await t.waitFor(async () => assert.equal((await f.conversation("target")).turns.length, 2), {
+    timeout: 8000,
+  });
+  const result = await f.wait("completed", "target");
+  const sent = result.entries.filter((e) => e.kind === "message" && e.attachments?.length);
+  assert.equal(sent.length, 1);
+  const entry = sent[0];
+  assert.ok(entry?.kind === "message");
+  assert.deepEqual(entry.attachments, [{ type: "file", path: "日报.md" }]);
+  assert.match(entry.text, /另一条 AI.*\n复核/);
+});
+test("附件替换、越出目录和越权时没有投递，反馈只在确认后留下本地草稿", async (t) => {
+  const f = await setup(t, [
+    [],
+    [],
+    [
+      app("send_attachments", { taskId: "target", text: "查看", files: ["日报.md"] }),
+      app("send_attachments", { taskId: "target", text: "查看", files: ["../x"] }),
+      app("send_attachments", { taskId: "wide", text: "查看", files: ["日报.md"] }),
+      app("feedback", { title: "开关问题", body: "重启后未保留" }),
+      app("feedback", { title: "排版问题", body: "一列跑到了右侧" }),
+    ],
+  ]);
+  const path = join(f.projectDir, "日报.md");
+  writeFileSync(path, "sample");
+  await f.create("接收", "target");
+  await f.wait("completed", "target");
+  await f.create("接收", "wide", "all");
+  await f.wait("completed", "wide");
+  await f.create("发送");
+  await f.wait("awaiting_approval");
+  writeFileSync(path, "changed contents");
+  await f.approve();
+  await f.approve("deny");
+  await f.approve();
+  const result = await f.wait("completed");
+  assert.equal((await f.conversation("target")).turns.length, 1);
+  assert.equal((await f.conversation("wide")).turns.length, 1);
+  assert.deepEqual(f.calls(), [...Array(4).fill("mcp app denied"), "mcp app ok"]);
+  const saved = result.entries.filter((e) => e.kind === "message" && e.role === "assistant");
+  assert.match(JSON.stringify(saved), /一列跑到了右侧/);
+  assert.doesNotMatch(JSON.stringify(saved), /重启后未保留/);
+});
+
 test("店长每天早上汇总订单，一次同意只落一条安排", async (t) => {
   const f = await setup(t, [
     [
@@ -802,4 +859,89 @@ test("即使当前任务允许所有操作，写工作流也要看完整中文�
   assert.equal(list.flows[0]?.definition.agentId, "test");
   assert.equal(list.flows[0]?.definition.permission, "ask");
   assert.deepEqual(f.calls(), Array(3).fill("mcp app ok"));
+});
+
+test("多台电脑：本机同意绑定到设备，重复派单只做一次，搬家止于提议", async (t) => {
+  const hostId = randomUUID(),
+    deviceId = randomUUID();
+  const f = await setup(t, [
+    [
+      app("list_computers"),
+      app("computer_projects", { hostId }),
+      app("dispatch_task", { hostId, projectId: "work", agentId: "test", text: "处理订单" }, 2),
+      app("computer_progress", { hostId }),
+      app("propose_move", { hostId }),
+    ],
+  ]);
+  let count = 0;
+  const peer = {
+    hostId,
+    traceId: randomUUID(),
+    status: "online" as const,
+    name: "台式机",
+    icon: "desktop" as const,
+    pinned: false,
+    routes: [{ origin: "http://127.0.0.1:3999" }],
+    temporary: false,
+    features: ["capacity", "transfer"],
+    tasks: [],
+    grant: {
+      deviceId,
+      revision: 1,
+      name: "笔记本",
+      pairedAt: 1,
+      lastUsed: 1,
+      kind: "computer" as const,
+      permissions: ["progress" as const, "compose" as const, "transfer" as const],
+    },
+  };
+  f.services.computers = {
+    async overview() {
+      return { controller: false, nextController: false, computers: [peer] };
+    },
+    async refresh() {
+      return peer;
+    },
+    async visit({ hostId: id, call }) {
+      assert.equal(id, hostId);
+      if (call.type === "projects")
+        return {
+          type: "projects",
+          projects: [
+            {
+              name: "订单",
+              projectId: "work",
+              agents: [{ agentId: "test", name: "本机测试", auto: false }],
+            },
+          ],
+        };
+      assert.equal(call.type, "create");
+      assert.equal(call.permission, "ask");
+      assert.equal(call.copy, true);
+      count++;
+      return {
+        type: "receipt",
+        commandId: call.commandId,
+        status: "accepted",
+        taskId: "other",
+        turnId: "remote-turn",
+      };
+    },
+  };
+  await f.create("查看并派单");
+  for (let i = 0; i < 5; i++) {
+    const card = await f.approve();
+    assert.ok(card.desktopOnly);
+    if (i === 2) {
+      assert.match(card.title, /台式机/);
+      assert.match(card.command ?? "", /处理订单/);
+    }
+  }
+  const { task } = await f.wait("completed");
+  assert.equal(count, 1);
+  assert.equal(task.moveProposal?.hostId, hostId);
+  assert.equal(task.peerJobs?.length, 1);
+  assert.equal(task.peerJobs[0]?.turnId, "remote-turn");
+  assert.equal(task.transfer, undefined);
+  assert.deepEqual(f.calls(), Array(6).fill("mcp app ok"));
 });

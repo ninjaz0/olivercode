@@ -50,6 +50,7 @@ export interface CaptureOptions {
   phase?: SnapshotProgress["phase"];
   include?: ReadonlySet<string>;
   exclude?: string;
+  omit?: ReadonlySet<string>;
   localLinksOnly?: boolean;
   onDirectory?: (path: string) => void;
 }
@@ -243,6 +244,7 @@ export async function* scan(
       if (++visited % 128 === 0) await yieldIO();
       options.signal?.throwIfAborted();
       const path = prefix + name;
+      if (options.omit?.has(path)) continue;
       if (isGit(name) || (!forced.has(path) && defaults.has(name.toLowerCase()))) {
         skip(path, "ignored");
         continue;

@@ -8,9 +8,11 @@ import { type Anchor, anchorOf, Popover, useToast } from "../../kit/overlay.tsx"
 import { pathKey } from "../settings/operations.ts";
 import { Commit, Transfer } from "./Commit.tsx";
 import { Modules } from "./Modules.tsx";
+import { MultiFooter } from "./Multi.tsx";
 import { Permissions } from "./Permissions.tsx";
+import { RepositoryPicker } from "./Repositories.tsx";
 import { clean, Pending, short, useAction, useRead, useRepo, version, Window } from "./shared.tsx";
-import { problem, gitText as t } from "./text.ts";
+import { problem, repoText, gitText as t } from "./text.ts";
 
 type Git = Extract<GitStatus, { kind: "git" }>;
 type Close = { close: () => void };
@@ -282,6 +284,7 @@ export function GitFooter({
 }) {
   const { workDir } = task;
   const repo = useRepo(workDir, task.state);
+  const [attaching, attach] = useState(false);
   const client = useClient();
   const [anchor, setAnchor] = useState<Anchor>();
   const [view, setView] = useState<View | undefined>(() =>
@@ -329,6 +332,13 @@ export function GitFooter({
       toast(t.chooseFolder);
     }
   }
+  if (
+    !view &&
+    !task.folderMissing &&
+    (repo.data?.kind === "folder" ||
+      (task.workspace.kind === "copy" && task.workspace.repositories?.length))
+  )
+    return <MultiFooter task={task} bar={bar} showChanges={showChanges} />;
   if (!view && !state) {
     if (bar || task.folderMissing || task.state === "queued") return null;
     const reason =
@@ -370,6 +380,7 @@ export function GitFooter({
       ) : (
         <div className="f oc-git-foot">
           {branch}
+          <MultiFooter task={task} bar={false} />
           <span className="sp" />
           {showChanges && (
             <Button size="sm" onClick={showChanges}>
@@ -381,6 +392,9 @@ export function GitFooter({
             <Icon name="cd" size="xs" />
           </Button>
         </div>
+      )}
+      {attaching && (
+        <RepositoryPicker projectDir={task.projectDir} task={task} close={() => attach(false)} />
       )}
       {state && anchor && (
         <Popover
@@ -403,6 +417,19 @@ export function GitFooter({
                 : t.cached}
             </div>
           </div>
+          {task.workspace.kind === "copy" && (
+            <button
+              type="button"
+              className="mi"
+              onClick={() => {
+                setAnchor(undefined);
+                attach(true);
+              }}
+            >
+              <Icon name="plus" />
+              {repoText.add}
+            </button>
+          )}
           {state.autoSkipped && (
             <div className="oc-git-summary t12 am">
               {t.autoSkip} · {problem({ code: state.autoSkipped })}

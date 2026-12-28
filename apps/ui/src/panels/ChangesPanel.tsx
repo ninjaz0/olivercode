@@ -16,8 +16,9 @@ import { Button, Empty, Icon, IconButton, LineCount, Segmented, Spinner } from "
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
 import { Compare, History } from "../pages/git/History.tsx";
+import { memberDir, RepositoryPicker, useRepositories } from "../pages/git/Repositories.tsx";
 import { useRepo } from "../pages/git/shared.tsx";
-import { gitText as g, problem } from "../pages/git/text.ts";
+import { gitText as g, problem, repoText as rt } from "../pages/git/text.ts";
 import { displayPath, pathKey } from "../pages/task/path.ts";
 import "./ChangesPanel.css";
 
@@ -261,7 +262,13 @@ function Panel({
 }: ChangesPanelProps & { turn?: Turn }) {
   const { taskId, projectDir } = task;
   const { engine, git } = useClient();
-  const statusGit = useRepo(task.workDir, task.state);
+  const repos = useRepositories(task.projectDir, task);
+  const [filter, setFilter] = useState("*");
+  const [attach, showAttach] = useState(false);
+  const grouped = repos.some((r) => r.path);
+  const selected = repos.find((r) => r.path === filter);
+  const gitDir = selected ? memberDir(task, selected.path) : task.workDir;
+  const statusGit = useRepo(gitDir, task.state);
   const repo = statusGit.data?.kind === "git" ? statusGit.data : undefined;
   const [history, setHistory] = useState(false);
   const { settings } = useSettings();
@@ -300,9 +307,9 @@ function Panel({
         taskId,
         turnId,
         whole,
-        source ? { api: git, workDir: task.workDir, source } : undefined,
+        source ? { api: git, workDir: gitDir, source } : undefined,
       ),
-    [engine, taskId, turnId, whole, git, task.workDir, source],
+    [engine, taskId, turnId, whole, git, gitDir, source],
   );
   const result = useResource(api.list, source ? repo?.checkedAt : undefined);
   const changes = result.data?.changes;
@@ -315,7 +322,15 @@ function Panel({
     [api, changes, query],
   );
   const found = useResource(query && changes ? find : null);
-  const filtered = (query ? found.data : changes) ?? [];
+  const group = (c: Change) =>
+    repos.find((r) => r.path && c.path.startsWith(`${r.path}/`))?.path ?? "";
+  const matches = (query ? found.data : changes) ?? [];
+  const filtered =
+    !source && grouped
+      ? matches
+          .filter((c) => filter === "*" || group(c) === filter)
+          .sort((a, b) => group(a).localeCompare(group(b)))
+      : matches;
   const targetKey = target && pathKey(task.workDir, target);
   const targetIndex = targetKey
     ? filtered.findIndex((c) => pathKey(task.workDir, c.path) === targetKey)
@@ -459,7 +474,35 @@ function Panel({
   }
   return (
     <div className="oc-changes">
+      {attach && (
+        <RepositoryPicker
+          projectDir={task.projectDir}
+          task={task}
+          close={() => showAttach(false)}
+        />
+      )}
       <div className="tl">
+        {grouped && (
+          <select
+            className="fld sm oc-repo-base"
+            aria-label={rt.title}
+            value={filter}
+            onChange={(e) => {
+              setFilter(e.target.value);
+              choose("turn");
+            }}
+          >
+            <option value="*">{rt.roots}</option>
+            {repos
+              .filter((r) => r.path)
+              .map((r) => (
+                <option key={r.path} value={r.path}>
+                  {visiblePath(r.path)}
+                </option>
+              ))}
+            <option value="">{repos.some((r) => !r.path) ? rt.original : rt.other}</option>
+          </select>
+        )}
         <ScopeMenu
           scope={scope}
           git={!!repo}
@@ -468,6 +511,9 @@ function Panel({
           ignore={ignoreValue}
           setIgnore={setIgnore}
         />
+        {task.workspace.kind === "copy" && grouped && (
+          <IconButton icon="plus" label={rt.add} size="sm" onClick={() => showAttach(true)} />
+        )}
         {!!changes?.length && (
           <>
             <span className="n k2">{text.files(active.length)}</span>
@@ -521,7 +567,7 @@ function Panel({
       </div>
       {source && (
         <Compare
-          workDir={task.workDir}
+          workDir={gitDir}
           root={repo?.root}
           source={source}
           view={result.data?.git}
@@ -532,7 +578,7 @@ function Panel({
       )}
       {history && (
         <History
-          workDir={task.workDir}
+          workDir={gitDir}
           main={repo?.main}
           head={repo?.head}
           choose={choose}
@@ -597,7 +643,18 @@ function Panel({
                 listRef.current?.scrollTo(0, 0);
               }}
             />
-            {files.map(render)}
+            {files.map((file, i) =>
+              !source && grouped && filter === "*" ? (
+                <div key={file.path}>
+                  {(!i || group(files[i - 1] ?? file) !== group(file)) && (
+                    <div className="oc-git-group k2">{visiblePath(group(file) || rt.other)}</div>
+                  )}
+                  {render(file)}
+                </div>
+              ) : (
+                render(file)
+              ),
+            )}
           </>
         )}
         {preview.data === null && !whole && !blocked && (

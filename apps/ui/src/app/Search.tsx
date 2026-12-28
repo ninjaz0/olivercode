@@ -1,5 +1,9 @@
 import { type AppClient, parseTaskUrl, type SearchHit, type Tool } from "@olivercode/contracts";
 import { useEffect, useId, useRef, useState } from "react";
+import { showBoard } from "../computers/Board.tsx";
+import { address } from "../computers/Conversation.tsx";
+import { useComputers } from "../computers/state.tsx";
+import { badge, w as pc } from "../computers/text.ts";
 import { Icon, Key, Spinner } from "../kit/basic.tsx";
 import { type IconName, icons } from "../kit/icons.ts";
 import { Sheet, useToast } from "../kit/overlay.tsx";
@@ -191,6 +195,22 @@ export function Search({
       hint: [context(id), folderName(task.projectDir)].filter(Boolean).join(" · "),
       run: () => go({ page: "task", taskId: id }),
     });
+  }
+  const peers = useComputers();
+  for (const p of peers.computers) {
+    for (const t of p.tasks
+      .filter((t) => query && [p.name, t.title, t.projectName].some((s) => s && includes(s, query)))
+      .slice(0, 5)) {
+      const key = address(p, t);
+      rows.push({
+        section: pc.all,
+        key,
+        title: t.title,
+        icon: "pc",
+        hint: badge(p),
+        run: () => showBoard(key, query),
+      });
+    }
   }
   if (jump) taskRow(jump);
   if (tasks.has(query)) taskRow(query);

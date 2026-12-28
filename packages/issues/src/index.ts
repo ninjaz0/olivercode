@@ -10,8 +10,13 @@ export type { IssueFetch } from "./transport.ts";
 export function createIssues({
   send,
   github,
+  openSite,
   ...options
-}: Omit<IssueOptions, "drivers"> & { send: IssueFetch; github?: GitHubRequest }) {
-  return createIssueService({ ...options, drivers: providers(send, github) });
+}: Omit<IssueOptions, "drivers"> & {
+  send: IssueFetch;
+  github?: GitHubRequest;
+  openSite?: import("./sites.ts").Open;
+}) {
+  return createIssueService({ ...options, drivers: providers(send, github, openSite) });
 }
 export { type IssueToolContext, issueTools } from "./tools.ts";

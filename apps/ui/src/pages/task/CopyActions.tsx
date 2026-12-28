@@ -20,6 +20,7 @@ import { clock } from "../../app/time.ts";
 import { issue } from "../../composer/model.ts";
 import { Button, Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { repoText as repoLabels } from "../git/text.ts";
 import { checkTask, copyError, type Operation, type Review } from "./copies.ts";
 import { CopyProblem, type Problem, PutBack } from "./PutBack.tsx";
 import { RestoreCopy } from "./RestoreCopy.tsx";
@@ -84,6 +85,43 @@ export default function CopyProvider({ children }: { children: ReactNode }) {
             peers: peers.map(({ taskId, turnId, updatedAt }) => ({ taskId, turnId, updatedAt })),
           }
         : undefined;
+    const external =
+      task.workspace.kind === "copy"
+        ? (task.workspace.repositories?.filter((r) => r.external) ?? [])
+        : [];
+    if (!undo && external.length) {
+      const results: string[] = [];
+      const destinations = [...external.map((r) => r.path), ""];
+      for (const repository of destinations) {
+        const prefix = repository ? `${repository}/` : "";
+        const take = (values: string[]) =>
+          values
+            .filter((x) =>
+              prefix ? x.startsWith(prefix) : !external.some((r) => x.startsWith(`${r.path}/`)),
+            )
+            .map((x) => x.slice(prefix.length));
+        const chosen = take(paths);
+        if (!chosen.length) continue;
+        const label = repository || folderName(task.projectDir);
+        try {
+          const result = await issue(engine, {
+            type: "put_back",
+            taskId,
+            repository: repository || undefined,
+            paths: chosen,
+            overwrite: take(overwrite),
+          });
+          results.push(
+            `${label} · ${result.status === "done" ? repoLabels.restored : w.lateConflict}`,
+          );
+        } catch (e) {
+          results.push(`${label} · ${copyError(e)}`);
+        }
+      }
+      show(undefined);
+      toast(results.join("，"));
+      return;
+    }
     const receipt = await issue(
       engine,
       undo
@@ -164,6 +202,30 @@ export default function CopyProvider({ children }: { children: ReactNode }) {
       const preview = await engine.request({ type: "put_back_preview", taskId: task.taskId });
       if (route !== currentRoute()) return;
       if (preview.type !== "put_back_preview") throw new Error("invalid_response");
+      if (current.workspace.kind === "copy") {
+        for (const m of current.workspace.repositories ?? []) {
+          if (!m.external) continue;
+          const extra = await engine.request({
+            type: "put_back_preview",
+            taskId: task.taskId,
+            repository: m.path,
+          });
+          if (extra.type !== "put_back_preview" || route !== currentRoute()) return;
+          for (const f of extra.files) {
+            const c = f.change;
+            preview.files.push({
+              ...f,
+              change: {
+                ...c,
+                path: `${m.path}/${c.path}`,
+                oldPath: c.oldPath ? `${m.path}/${c.oldPath}` : undefined,
+              },
+            });
+          }
+          for (const s of extra.skipped)
+            preview.skipped.push({ ...s, path: `${m.path}/${s.path}` });
+        }
+      }
       const files = preview.files.filter((f) => !f.same);
       if (!files.length && !preview.skipped.length) return toast(w.noChange);
       const input: Review = { task: current, action, preview, conflicts: [] };
@@ -274,17 +336,33 @@ export function CopyControl({
   const changed = record?.partial ? w.remaining : w.again;
   if (where === "foot")
     return (
-      <div className="f oc-copy-foot">
-        <span className={time ? "gr" : "k3"}>
-          <Icon name={time ? "check" : "fork"} size="s" />
-        </span>
-        <span className="k2 el" title={visible(task.projectDir)}>
-          {time ? w.at(time) : workspace.canUndoPutBack ? changed : w.unchanged}
-        </span>
-        <span className="sp" />
-        {back}
-        {put}
-      </div>
+      <>
+        {workspace.recoveredRepositories?.map((path) => (
+          <details className="t12 am" key={path}>
+            <summary>{repoLabels.recovered}</summary>
+            <div className="path m">{visible(path)}</div>
+          </details>
+        ))}
+        <div className="f oc-copy-foot">
+          <span className={time ? "gr" : "k3"}>
+            <Icon name={time ? "check" : "fork"} size="s" />
+          </span>
+          <span
+            className="k2 el"
+            title={[
+              visible(task.projectDir),
+              ...(workspace.leftOut.length
+                ? [repoLabels.leftOut + visible(workspace.leftOut.join("、"))]
+                : []),
+            ].join("\n")}
+          >
+            {time ? w.at(time) : workspace.canUndoPutBack ? changed : w.unchanged}
+          </span>
+          <span className="sp" />
+          {back}
+          {put}
+        </div>
+      </>
     );
   if (!time && !undo) return null;
   return (

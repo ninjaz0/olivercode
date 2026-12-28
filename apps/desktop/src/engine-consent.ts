@@ -19,6 +19,12 @@ export async function authorizeEnginePaths(
 
   if ("projectDir" in input && input.projectDir) {
     const dir = input.projectDir;
+    if (input.type === "attach_repo" && !known.has(dir)) {
+      const parent = await workDir(input.taskId);
+      if (!parent || !(await trusted(parent))) throw new ServiceError("untrusted_project");
+      // The engine resolves an unselected root only inside the original project.
+      return;
+    }
     const chosen = picked === dir && (input.type === "project" || input.type === "trust");
     if (
       !chosen &&

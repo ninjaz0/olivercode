@@ -41,7 +41,7 @@ function check(status: number, data: unknown) {
   return data;
 }
 export function authenticated(
-  input: Exclude<IssueConnect, { tracker: "github" }>,
+  input: Extract<IssueConnect, { secret: string }>,
   send: IssueFetch,
 ): RequestJSON {
   const jira = input.tracker === "jira";

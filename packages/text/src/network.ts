@@ -1,8 +1,5 @@
-import { ServiceError, type TextProtocol } from "@olivercode/contracts";
+import { nearbyHost, ServiceError, type TextProtocol } from "@olivercode/contracts";
 
-// A model often runs on another computer at home or in the office, without a certificate.
-const nearby =
-  /^(?:localhost|127(?:\.\d+){3}|10(?:\.\d+){3}|192\.168(?:\.\d+){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d+){2}|\[::1\]|[\w-]+\.local)$/i;
 type Endpoint = { protocol: TextProtocol; address: string };
 export function normalize(address: string) {
   const url = URL.parse(address);
@@ -14,7 +11,7 @@ export function normalize(address: string) {
     url.hash ||
     /[?#\\]/.test(address) ||
     /\p{Cc}/u.test(address) ||
-    (url.protocol !== "https:" && !(url.protocol === "http:" && nearby.test(url.hostname)))
+    (url.protocol !== "https:" && !(url.protocol === "http:" && nearbyHost.test(url.hostname)))
   )
     throw new ServiceError("text_address");
   const base = url.href

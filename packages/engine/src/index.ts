@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { totalmem } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
   AgentError,
@@ -40,6 +41,7 @@ import {
   type Seed,
   type Snapshot,
   Snapshots,
+  validPath,
 } from "@olivercode/snapshots";
 import { AppTools, appMessage, projectVersion } from "./app-tools.ts";
 import { Backups } from "./backups.ts";
@@ -106,6 +108,7 @@ export interface EngineSettings
 }
 export { rebuildSearch } from "./store.ts";
 export interface EngineOptions extends EngineSettings, SeedHooks {
+  outsideCommand?(command: string, root: string, task?: Task): string | undefined;
   gateway?: import("../../connect/src/gateway.ts").Provider;
   // Called in the same transaction as enqueue, including outbox, retries, goals and schedules.
   beforeTurn?: (agentId: string) => void;
@@ -117,6 +120,7 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   setupCopy?: (task: Task, planId: string, signal: AbortSignal) => Promise<void>;
   mcp?: Bridge;
   resolveSecret?: import("./secrets.ts").ResolveSecret;
+  secretAutomation?: import("./secrets.ts").SecretAutomation;
   appTools?: () => AppServices;
   resolveSeed?: (id: string, signal: AbortSignal) => Promise<Seed>;
   dataDir: string;
@@ -137,12 +141,34 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   compactQueueOnRestart?: () => boolean;
 }
 export interface Engine extends NativeEnginePort {
+  readApp(ref: string): import("@olivercode/contracts").ToolDocument | undefined;
+  moveSource(
+    taskId: string,
+    freeze?: boolean,
+  ): { task: Task; summary: string; release: () => void };
+  moveRecord(taskId: string, expected: string | undefined, transfer?: Task["transfer"]): void;
+  peerImported(sourceId: string): boolean;
+  peerImport(
+    input: ImportedConversation,
+    taskId: string,
+    deviceId: string,
+    signal: AbortSignal,
+  ): Promise<void>;
+  peerCreate(
+    command: Extract<Command, { type: "create" }>,
+    deviceId: string,
+    automatic: boolean,
+    signal: AbortSignal,
+  ): Promise<Receipt>;
   readReceipt(commandId: string): Receipt | undefined;
   activeProcesses(): ReturnType<Scheduler["activeProcesses"]>;
   activeChecks(): ReturnType<Scheduler["activeChecks"]>;
   cancelQuotaForAccount(agentId: string): void;
   releaseMemory(): void;
   git: {
+    checkout(
+      root: string,
+    ): Promise<{ trusted: string; owner?: string; workspace: string } | undefined>;
     exclusive<T>(root: string, work: () => Promise<T>, creating?: boolean): Promise<T>;
     snapshots(
       taskId: string,
@@ -234,6 +260,35 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     },
     eventLimit,
   );
+  async function checkout(root: string) {
+    // Only Git gets a nested checkout grant. Files, terminals and AI tasks
+    // continue to require their own explicitly trusted project.
+    const parent = dirname(root);
+    for (const work of [parent, dirname(parent)]) {
+      const row = copies.record(work);
+      const child = row?.layout?.members.find((m) => sameDir(join(work, m.path), root));
+      if (child && row && (await copies.owner(work)))
+        return { trusted: row.projectDir, workspace: work, owner: child.root };
+      if (db.get("projects", pathKey(root))?.trusted === false) continue;
+      if (!db.get("projects", pathKey(work))?.trusted || !sameDir(await canonical(work), work))
+        continue;
+      if (
+        !sameDir(await canonical(root), root) ||
+        !(await lstat(join(root, ".git")).catch(() => undefined))?.isDirectory()
+      )
+        continue;
+      return { trusted: work, workspace: work };
+    }
+  }
+  function sameDir(a: string, b: string) {
+    return pathKey(a) === pathKey(b);
+  }
+  async function trustedGit(root: string) {
+    if (ledger.project(root).trusted) return scheduler.trusted(root);
+    const grant = await checkout(root);
+    if (!grant) throw new Error("untrusted_project");
+    return scheduler.trusted(grant.workspace);
+  }
   const ledger = new Ledger(db, options);
   const steps = new StepRetention(ledger, options.keepStepsDays, options.keepPreviewDays);
   const drafts = draftStorage(db, data);
@@ -322,6 +377,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     changing,
     bridge: options.mcp,
     resolveSecret: options.resolveSecret,
+    secretAutomation: options.secretAutomation,
     gateway: options.gateway,
     externalPermission(task) {
       const settings = options.appSettings?.();
@@ -592,7 +648,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         return { type: q.type, requestId: q.requestId, ...result };
       }
       case "usage": {
-        return { type: q.type, ...db.usage.report(q, jobs.usage(q.from, q.to)) };
+        return {
+          type: q.type,
+          ...db.usage.report(q, jobs.usage(q.from, q.to), options.appSettings?.().usage.pricing),
+        };
       }
       case "reply":
         return { type: q.type, text: db.reply(q.taskId, q.entryId) };
@@ -617,6 +676,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "project_advice":
       case "put_back_preview":
       case "copies":
+      case "project_repos":
       case "copy_options":
         return copies.query(q, scheduler);
       case "storage":
@@ -716,12 +776,14 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       round,
       origin,
       delegate,
+      peerDevice,
       appSource,
       appOutput,
       notices,
       readNotice,
     }: {
       delegate?: ChildLink;
+      peerDevice?: string;
       appSource?: string;
       appOutput?: OutputFields;
       notices?: Notice[];
@@ -741,6 +803,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       const old = input.type === "create" ? undefined : ledger.task(input.taskId);
       const id = ("newTaskId" in input && input.newTaskId) || input.taskId;
       const fresh = input.type === "create" || id !== input.taskId;
+      if (old?.transfer || (old?.sideOf && ledger.task(old.sideOf).transfer))
+        throw new Error("task_busy");
       if (old) delegates.guard(old, !fresh);
       if ("newTaskId" in input && input.newTaskId === input.taskId)
         throw new Error("duplicate_task");
@@ -765,7 +829,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       const agentId = c.type === "create" ? c.agentId : requireValue(old).agentId;
       if (!allowedAgent(projectDir, agentId)) throw new Error("agent_disabled_for_project");
       options.beforeTurn?.(agentId);
-      const modelId = c.type === "create" ? c.modelId : old?.modelId;
+      const outside = options.outsideCommand?.(c.commandId, projectDir, old);
+      const modelId =
+        c.type === "create"
+          ? c.modelId
+          : input.type === "ask_side" && input.modelId
+            ? input.modelId
+            : old?.modelId;
       const preferences = options.appSettings?.();
       const requested =
         c.type === "create"
@@ -780,9 +850,10 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         (c.type === "continue" && c.sessionDecision) ||
         (old?.reason === "context_exhausted" && input.type !== "compact");
       const permission = limitPermission(
-        recover ? "ask" : (requested ?? "ask"),
+        recover || outside ? "ask" : (requested ?? "ask"),
         options.permissionCeiling,
       );
+      if (old?.peerDevice && permission !== "ask") throw new Error("permission_restricted");
       if (old?.flowRunId && limitPermission(permission, old.permission) !== permission)
         throw new Error("permission_restricted");
       if (old?.delegate && permission !== "ask") throw new Error("unsupported");
@@ -835,7 +906,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (
         c.type === "create" &&
         c.copy?.setupPlanId &&
-        (mode !== "do" || c.scheduleId || c.batchId || !options.setupCopy)
+        (mode !== "do" || c.scheduleId || c.flowRunId || c.batchId || !options.setupCopy)
       )
         throw new Error("unsupported");
       if (mode === "plan" && (side || (c.type === "create" && c.seedId)))
@@ -1039,6 +1110,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       if (!side) ledger.saveProject({ ...project, lastUsedAt: now });
       const task = Task.parse({
         ...(fresh ? {} : old),
+        createdByApp: fresh ? outside : old?.createdByApp,
+        moveProposal: undefined,
+        peerDevice: peerDevice ?? old?.peerDevice,
         delegate: fresh ? delegate : old?.delegate,
         sideOf: input.type === "ask_side" ? input.taskId : old?.sideOf,
         batchId: c.type === "create" ? c.batchId : fresh ? undefined : old?.batchId,
@@ -1143,6 +1217,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       )
         db.helpers.reset(id);
       const turn = Turn.parse({
+        outsideRequest: outside ? c.commandId : undefined,
         mode,
         helperNotice: notices ? true : undefined,
         scheduledContinuation:
@@ -1171,11 +1246,12 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           ...entryBase(task),
           kind: "message",
           role: plan.assignment ? "assistant" : "user",
+          sentByApp: outside,
           scheduleRunId: delivery?.runId,
           text: delegate || appSource ? plan.text : text,
           attachments: plan.attachments,
         });
-      return ledger.receipt(origin ?? input, "accepted");
+      return ledger.receipt(origin ?? input, "accepted", peerDevice ? { turnId: task.turnId } : {});
     });
     scheduler.schedule();
     return receipt;
@@ -1453,7 +1529,13 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     }
   }
   async function execute(c: Command, loginSignal?: AbortSignal): Promise<Receipt> {
-    if ("taskId" in c && changing.has(c.taskId)) throw new Error("task_busy");
+    if (
+      "taskId" in c &&
+      (changing.has(c.taskId) ||
+        (db.get("tasks", c.taskId)?.transfer &&
+          !["mark_read", "pin", "rename", "set_box"].includes(c.type)))
+    )
+      throw new Error("task_busy");
     if (
       "taskId" in c &&
       db.get("tasks", c.taskId)?.delegate &&
@@ -1512,6 +1594,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       case "clean_copy_cache":
       case "put_back":
       case "undo_put_back":
+      case "attach_repo":
       case "remove_copy":
         return copies.command(c, scheduler);
       case "set_goal":
@@ -1662,6 +1745,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             throw new Error("changed");
           if (c.displayName !== undefined) project.displayName = c.displayName ?? undefined;
           if (c.pinned !== undefined) project.pinned = c.pinned;
+          if (c.repositories !== undefined) project.repositories = c.repositories ?? undefined;
           if (c.actions) {
             if (new Set(c.actions.map((a) => a.actionId)).size !== c.actions.length)
               throw new Error("duplicate_action");
@@ -1683,6 +1767,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         if (limitPermission(c.permission, options.permissionCeiling) !== c.permission)
           throw new Error("permission_restricted");
         const task = ledger.task(c.taskId);
+        if (task.peerDevice && c.permission !== "ask") throw new Error("permission_restricted");
         if (task.flowRunId && limitPermission(c.permission, task.permission) !== c.permission)
           throw new Error("permission_restricted");
         if (
@@ -1955,6 +2040,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
       }
       case "stop": {
         const task = ledger.task(c.taskId);
+        options.outsideCommand?.(c.commandId, task.projectDir, task);
         if (task.delegate || delegates.descendants(task.taskId).length) {
           db.transaction(() => ledger.receipt(c, "accepted"));
           try {
@@ -2123,6 +2209,85 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     return result;
   }
   return {
+    readApp: (ref) => db.get("appPages", ref),
+    moveSource(taskId, freeze) {
+      const task = ledger.task(taskId);
+      if (!task.transfer) {
+        delegates.blockBusy(taskId);
+        if (
+          task.sideOf ||
+          task.delegate ||
+          task.peerDevice ||
+          task.scheduleId ||
+          task.flowRunId ||
+          task.secret ||
+          task.goal?.state === "active" ||
+          task.planReady ||
+          task.folderMissing ||
+          ledger.queue(taskId).length ||
+          changing.has(taskId) ||
+          !["completed", "stopped", "failed", "interrupted"].includes(task.state)
+        )
+          throw new Error("task_busy");
+      }
+      const summary = freeze || task.transfer ? "" : portable(ledger, task, "").text;
+      if (freeze) {
+        if (task.transfer) throw new Error("task_busy");
+        changing.add(taskId);
+      }
+      return {
+        task,
+        summary,
+        release: () => {
+          if (freeze) changing.delete(taskId);
+        },
+      };
+    },
+    moveRecord(taskId, expected, transfer) {
+      db.transaction(() => {
+        const task = ledger.task(taskId);
+        if (
+          task.transfer?.moveId !== expected ||
+          task.transfer?.targetId ||
+          (!expected && !changing.has(taskId))
+        )
+          throw new Error("task_busy");
+        ledger.saveTask({ ...task, transfer });
+      });
+    },
+    peerImported: (sourceId) => !!db.get("imports", sourceId),
+    async peerImport(input, taskId, deviceId, signal) {
+      if (closed || overlaps(data, input.projectDir)) throw new Error("invalid_history");
+      const dir = await canonical(input.projectDir);
+      if (dir !== input.projectDir) throw new Error("invalid_root");
+      if (db.get("imports", input.sourceId)) return;
+      copies.protectProject(dir);
+      await (await snapshots(dir)).take({ phase: "backup", signal });
+      signal.throwIfAborted();
+      if (closed) throw new Error("engine_closed");
+      await track(saveHistory(ledger, input, { taskId, deviceId, signal }));
+    },
+    async peerCreate(command, deviceId, automatic, signal) {
+      // The renderer has no way to create or discard this provenance. Nothing can
+      // interleave the last occupancy check and the transaction that queues the turn.
+      checkMessage(command);
+      const root = await scheduler.trusted(command.projectDir);
+      signal.throwIfAborted();
+      if (command.copy?.setupPlanId || command.seedId || command.permission !== "ask")
+        throw new Error("permission_restricted");
+      if (
+        automatic &&
+        db
+          .all("tasks")
+          .some(
+            (t) =>
+              (overlaps(t.workDir, root) || overlaps(t.projectDir, root)) &&
+              (active(t.state) || t.state === "queued" || changing.has(t.taskId)),
+          )
+      )
+        throw new Error("project_busy");
+      return enqueue(command, { root, peerDevice: deviceId });
+    },
     readReceipt(id) {
       return db.get("commands", id)?.receipt ?? db.get("retired", id)?.receipt;
     },
@@ -2131,9 +2296,11 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     releaseMemory: () => db.releaseMemory(),
     cancelQuotaForAccount: (agentId) => reminders.cancel((t) => t.agentId === agentId),
     git: {
+      checkout,
       async exclusive(root, work, creating = false) {
         if (closed) throw new Error("engine_closed");
-        const owner = copies.record(root)?.projectDir;
+        const owner =
+          copies.record(root)?.projectDir ?? (creating ? undefined : (await checkout(root))?.owner);
         if (
           db
             .all("tasks")
@@ -2151,8 +2318,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           copies
             .serialized(owner ?? root, async () => {
               if (!creating) {
-                await scheduler.trusted(root);
-                await scheduler.discardProject(root);
+                const workspace = await trustedGit(root);
+                await scheduler.discardProject(workspace);
               }
               return work();
             })
@@ -2160,10 +2327,28 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         );
       },
       async *snapshots(taskId, root) {
-        await scheduler.trusted(root);
+        await trustedGit(root);
         const task = db.get("tasks", taskId);
-        if (!task || pathKey(task.workDir) !== pathKey(root) || task.sideOf) return;
-        const store = await snapshots(root);
+        if (!task || task.sideOf) return;
+        const dir = relative(task.workDir, root).split(sep).join("/");
+        if (
+          dir &&
+          (!validPath(dir) || !sameDir((await checkout(root))?.workspace ?? root, task.workDir))
+        )
+          return;
+        const project = (s: Snapshot) =>
+          !dir
+            ? s
+            : {
+                ...s,
+                files: s.files
+                  .filter((f) => f.path.startsWith(`${dir}/`))
+                  .map((f) => ({ ...f, path: f.path.slice(dir.length + 1) })),
+                skipped: s.skipped
+                  .filter((f) => f.path.startsWith(`${dir}/`))
+                  .map((f) => ({ ...f, path: f.path.slice(dir.length + 1) })),
+              };
+        const store = await snapshots(task.workDir);
         const turns = db.all("turns", taskId).map((row) => row.turn);
         if (turns.some((t) => !t.before || !t.after)) return;
         for (const t of turns) {
@@ -2172,14 +2357,14 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
           const after = await store.get(t.after).catch(() => undefined);
           if (!before || !after) throw new Error("missing_snapshot");
           yield {
-            before,
-            after,
+            before: project(before),
+            after: project(after),
             mixed: !!(t.undone || t.undonePaths.length || t.mayIncludeUserChanges),
           };
         }
       },
       async backup(root) {
-        await scheduler.trusted(root);
+        await trustedGit(root);
         await (await snapshots(root)).take({ phase: "backup" });
       },
     },

@@ -20,6 +20,8 @@ test("每种引擎请求都登记路径来源，新类型和新增的路径字�
       "untrust",
       "recover",
       "copy_options",
+      "project_repos",
+      "attach_repo",
       "project",
       "move_task",
       // Both name the original project, which has to be chosen and trusted.

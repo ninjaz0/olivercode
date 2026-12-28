@@ -2,6 +2,8 @@ import { basename } from "node:path";
 import {
   type AppSettings,
   type Cadence,
+  type ComputersApi,
+  type ConnectApi,
   type FlowsApi,
   type ForgeApi,
   type Handlers,
@@ -26,6 +28,8 @@ import {
 } from "./app-policy.ts";
 
 export interface AppServices {
+  connect?: Pick<Handlers<typeof ConnectApi>, "status" | "change">;
+  computers?: Pick<Handlers<typeof ComputersApi>, "overview" | "refresh" | "visit">;
   flows?: Handlers<typeof FlowsApi>;
   schedules?: Handlers<typeof SchedulesApi> & {
     save(
@@ -36,7 +40,19 @@ export interface AppServices {
   settings?: {
     current: () => AppSettings;
     save: (
-      patch: Partial<Pick<AppSettings, "sidebar" | "organizer" | "theme" | "appearance">>,
+      patch: Partial<
+        Pick<
+          AppSettings,
+          | "sidebar"
+          | "organizer"
+          | "theme"
+          | "appearance"
+          | "textSize"
+          | "motion"
+          | "clock"
+          | "sendKey"
+        >
+      >,
     ) => Promise<unknown>;
     presets: readonly string[];
   };

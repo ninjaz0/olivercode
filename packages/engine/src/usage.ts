@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { AgentEvent } from "@olivercode/agents";
 import type {
+  PriceRule,
   Query,
   Task,
   TaskState,
@@ -359,7 +360,8 @@ export function usageStore(db: DatabaseSync) {
 
   return {
     finish,
-    report: (query: UsageQuery, jobs?: UsageReport["smallJobs"]) => report(db, query, jobs),
+    report: (query: UsageQuery, jobs?: UsageReport["smallJobs"], rules?: PriceRule[]) =>
+      report(db, query, jobs, rules),
   };
 }
 
@@ -474,7 +476,29 @@ function interval(at: number, bucket: UsageQuery["bucket"]) {
   return [start, date.setHours(0, 0, 0, 0)] as const;
 }
 
-function report(db: DatabaseSync, query: UsageQuery, jobs?: UsageReport["smallJobs"]): UsageReport {
+function report(
+  db: DatabaseSync,
+  query: UsageQuery,
+  jobs?: UsageReport["smallJobs"],
+  rules: PriceRule[] = [],
+): UsageReport {
+  const index = new Map(
+    rules.flatMap((rule) =>
+      [rule.model, ...rule.aliases].map(
+        (model) => [JSON.stringify([rule.agentId, model]), rule] as const,
+      ),
+    ),
+  );
+  const keyOf = (agent: string, model?: string) => index.get(JSON.stringify([agent, model]));
+  if (query.filter?.models && rules.length) {
+    const models = query.filter.models.flatMap((m) => {
+      const rule = keyOf(m.agentId, m.modelId);
+      return rule
+        ? [rule.model, ...rule.aliases].map((modelId) => ({ agentId: m.agentId, modelId }))
+        : [m];
+    });
+    query = { ...query, filter: { ...query.filter, models } };
+  }
   const { from, to, bucket } = query;
   const first = db.prepare("SELECT min(at) AS at FROM usage_turns WHERE at>=? AND at<?");
   const since = db.prepare("SELECT min(at) AS at FROM usage_turns").get()?.at;
@@ -532,8 +556,10 @@ function report(db: DatabaseSync, query: UsageQuery, jobs?: UsageReport["smallJo
         continue;
       }
       const agentId = String(row.agent);
-      const id = typeof row.model === "string" ? row.model : undefined;
-      const price = modelPrice(agentId, id);
+      const raw = typeof row.model === "string" ? row.model : undefined;
+      const rule = keyOf(agentId, raw);
+      const id = rule?.model ?? raw;
+      const price = modelPrice(agentId, id, rule?.rates);
       const amount: UsageAmount = {
         input: Number(row.input),
         cached: Number(row.cached),

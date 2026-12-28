@@ -35,6 +35,7 @@ import { identity } from "./worktree.ts";
 
 export * from "./copy.ts";
 export * from "./copy-care.ts";
+export * from "./repositories.ts";
 export type { CaptureOptions, Seed, Snapshot };
 
 export { canonical, keyForRoot, physicalPath, prepareDataDir, validPath };
@@ -455,6 +456,27 @@ export class Snapshots {
     return this.exclusive(async () => {
       if (await this.pending()) throw new Error("recovery_pending");
       return installSeed(this.root, seed, this.max, signal, prepared);
+    });
+  }
+  // Adding a repository extends the starting snapshot only under its new prefix.
+  // Existing edits in sibling repositories must still show up in put-back.
+  extendBaseline(before: string, addition: Snapshot, prefix: string) {
+    return this.exclusive(async () => {
+      const old = await this.get(before);
+      if (old.files.some((f) => f.path.startsWith(prefix))) throw new Error("folder_exists");
+      const next: Snapshot = {
+        id: randomUUID(),
+        files: [...old.files, ...addition.files.filter((f) => f.path.startsWith(prefix))],
+        skipped: old.skipped,
+        directories: [
+          ...(old.directories ?? []),
+          ...(addition.directories?.filter((d) => d.startsWith(prefix) || `${d}/` === prefix) ??
+            []),
+        ],
+      };
+      await this.store.save(next, (async function* () {})());
+      await atomicJson(this.manifest(next.id), next);
+      return next.id;
     });
   }
   take(options: CaptureOptions = {}) {

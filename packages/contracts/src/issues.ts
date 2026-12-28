@@ -2,7 +2,8 @@
 import { z } from "zod";
 import { done, id, none, type ServiceDef, text, time } from "./service.ts";
 
-export const IssueTracker = z.enum(["github", "linear", "jira"]);
+export const SiteTracker = z.enum(["gitlab", "gitea", "forgejo", "azure"]);
+export const IssueTracker = z.enum(["github", "linear", "jira", ...SiteTracker.options]);
 export type IssueTracker = z.infer<typeof IssueTracker>;
 const name = text.max(512);
 const person = z.strictObject({ id: name, name });
@@ -19,6 +20,7 @@ export function issueId({ tracker, host, account, scope, key }: IssueScope & { k
   return JSON.stringify([tracker, host, account, scope, key]);
 }
 export const IssueConnect = z.discriminatedUnion("tracker", [
+  z.strictObject({ tracker: SiteTracker, siteId: z.uuid() }),
   z.strictObject({ tracker: z.literal("linear"), secret: id.max(8192) }),
   z.strictObject({
     tracker: z.literal("jira"),

@@ -9,6 +9,7 @@ import { Split } from "../../app/tabs/Split.tsx";
 import { useAction } from "../../composer/actions.ts";
 import { Composer } from "../../composer/Composer.tsx";
 import { baseName, isComposing, issue } from "../../composer/model.ts";
+import { Moved, MoveProposal, PeerJobs } from "../../computers/Move.tsx";
 import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
@@ -213,6 +214,11 @@ function Workspace({ task }: { task: Task }) {
           <b className="el" dir={direction(task.title)} title={visible(task.title)}>
             {visible(relativeLabel(task.workDir, task.title))}
           </b>
+          {task.createdByApp && (
+            <span className="tag el" title={task.createdByApp}>
+              来自 {visible(task.createdByApp)}
+            </span>
+          )}
           {task.workspace.kind === "copy" && (
             <span className="tag R" title={t.copyHint}>
               {t.copyTag}
@@ -294,7 +300,13 @@ function Workspace({ task }: { task: Task }) {
             }
           />
           <Needs task={task} />
-          <Composer taskId={taskId} projectDir={task.projectDir} />
+          <PeerJobs task={task} />
+          <MoveProposal task={task} />
+          {task.transfer ? (
+            <Moved task={task} />
+          ) : (
+            <Composer taskId={taskId} projectDir={task.projectDir} />
+          )}
         </div>
       </main>
       {settings.sidebar.rightOpen &&

@@ -1,9 +1,11 @@
-import { type AppClient, AppSettings } from "@olivercode/contracts";
+import { type AppClient, AppSettings, type ForgeSite } from "@olivercode/contracts";
 import { go, type Panel, type Route } from "../app/route.ts";
 import { draftFor } from "../composer/draft.ts";
 import { words } from "../composer/text.ts";
 import { t } from "../pages/task/text.ts";
 import { appearanceMock } from "./appearance.ts";
+import { balancesMock } from "./balances.ts";
+import { mockComputers } from "./computers.ts";
 import { connectMock } from "./connect.ts";
 import { helpersMock } from "./delegates.ts";
 import { MockEngine } from "./engine.ts";
@@ -14,6 +16,7 @@ import { gitMock } from "./git.ts";
 import { healthMock } from "./health.ts";
 import { issuesMock } from "./issues.ts";
 import { localMock } from "./local.ts";
+import { outsideMock } from "./outside.ts";
 import { remoteMock } from "./remote.ts";
 import { schedulesMock } from "./schedules.ts";
 import { setupMock } from "./setup.ts";
@@ -45,6 +48,7 @@ export function sceneRoute(scene: string, mac = false): Route | undefined {
       merge: scene === "prmg",
     };
   if (scene === "math") return { page: "task", taskId: "math" };
+  if (scene === "toolapp") return { page: "task", taskId: "toolapp" };
   if (scene === "html") return { page: "task", taskId: "sales" };
   if (scene === "helper-board") return { page: "board" };
   if (scene === "team" || scene === "tsub" || scene === "helper-approval")
@@ -224,24 +228,28 @@ export function createMockClient(): AppClient {
     });
   }
   const git = gitMock(params, forgeBranch(scene));
+  const codeSites: ForgeSite[] = [];
   const client: AppClient = {
     engine,
     text,
     git,
     connect: connectMock(),
     vaults: vaultsMock(params),
-    forge: forgeMock(params, git, engine),
+    forge: forgeMock(params, git, engine, codeSites),
     appearance: appearanceMock(() => settings),
     ...helpersMock(engine.finishSecret.bind(engine)),
     files: filesMock(),
     usage: usageService(params),
     health: healthMock(params),
+    computers: mockComputers(params),
     local: localMock(params),
+    outside: outsideMock(),
+    balances: balancesMock(),
     remote: remoteMock(params),
     terminal,
     tools: toolsMock(),
     setup: setupMock(engine),
-    issues: issuesMock(engine, params),
+    issues: issuesMock(engine, params, codeSites),
     schedules: schedulesMock(),
     flows: flowsMock(scene, params),
     speech: speechMock(() => settings.voice),

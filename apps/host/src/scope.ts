@@ -87,6 +87,7 @@ export async function authorizeCli(
       return;
   } else {
     const safe: Record<string, string[]> = {
+      outside: ["access", "perform"],
       settings: ["get"],
       health: ["status", "tasks", "backups", "preview", "check"],
       local: ["policy", "diagnostics", "backup"],

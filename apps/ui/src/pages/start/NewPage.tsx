@@ -15,6 +15,7 @@ import { useApp, useStore } from "../../app/store.ts";
 import { text } from "../../app/text.ts";
 import { Composer } from "../../composer/Composer.tsx";
 import { CopyPicker } from "../../composer/CopyPicker.tsx";
+import { DispatchButton } from "../../computers/Dispatch.tsx";
 import { Button, Icon, Key, Meter, Spinner } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../../kit/overlay.tsx";
 import { useKeys } from "../../shortcuts/useKeys.ts";
@@ -284,6 +285,7 @@ export default function NewPage() {
               />
             )}
             <ProjectActions />
+            <DispatchButton groupId={groupId} />
             {projectDir && !temporary && (
               <PreparationButton key={`prepare-${projectDir}`} workDir={projectDir} />
             )}

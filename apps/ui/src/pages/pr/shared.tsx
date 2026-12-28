@@ -23,9 +23,11 @@ import { Sheet } from "../../kit/overlay.tsx";
 import { checks, problem, states, t } from "./text.ts";
 import "./pr.css";
 
-export const repository = (r: ForgeRepo) => [r.host, r.owner, r.name].join("/");
+export const repository = (r: ForgeRepo) => [r.site?.origin ?? r.host, r.owner, r.name].join("/");
 export const same = (a: ForgeScope, b: ForgeScope) =>
-  a.account === b.account && repository(a.repo).toLowerCase() === repository(b.repo).toLowerCase();
+  a.repo.site?.id === b.repo.site?.id &&
+  a.account === b.account &&
+  repository(a.repo).toLowerCase() === repository(b.repo).toLowerCase();
 export const rev = ({ number, base, head }: ForgePull) => ({ number, base, head });
 export const short = (s: string) => s.slice(0, 8);
 export const part = (s: ForgeScope) => ({ repo: s.repo, account: s.account });

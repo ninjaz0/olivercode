@@ -13,7 +13,9 @@ import { type GitHub, localKey, obj, root } from "./github.ts";
 import { codeOf, fail, hash, key, match, type Records } from "./safety.ts";
 import { discussions } from "./threads.ts";
 export type Edit = Extract<ForgeAction, { number: number }>;
-type Snapshot = Awaited<ReturnType<GitHub["read"]>>;
+
+import type { Snapshot } from "./driver.ts";
+
 type Outcome = ForgeReceipt["outcome"];
 export function check(s: ForgeScope, a: Edit, d: ForgeDetail) {
   if (a.head !== d.head || a.base !== d.base || a.number !== d.number) fail("stale_plan");

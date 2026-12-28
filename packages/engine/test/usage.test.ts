@@ -42,6 +42,30 @@ function usage(n: number) {
   };
 }
 
+test("按 AI 合并模型别名和筛选，用四项自定义单价重算，原始统计保持不变", (t) => {
+  const { root, cleanup } = temporary(t);
+  const db = sqlite(join(root, "db"), () => {});
+  cleanup.defer(() => db.close());
+  for (const id of ["alias", model]) {
+    const row = record(id);
+    const event = usage(1);
+    const first = event.cumulativeUsage.models[0];
+    assert.ok(first);
+    first.model = id;
+    observeUsage(row, event);
+    db.transaction(() => db.usage.finish({ ...claude, modelId: id }, row, "completed"));
+  }
+  const result = db.usage.report(
+    { ...all, filter: { models: [{ agentId: "claude", modelId: model }] } },
+    undefined,
+    [{ agentId: "claude", model, aliases: ["alias"], rates: [2, 3, 4, 5] }],
+  );
+  assert.equal(result.models.length, 1);
+  assert.equal(result.total.input, 200);
+  assert.equal(result.total.cost, (2 * (20 * 2 + 10 * 3 + 60 * 4 + 20 * 5)) / 1e6);
+  assert.equal(db.usage.report(all).models.length, 2);
+});
+
 test("ACP 逐次和结束回包只记一次，恢复不重放，压缩、停止和失败保持原来的对话行为", async (t) => {
   const temp = temporary(t);
   const peer = acpFactory({

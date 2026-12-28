@@ -15,6 +15,7 @@ import {
   IssueView,
   issueId,
   ServiceError,
+  SiteTracker,
 } from "@olivercode/contracts";
 import type { Vault } from "@olivercode/setup";
 import { z } from "zod";
@@ -102,10 +103,11 @@ export async function accounts(
     const snapshot = data;
     const connections = await Promise.all(
       snapshot.accounts.map(async ({ slot, ...connection }) => {
-        if (connection.tracker !== "github") {
+        if (connection.tracker !== "github" && !SiteTracker.safeParse(connection.tracker).success) {
           const result = await vault({ action: "get", name: name(slot) }).catch(() => undefined);
           connection.storage = result?.value ? result.storage : "missing";
-        } else if (!drivers.githubAvailable) connection.storage = "missing";
+        } else if (connection.tracker === "github" && !drivers.githubAvailable)
+          connection.storage = "missing";
         return connection;
       }),
     );
@@ -127,7 +129,7 @@ export async function accounts(
     const identity = IssueConnection.parse(await drivers.open(input).identify());
     const previous = data.accounts.find((a) => same(a, identity));
     const slot = crypto.randomUUID();
-    if (input.tracker === "github") {
+    if (input.tracker === "github" || "siteId" in input) {
       identity.scopes = unique([...identity.scopes, ...(previous?.scopes ?? [])]);
     } else {
       const value = JSON.stringify(input);
@@ -151,10 +153,10 @@ export async function accounts(
         );
       }, "config");
     } catch (error) {
-      if (input.tracker !== "github") await forget(slot);
+      if ("secret" in input) await forget(slot);
       throw error;
     }
-    if (previous && previous.tracker !== "github") await forget(previous.slot);
+    if (previous && previous.storage !== "forge") await forget(previous.slot);
     return structuredClone(identity);
   }
   function account(identity: IssueAccount, revision?: string) {
@@ -169,7 +171,7 @@ export async function accounts(
         (b) => !same(b, identity) || (!!projectDir && b.projectDir !== projectDir),
       );
     }, "config");
-    if (!projectDir && identity.tracker !== "github") await forget(old.slot);
+    if (!projectDir && old.storage !== "forge") await forget(old.slot);
   }
   async function bind(binding: IssueBinding, revision: string) {
     const current = account(binding, revision);
@@ -203,6 +205,8 @@ export async function accounts(
         account: info.account,
         repository: scope.scope,
       });
+    const tracker = SiteTracker.safeParse(info.tracker);
+    if (tracker.success) return drivers.open({ tracker: tracker.data, siteId: info.account });
     const item = await vault({ action: "get", name: name(info.slot) }).catch(() => undefined);
     if (!item?.value) fail("login_required");
     const input = IssueConnect.parse(JSON.parse(item.value));

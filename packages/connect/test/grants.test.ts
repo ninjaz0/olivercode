@@ -4,12 +4,15 @@ import { readFile } from "node:fs/promises";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { AppSettings, ServiceError } from "@olivercode/contracts";
 import { Grants } from "../../engine/src/grants.ts";
 import { fixture as engineFixture } from "../../engine/test/fixture.ts";
+import { createBackup } from "../../health/src/maintenance.ts";
 import { openBridge } from "../../mcp/src/index.ts";
 import { memoryVault } from "../../setup/src/secrets.ts";
+import { applications } from "../src/apps.ts";
 import { digest } from "../src/config.ts";
 import { gateway } from "../src/gateway.ts";
 import { authorization } from "../src/login.ts";
@@ -22,7 +25,11 @@ test("真实本机桥要求按参数同意，记住和收回走引擎；写入�
   const { machine, draft, trace } = await fixture(t);
   const db = await storage(machine, memoryVault());
   const auth = authorization(db, () => {});
-  const service = gateway(db, auth, { readOnly: (_, name) => name === "search" });
+  const apps = applications();
+  const service = gateway(db, auth, {
+    snapshot: apps.snapshot,
+    readOnly: (_, name) => name === "search",
+  });
   const api = {
     ...plans(db, auth.forServer, service.retire),
     ...switches(db, async (x) => x, auth.state, service.changed),
@@ -118,6 +125,26 @@ test("真实本机桥要求按参数同意，记住和收回走引擎；写入�
   await prompt("write", "改一次", "task");
   await prompt("search", "a", "once");
   const second = await f.wait("completed");
+  const app = second.entries.find((e) => e.kind === "message" && e.appRef);
+  assert.ok(app?.kind === "message" && app.appRef);
+  assert.doesNotMatch(JSON.stringify(second), /<table>/);
+  assert.match(f.engine.readApp(app.appRef)?.html ?? "", /<table>/);
+  const data = join(f.root, "data");
+  const { backupId } = await createBackup(join(data, "engine.sqlite"));
+  const backup = new DatabaseSync(join(data, "repair-backups", `${backupId}.sqlite`), {
+    readOnly: true,
+  });
+  try {
+    const row = backup
+      .prepare("SELECT body FROM records WHERE bucket='appPages' AND id=?")
+      .get(app.appRef);
+    assert.match(String(row?.body), /<table>/);
+    assert.doesNotMatch(String(row?.body), /sample-key/);
+  } finally {
+    backup.close();
+  }
+  const searchApp = await f.send({ type: "search", text: "改一次" });
+  assert.ok(searchApp.type === "search" && searchApp.hits.some((h) => h.entryId === app.entryId));
   assert.ok(
     second.entries.some(
       (e) =>
@@ -130,6 +157,7 @@ test("真实本机桥要求按参数同意，记住和收回走引擎；写入�
   await f.wait("completed");
   assert.equal((await f.engine.delegates.handlers.grants({})).length, 0);
   await f.reopen();
+  assert.match(f.engine.readApp(app.appRef)?.html ?? "", /<table>/);
   await next();
   await prompt("write", "改一次", "task");
   await f.wait("completed");

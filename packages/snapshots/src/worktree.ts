@@ -163,15 +163,27 @@ export class Repository {
   private async staged(cwd = this.root) {
     const rows = await this.text(["ls-files", "--stage", "-z"], cwd);
     const paths = new Set<string>();
+    const links = new Map<string, string>();
     for (const row of rows.split("\0")) {
       if (!row) continue;
       const split = row.indexOf("\t");
       const path = row.slice(split + 1);
-      if (!/^(100644|100755|120000) [0-9a-f]+ 0$/.test(row.slice(0, split)) || !validPath(path))
-        throw new Error("unsupported");
-      paths.add(path);
+      const match = /^(100644|100755|120000|160000) ([0-9a-f]+) 0$/.exec(row.slice(0, split));
+      if (!match?.[2] || !validPath(path)) throw new Error("unsupported");
+      // A gitlink is an index entry, never a blob or a directory to copy recursively.
+      if (match[1] === "160000") links.set(path, match[2]);
+      else paths.add(path);
     }
-    return { paths, digest: createHash("sha256").update(rows).digest("hex") };
+    return { paths, links, digest: createHash("sha256").update(rows).digest("hex") };
+  }
+  async branches() {
+    await identity(join(this.root, ".git"));
+    const refs = (await this.text(["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]))
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const head = await control(join(this.root, ".git", "HEAD"));
+    const current = head.startsWith("ref: refs/heads/") ? head.slice(16) : undefined;
+    return { branches: refs, current, unavailable: !!current && !refs.includes(current) };
   }
   async describe(base?: string, baseCommit?: string) {
     const meta = join(this.root, ".git");
@@ -207,7 +219,7 @@ export class Repository {
     if (base && !baseCommit && !refs.includes(base)) throw new Error("invalid_base");
     const head = await control(join(meta, "HEAD"));
     const current = head.startsWith("ref: refs/heads/") ? head.slice(16) : undefined;
-    const { paths } = await this.staged();
+    const { paths, links } = await this.staged();
     const commit =
       !base && current && !refs.includes(current)
         ? undefined
@@ -223,12 +235,18 @@ export class Repository {
     if (baseCommit && commit !== baseCommit) throw new Error("invalid_base");
     if (commit && !oid.test(commit)) throw new Error("unsupported");
     const files: GitFile[] = [];
+    const modules = new Set<string>();
     if (commit) {
       for (const row of (await this.text(["ls-tree", "-rlz", commit])).split("\0")) {
         if (!row) continue;
         const split = row.indexOf("\t");
         const path = row.slice(split + 1);
         const [mode, kind, id, bytes] = row.slice(0, split).split(/ +/);
+        if (mode === "160000" && kind === "commit" && id && oid.test(id) && validPath(path)) {
+          if (!base && links.get(path) !== id) throw new Error("unsupported");
+          modules.add(path);
+          continue;
+        }
         if (
           !mode ||
           !["100644", "100755", "120000"].includes(mode) ||
@@ -242,10 +260,12 @@ export class Repository {
         files.push({ path, mode, oid: id, size: Number(bytes) });
       }
     }
+    // Newly staged or replaced gitlinks do not describe a reproducible parent baseline.
+    if (!base && modules.size !== links.size) throw new Error("unsupported");
     let exclude: string | undefined;
     const ignore = join(meta, "info", "exclude");
     if (await stat(ignore)) exclude = await control(ignore);
-    return { current, branches: refs, commit, paths, files, exclude };
+    return { current, branches: refs, commit, paths, files, exclude, modules };
   }
   async add(tree: Worktree, workDir: string) {
     for (const folder of ["refs/heads", "logs/refs/heads"]) {

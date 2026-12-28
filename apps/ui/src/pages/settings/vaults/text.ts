@@ -2,6 +2,16 @@ import { errorCode } from "../../../composer/text.ts";
 
 export const v = {
   sources: "密码来源",
+  connect: "1Password Connect",
+  address: "服务地址（HTTPS 或本机回环）",
+  token: "Connect 访问令牌",
+  dedicated: "定时任务和流程专用账号，每项用途首次都要我同意",
+  enabled: " · 专用账号",
+  memory: " · 令牌仅本次可用",
+  invalidConnect: "请检查名字、访问令牌和服务地址，使用 HTTPS 或本机回环地址。",
+  revoke: "撤销自动读取",
+  remember: (title: string) =>
+    `以后「${title}」同一项目、AI、用途和字段可自动读取，可在密码来源撤销`,
   provider: "1Password",
   type: "类型",
   name: "名字",
@@ -49,7 +59,7 @@ export const v = {
       ? `一并清除下面 ${n} 条常用密钥设置。1Password 里的条目会保留。`
       : "只移除本机设置，1Password 里的条目会保留。",
   searchSource:
-    "密码管家 密码管理器 密码保管工具 1Password op 命令行 保险箱 保险库 添加密码管家 连接 账号 类型 名字 改名 移除 状态 检查 解锁",
+    "Connect 自建 服务账号 无人值守 专用账号 定时任务 流程 撤销自动读取 地址 令牌 密码管家 密码管理器 密码保管工具 1Password op 命令行 保险箱 保险库 添加密码管家 连接 账号 类型 名字 改名 移除 状态 检查 解锁",
   searchSaved:
     "添加常用密钥 已保存的密钥 密钥引用 代号 检查可用性 删掉 移除 自动填写 私密填写 /secret 选用 从密码管家选",
   auto: "自动填写",
@@ -71,7 +81,7 @@ export function vaultError(error: unknown) {
     case "simulation_only":
       return "模拟模式不会连接密码管家。请在设置中切换到本机 AI 后重试。";
     case "vault_unavailable":
-      return "没能读取密钥，请解锁 1Password，检查账号和字段后重试。";
+      return "没能读取密钥，请解锁 1Password，或检查 Connect 地址和令牌，核对字段后重试。";
     case "cancelled":
       return "已取消读取，可以重新选择。";
     case "secret_expired":

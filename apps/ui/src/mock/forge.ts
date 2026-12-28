@@ -74,7 +74,24 @@ export function forgeMock(
   params: URLSearchParams,
   git: AppClient["git"],
   engine: AppClient["engine"],
+  sites: import("@olivercode/contracts").ForgeSite[] = [],
 ): AppClient["forge"] {
+  const custom: import("@olivercode/contracts").ForgeSite | undefined = params.has("siteDemo")
+    ? {
+        repo: {
+          host: "git.example.invalid",
+          owner: "门店/商城",
+          name: "咖啡店网站",
+          site: { id: crypto.randomUUID(), origin: "https://git.example.invalid", kind: "gitlab" },
+        },
+        account,
+        write: true,
+        publish: true,
+        auth: "cli",
+        issues: false,
+      }
+    : undefined;
+  const activeRepo = custom?.repo ?? repo;
   const pulls = samples(),
     items = new Map<number, ForgeDetail>(),
     plans = new Map<string, ForgeAction>();
@@ -85,7 +102,7 @@ export function forgeMock(
     selected: string | undefined;
   const pending = new Map<string, { kind: string; host: string; account?: string }>();
   const links: ForgeLink[] = pulls.slice(0, 2).map((p) => ({
-    repo,
+    repo: activeRepo,
     account,
     number: p.number,
     taskId: p.number === 42 ? "form" : "done",
@@ -225,7 +242,38 @@ export function forgeMock(
     expiresAt: Date.now() + 300000,
     version: "demo",
   });
+  if (custom) sites.push(custom);
   const api: AppClient["forge"] = {
+    async sites() {
+      return { sites };
+    },
+    async connectSite(input) {
+      const origin = new URL(input.origin);
+      const row: import("@olivercode/contracts").ForgeSite = {
+        repo: {
+          host: origin.hostname,
+          owner: input.owner,
+          name: input.name,
+          site: {
+            kind: input.kind,
+            origin: origin.href.replace(/\/+$/, ""),
+            id: crypto.randomUUID(),
+          },
+        },
+        auth: input.secret ? "token" : "cli",
+        account: "qing",
+        write: input.write,
+        publish: input.publish,
+        issues: input.issues,
+      };
+      sites.push(row);
+      return row;
+    },
+    async forgetSite({ id }) {
+      const index = sites.findIndex((s) => s.repo.site.id === id);
+      if (index >= 0) sites.splice(index, 1);
+      return { ok: true };
+    },
     subscribe(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
@@ -235,7 +283,7 @@ export function forgeMock(
       const workDir =
         rows.type === "tasks" ? rows.tasks.find((x) => x.taskId === taskId)?.workDir : undefined;
       return {
-        repo,
+        repo: activeRepo,
         url: `https://${repo.host}/${repo.owner}/${repo.name}.git`,
         workDir: "D:\\咖啡店网站",
         branch: forgeBranch(params.get("scene") ?? "") ?? "main",
@@ -295,7 +343,18 @@ export function forgeMock(
       };
     },
     async detail(s) {
-      return structuredClone(detail(s.number));
+      const d = structuredClone(detail(s.number));
+      if (s.repo.site) {
+        d.access.abilities = ["read", "comment"];
+        d.access.methods = [];
+        d.stack = [];
+        d.threads = [];
+        d.source = null;
+        d.commits = [];
+        d.artifacts = [];
+        d.webUrl = `${s.repo.site.origin}/${s.repo.owner}/${s.repo.name}/-/merge_requests/${s.number}`;
+      }
+      return d;
     },
     async commit(s) {
       return { files: detail(s.number).files.slice(0, 1), incomplete: false };
@@ -505,6 +564,9 @@ export function forgeMock(
       if (l) l.watch = s.watch ?? undefined;
       changed();
       return { ok: true };
+    },
+    async guide() {
+      return {};
     },
     async assist(s) {
       return {

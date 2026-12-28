@@ -1,6 +1,7 @@
-import { credential, type Task } from "@olivercode/contracts";
+import { credential, type Task, type ToolDocument, WidgetData } from "@olivercode/contracts";
 import { z } from "zod";
 import type { Call, ToolMenu } from "../../mcp/src/index.ts";
+import type { AppSession } from "./apps.ts";
 import { type Connection, openClient } from "./client.ts";
 import { digest, fail } from "./config.ts";
 import type { authorization } from "./login.ts";
@@ -21,7 +22,7 @@ export interface Gate {
   signal: AbortSignal;
   live(): boolean;
   approve(request: Request): Promise<() => boolean>;
-  publish(appRef: string): void;
+  publish(appRef: string, page?: ToolDocument): void;
 }
 export interface TurnGateway {
   menu: ToolMenu;
@@ -81,6 +82,18 @@ export function inputText(schema: string, value: Record<string, unknown>) {
   return raw;
 }
 
+// An app can require its result object even when the model gets a short text summary.
+function widgetData(peer: Connection, response: z.infer<typeof payload>) {
+  if (!response.structuredContent) return;
+  try {
+    const json = peer.clean(JSON.stringify(response.structuredContent));
+    if (credential.test(json)) return;
+    return WidgetData.safeParse(JSON.parse(json)).data;
+  } catch {
+    return;
+  }
+}
+
 function output(peer: Connection, response: z.infer<typeof payload>) {
   const text =
     response.content
@@ -110,6 +123,8 @@ export interface Hooks {
     signal: AbortSignal,
     task: Task,
     serverId: string,
+    session?: AppSession,
+    publish?: Gate["publish"],
   ) => Promise<string | undefined>;
 }
 
@@ -343,12 +358,64 @@ export function gateway(db: Store, auth: Auth, hooks: Hooks = {}) {
           live();
           check();
           if (current.uri && hooks.snapshot && !response.isError) {
-            const app = await hooks
-              .snapshot(client, current.uri, signal, task, s.serverId)
+            const active = () => {
+              if (
+                lifetime.aborted ||
+                signal.aborted ||
+                client.closed() ||
+                !gate.live() ||
+                !allowed()
+              )
+                return false;
+              const state = db.present();
+              const row = state.servers.find((r) => r.serverId === s.serverId);
+              if (!row || row.revision !== s.revision || row.version !== s.version) return false;
+              const view = scoped(state, task, row);
+              return view.enabled && view.tools.some((t) => t.name === tool.name && t.enabled);
+            };
+            const session: AppSession = {
+              server: s.draft.name,
+              tool: tool.name,
+              input: client.clean(input),
+              initial: output(client, response).untrusted,
+              structuredContent: widgetData(client, response),
+              current: active,
+              call(args) {
+                const raw = inputText(tool.schema, args);
+                if (!active()) fail("connect_expired");
+                return peer.run(signal, async (bound, stop, valid) => {
+                  if (bound !== client || !active()) fail("connect_expired");
+                  const list = await peer.checkList(bound, stop);
+                  if (!active() || !list.some((t) => t.name === tool.name && t.uri === current.uri))
+                    fail("connect_review");
+                  const value = payload.parse(
+                    await bound.rpc(
+                      "tools/call",
+                      { name: tool.name, arguments: JSON.parse(raw) },
+                      stop,
+                      active,
+                    ),
+                  );
+                  valid();
+                  if (!active()) fail("connect_expired");
+                  const result = output(bound, value);
+                  return {
+                    text: result.untrusted,
+                    isError: result.isError,
+                    structuredContent: widgetData(bound, value),
+                  };
+                });
+              },
+            };
+            await hooks
+              .snapshot(client, current.uri, signal, task, s.serverId, session, (ref, page) => {
+                live();
+                check();
+                if (active()) gate.publish(ref, page);
+              })
               .catch(() => undefined);
             live();
             check();
-            if (app) gate.publish(app);
           }
           return output(client, response);
         });

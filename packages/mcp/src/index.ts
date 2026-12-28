@@ -286,6 +286,7 @@ export async function openBridge(
     return undefined;
   }
 }
+export * from "./app-environment.ts";
 export * from "./app-flows.ts";
 export * from "./app-policy.ts";
 export * from "./app-remote.ts";

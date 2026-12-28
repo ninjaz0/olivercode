@@ -1657,3 +1657,59 @@ test("启用前刚刚刷新过时，前后台都等满检查间隔", async (t) =
     assert.equal((await api.autoUpdate({ ...at, background })).result, "waiting");
   }
 });
+
+test("布局脚本分开预览，只有已管理的副本能提议移除，修改后作废", async (t) => {
+  const { api, at, write, host, workDir } = await fixture(t);
+  const layout = { create: "node layout.cjs create", remove: "node layout.cjs remove" };
+  await write("t3.json", JSON.stringify({ worktreeLayout: layout }));
+  await write("layout.cjs", 'require("node:fs").writeFileSync("ran", process.argv[2])');
+  const [create] = (await api.preparations({ ...at, copy: true })).candidates;
+  assert.equal(create?.command, layout.create);
+  assert.deepEqual((await api.preparations({ ...at, copy: false })).candidates, []);
+  host.copyOwner = async () => workDir;
+  const [remove] = (await api.preparations({ ...at, copy: false })).candidates;
+  assert.ok(remove && remove.command === layout.remove);
+  assert.equal(existsSync(join(workDir, "ran")), false);
+  await write("layout.cjs", "throw Error()");
+  await assert.rejects(api.prepare({ ...at, ...operation(), ...version(remove) }), {
+    code: "stale_plan",
+  });
+  assert.equal(existsSync(join(workDir, "ran")), false);
+});
+
+test("下载按真实路径和历史深度筛选，附属仓库固定在记录的版本", async (t) => {
+  const { api, git, seed, cmd, workDir, parent, write } = await fixture(t);
+  const commit = await seed();
+  const module = join(parent, "固定.git");
+  cmd(parent, "clone", "--bare", "-q", workDir, module);
+  await mkdir(join(workDir, "前台"));
+  await write("前台/价格.txt", "会员");
+  await write(
+    ".gitmodules",
+    `[submodule "lib"]\n path = lib\n url = ${module.replaceAll("\\", "/")}\n`,
+  );
+  git("add", ".");
+  git("update-index", "--add", "--cacheinfo", "160000", commit, "lib");
+  git("commit", "-qm", "第二版");
+  const result = await api.clone({
+    parent,
+    name: "部分",
+    url: workDir,
+    sparse: ["前台", "lib"],
+    depth: 1,
+    modules: "recursive",
+    moduleDepth: 1,
+    ...operation(),
+  });
+  assert.equal(result.skipped, undefined);
+  assert.equal(await readFile(join(result.projectDir, "前台/价格.txt"), "utf8"), "会员");
+  assert.equal(existsSync(join(result.projectDir, "另外")), false);
+  assert.equal(cmd(result.projectDir, "rev-list", "--count", "HEAD"), "1");
+  assert.equal(cmd(join(result.projectDir, "lib"), "rev-parse", "HEAD"), commit);
+  for (const path of ["../逃逸", "不存在", "*"])
+    await assert.rejects(
+      api.clone({ parent, name: "拒绝", url: workDir, sparse: [path], ...operation() }),
+      { code: "invalid_sparse" },
+    );
+  assert.equal(existsSync(join(parent, "拒绝")), false);
+});

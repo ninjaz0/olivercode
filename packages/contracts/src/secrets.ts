@@ -10,6 +10,7 @@ export const SecretRequest = ticket.extend({
   purpose: id.max(240),
   field: id.max(80),
   expiresAt: time,
+  automation: id.optional(),
 });
 export type SecretRequest = z.infer<typeof SecretRequest>;
 
@@ -17,7 +18,10 @@ export type SecretRequest = z.infer<typeof SecretRequest>;
 export const SecretsApi = {
   methods: {
     submit: { input: ticket.extend({ value: z.string().min(1).max(16384) }), output: done },
-    submitReference: { input: ticket.extend({ reference: SecretReference }), output: done },
+    submitReference: {
+      input: ticket.extend({ reference: SecretReference, remember: z.boolean().optional() }),
+      output: done,
+    },
     decline: { input: ticket, output: done },
   },
   events: z.never(),

@@ -1,6 +1,7 @@
 import {
   type AppClient,
   type EnginePort,
+  type ForgeSite,
   type IssueCatalog,
   type IssueConnection,
   type IssueDetail,
@@ -39,7 +40,11 @@ const examples = [
   ["KF-12", "节假日营业时间单独设置", "春节和国庆的营业时间和平时不一样，要能单独填。", "小林"],
   ["SHOP-7", "外卖入口放到首页", "首页加一个外卖按钮，点了跳到小程序。", "店长"],
 ] as const;
-export function issuesMock(engine: EnginePort, params: URLSearchParams): AppClient["issues"] {
+export function issuesMock(
+  engine: EnginePort,
+  params: URLSearchParams,
+  sites: ForgeSite[] = [],
+): AppClient["issues"] {
   const vault = temporaryVault();
   const projectDir = params.get("os") === "mac" ? "/文稿/咖啡店网站" : "D:\\咖啡店网站";
   const initial = emptyData();
@@ -77,6 +82,21 @@ export function issuesMock(engine: EnginePort, params: URLSearchParams): AppClie
       capabilities,
     },
   ];
+  if (params.has("siteDemo")) {
+    const trackers = ["gitlab", "gitea", "azure"] as const;
+    for (const [i, tracker] of trackers.entries()) {
+      const scope = i === 2 ? "门店/库存" : `门店/商城/${i ? "后台" : "前台"}`;
+      connections.push({
+        tracker,
+        host: "git.example.invalid",
+        account: crypto.randomUUID(),
+        label: "小周",
+        storage: "forge",
+        scopes: [{ id: scope, name: scope, code: scope, writable: false }],
+        capabilities,
+      });
+    }
+  }
   function make(
     scope: IssueScope,
     key: string,
@@ -137,7 +157,7 @@ export function issuesMock(engine: EnginePort, params: URLSearchParams): AppClie
               site: "https://shop.invalid",
               email: "demo@example.invalid",
             };
-      if (c.tracker !== "github")
+      if (c.storage !== "forge")
         void vault({ action: "put", name: `issues/${slot}`, value: JSON.stringify(input) });
       initial.bindings.push({
         ...accountOf(c),
@@ -160,6 +180,17 @@ export function issuesMock(engine: EnginePort, params: URLSearchParams): AppClie
       rows.set(issueId(item.ref), item);
       if (!i) initial.links.push({ taskId: "menu", ref: item.ref });
     }
+    for (const [i, c] of connections.slice(3).entries()) {
+      const item = make(
+        { ...accountOf(c), scope: c.scopes[0]?.id ?? "" },
+        "27",
+        ["会员价在小屏上换行", "商品接口返回会员价", "库存不足时提醒店长"][i] ?? "商品",
+        "请核对显示和计价。",
+        "小周",
+        0,
+      );
+      rows.set(issueId(item.ref), item);
+    }
     initial.views = [
       { name: "还没开始", filter: { state: "要做" } },
       { name: "手机上的问题", filter: { label: "手机" } },
@@ -168,7 +199,30 @@ export function issuesMock(engine: EnginePort, params: URLSearchParams): AppClie
   const drivers: Drivers = {
     githubAvailable: true,
     open(input) {
-      const conn = structuredClone(connections.find((c) => c.tracker === input.tracker));
+      let conn = structuredClone(
+        connections.find(
+          (c) =>
+            c.tracker === input.tracker && (!("siteId" in input) || input.siteId === c.account),
+        ),
+      );
+      if ("siteId" in input) {
+        const site = sites.find(
+          (s) => s.repo.site.id === input.siteId && s.repo.site.kind === input.tracker,
+        );
+        if (site) {
+          const { owner, name, host } = site.repo;
+          const scope = input.tracker === "azure" ? owner : [owner, name].join("/");
+          conn = {
+            tracker: input.tracker,
+            account: input.siteId,
+            host,
+            label: site.account,
+            storage: "forge",
+            scopes: [{ id: scope, code: scope, name: scope, writable: site.issues }],
+            capabilities,
+          };
+        }
+      }
       if (!conn) throw new ServiceError("not_found");
       if (input.tracker === "jira") conn.host = new URL(input.site).host;
       if (input.tracker === "github") {

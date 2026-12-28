@@ -14,6 +14,8 @@ import { useClient } from "../app/client.tsx";
 import { go } from "../app/route.ts";
 import { toolIcon } from "../app/Search.tsx";
 import { useApp } from "../app/store.ts";
+import { chooseHost, useComputers } from "../computers/state.tsx";
+import { badge, last } from "../computers/text.ts";
 import { useResource } from "../diff/queries.ts";
 import { Icon } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
@@ -75,6 +77,7 @@ export function useSuggestions({
   const command = useLocalCommand({ task, draft, secret, plan, side, dismiss });
   const id = useId();
   const client = useClient();
+  const { computers } = useComputers();
   const state = draft.get();
   const trigger =
     enabled && state.start === state.end ? triggerAt(state.text, state.start) : undefined;
@@ -163,6 +166,17 @@ export function useSuggestions({
     }
   }
   if (symbol === "@") {
+    if (!task)
+      for (const p of computers) {
+        if (!match(p.name) && !match("电脑")) continue;
+        extra.push({
+          id: `host-${p.hostId}`,
+          icon: "pc",
+          name: badge(p),
+          info: `派到这台电脑 · ${last(p)}`,
+          choose: () => chooseHost(p.hostId),
+        });
+      }
     for (const project of projects?.values() ?? []) {
       const path = project.projectDir;
       if (

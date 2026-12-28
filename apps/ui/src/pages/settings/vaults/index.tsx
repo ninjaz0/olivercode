@@ -1,7 +1,7 @@
 import {
+  AddSource,
   type SavedSecret,
   type SecretSource,
-  SourceConfig,
   type VaultSettings,
 } from "@olivercode/contracts";
 import { useRef, useState } from "react";
@@ -17,14 +17,22 @@ import { v, vaultError } from "./text.ts";
 function EditSource({ source, close }: { source?: SecretSource; close: () => void }) {
   const { vaults } = useClient();
   const [name, setName] = useState(source?.name ?? v.provider);
+  const [kind, type] = useState<SecretSource["kind"]>(source?.kind ?? "onepassword");
+  const [address, url] = useState("");
+  const [token, key] = useState("");
+  const [unattended, enable] = useState(false);
   const [account, setAccount] = useState(source?.account ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const title = source ? v.rename : v.add;
   async function submit() {
     if (busy) return;
-    const parsed = SourceConfig.safeParse({ kind: "onepassword", name, account });
-    if (!parsed.success) return setError(v.invalid);
+    const parsed = AddSource.safeParse(
+      !source && kind === "connect"
+        ? { kind, name, address, token, unattended, account: "" }
+        : { kind: "onepassword", name, account },
+    );
+    if (!parsed.success) return setError(kind === "connect" ? v.invalidConnect : v.invalid);
     setBusy(true);
     try {
       if (source) await vaults.rename({ sourceId: source.sourceId, name: parsed.data.name });
@@ -48,7 +56,18 @@ function EditSource({ source, close }: { source?: SecretSource; close: () => voi
       {!source && (
         <label className="fg">
           <span>{v.type}</span>
-          <select className="fld" defaultValue="onepassword">
+          <select
+            className="fld"
+            value={kind}
+            onChange={(e) => {
+              const k = e.target.value === "connect" ? "connect" : "onepassword";
+              type(k);
+              key("");
+              if (name === v.provider || name === v.connect)
+                setName(k === "connect" ? v.connect : v.provider);
+            }}
+          >
+            <option value="connect">{v.connect}</option>
             <option value="onepassword">{v.provider}</option>
           </select>
         </label>
@@ -62,7 +81,39 @@ function EditSource({ source, close }: { source?: SecretSource; close: () => voi
           maxLength={160}
         />
       </label>
-      {!source && (
+      {!source && kind === "connect" && (
+        <>
+          <label className="fg">
+            <span>{v.address}</span>
+            <input
+              className="fld"
+              spellCheck={false}
+              autoComplete="off"
+              value={address}
+              onChange={(e) => url(e.target.value)}
+            />
+          </label>
+          <label className="fg">
+            <span>{v.token}</span>
+            <input
+              type="password"
+              className="fld"
+              autoComplete="new-password"
+              value={token}
+              onChange={(e) => key(e.target.value)}
+            />
+          </label>
+          <label className="f t12">
+            <input
+              type="checkbox"
+              checked={unattended}
+              onChange={(e) => enable(e.target.checked)}
+            />
+            {v.dedicated}
+          </label>
+        </>
+      )}
+      {!source && kind === "onepassword" && (
         <label className="fg">
           <span>{v.account}</span>
           <input
@@ -169,17 +220,48 @@ function Remove({
 
 function Sources({ data }: { data: VaultSettings }) {
   const { vaults } = useClient();
+  const toast = useToast();
   const [edit, setEdit] = useState<SecretSource | "new">();
   const [remove, setRemove] = useState<SecretSource>();
   return (
     <>
+      {data.grants?.map(({ scope: g, grantId, reference }) => (
+        <div key={grantId} className="sr">
+          <Icon name="key" />
+          <span>
+            {g.title} · {g.service} · {g.field}
+            <small>
+              {g.purpose} · {g.projectDir} · {g.agentId} ·{" "}
+              {sourceLabel(data.sources, reference.sourceId)} · {v.number(reference.itemId)}
+            </small>
+          </span>
+          <span className="v">
+            <Button
+              size="sm"
+              onClick={() => void vaults.revoke({ grantId }).catch((e) => toast(vaultError(e)))}
+            >
+              {v.revoke}
+            </Button>
+          </span>
+        </div>
+      ))}
       {data.sources.map((s) => (
         <div key={s.sourceId} className="sr">
           <Icon name="lock" />
           <span>
             <bdi>{s.name}</bdi>
             <small>
-              {v.provider} · {s.account || v.defaultAccount}
+              {s.kind === "connect" ? (
+                <>
+                  {v.connect} · {s.address}
+                  {s.unattended && v.enabled}
+                  {s.storage === "memory" && v.memory}
+                </>
+              ) : (
+                <>
+                  {v.provider} · {s.account || v.defaultAccount}
+                </>
+              )}
             </small>
           </span>
           <span className="v">

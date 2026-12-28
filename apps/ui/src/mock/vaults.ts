@@ -61,7 +61,11 @@ export function vaultsMock(params: URLSearchParams): AppClient["vaults"] {
     async list() {
       return structuredClone(state);
     },
-    async add(input) {
+    async revoke({ grantId }) {
+      state.grants = state.grants?.filter((g) => g.grantId !== grantId);
+      return changed();
+    },
+    async add({ token: _, ...input }) {
       const entry = { ...input, sourceId: crypto.randomUUID() };
       state.sources.push(entry);
       changed();

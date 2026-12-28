@@ -31,10 +31,11 @@ import {
   syncDir,
   validPath,
 } from "./platform.ts";
-import { fingerprint, type Snapshot, same, scan } from "./scan.ts";
+import { discoverRepositories, type Layout, type Member } from "./repositories.ts";
+import { fingerprint, inspect, type Snapshot, same, scan } from "./scan.ts";
 import { identity, Repository, type Worktree } from "./worktree.ts";
-
 export interface CopyLocation {
+  layout?: Layout;
   projectDir: string;
   workDir: string;
   token: string;
@@ -86,6 +87,7 @@ async function inventory(
   base?: string,
   signal?: AbortSignal,
   baseCommit?: string,
+  layout?: Layout,
 ) {
   const { ancestor } = copyDirectory(dir, project);
   const repo = new Repository(git, project);
@@ -94,7 +96,7 @@ async function inventory(
   const dirs: string[] = [];
   const files: { path: string; info: BigIntStats }[] = [];
   const snapshot: Snapshot = { id: randomUUID(), files: [], skipped: [] };
-  if (!base) {
+  if (!base && (!layout || layout.shared || source)) {
     for await (const _ of scan(
       project,
       max,
@@ -103,6 +105,7 @@ async function inventory(
       {
         signal,
         include,
+        omit: new Set([...(layout?.omit ?? []), ...(source?.modules ?? [])]),
         exclude: source?.exclude,
         onDirectory: (path) => dirs.push(path),
       },
@@ -113,7 +116,9 @@ async function inventory(
     }
   }
   const skipped = snapshot.skipped.filter((s) => s.path !== ".git" || !source);
-  const leftOut = new Set<string>();
+  const leftOut = new Set<string>(layout?.skipped);
+  for (const path of source?.modules ?? [])
+    if (!layout?.members.some((member) => member.path === path)) leftOut.add(path);
   for (const { path, reason } of skipped) {
     if (reason === "too_large") throw new Error("too_large");
     if (reason !== "ignored" || path.split("/").some(isGit)) throw new Error("unsupported");
@@ -185,7 +190,13 @@ export async function copyOptions(
   const result: Options = { type: "copy_options", available: false, git: false, branches: [] };
   try {
     result.git = !!(await stat(join(project, ".git")));
-    const { source } = await inventory(project, dir, git, max);
+    const { repositories } = await discoverRepositories(project, git);
+    const omit = repositories.map((r) => r.path).filter(Boolean);
+    const { source } = await inventory(project, dir, git, max, undefined, undefined, undefined, {
+      members: [],
+      omit,
+      shared: true,
+    });
     return {
       ...result,
       available: true,
@@ -222,10 +233,26 @@ export async function verifyCopy(location: CopyLocation, git: string) {
   await checkContainer(location);
   if (!location.directoryId || (await identity(location.workDir)) !== location.directoryId)
     throw new Error("invalid_copy");
+  for (const member of location.layout?.members ?? []) {
+    // A copy rebuilt from a snapshot holds plain files, exactly like its main repository.
+    if (!member.tree) continue;
+    const root = join(location.workDir, member.path);
+    if ((await identity(root)) !== member.directoryId) throw new Error("invalid_copy");
+    await new Repository(git, member.root).verify(member.tree, root);
+  }
   if (location.tree)
     await new Repository(git, location.projectDir).verify(location.tree, location.workDir);
 }
 export async function copyGitChanged(location: CopyLocation, git: string) {
+  for (const m of location.layout?.members ?? []) {
+    const dir = join(location.workDir, m.path);
+    if (
+      m.tree
+        ? await new Repository(git, m.root).changed(m.tree, dir)
+        : await stat(join(dir, ".git"))
+    )
+      return true;
+  }
   if (!location.tree) return !!(await stat(join(location.workDir, ".git")));
   return new Repository(git, location.projectDir).changed(location.tree, location.workDir);
 }
@@ -247,7 +274,16 @@ export async function materialize(
   const { projectDir, workDir } = location;
   const container = dirname(workDir);
   const dir = dirname(container);
-  const plan = await inventory(projectDir, dir, git, max, base, signal, location.baseCommit);
+  const plan = await inventory(
+    projectDir,
+    dir,
+    git,
+    max,
+    base,
+    signal,
+    location.baseCommit,
+    location.layout,
+  );
   signal.throwIfAborted();
   if (keyForRoot(await prepareDataDir(dir, projectDir)) !== keyForRoot(dir))
     throw new Error("invalid_copy_dir");
@@ -278,6 +314,83 @@ export async function materialize(
     await repo.add(location.tree, workDir);
     checkpoint();
   }
+  await populate(plan, projectDir, workDir, location.directoryId, base, signal, progress);
+  for (const member of location.layout?.members ?? []) {
+    const tracked = await materializeMember(
+      location,
+      member,
+      git,
+      max,
+      signal,
+      checkpoint,
+      progress,
+    );
+    plan.include.push(...tracked);
+  }
+  await verifyCopy(location, git);
+  await syncDir(workDir);
+  await syncDir(container);
+  signal.throwIfAborted();
+
+  return {
+    base: base ?? source?.current ?? source?.commit,
+    include: plan.include,
+    leftOut: plan.leftOut,
+  };
+}
+
+export async function materializeMember(
+  location: CopyLocation,
+  member: Member,
+  git: string,
+  max: number,
+  signal: AbortSignal,
+  checkpoint: () => void,
+  progress: (step: SnapshotProgress) => void,
+) {
+  await checkContainer(location);
+  if (
+    (await identity(location.workDir)) !== location.directoryId ||
+    !validPath(member.path, "win32")
+  )
+    throw new Error("invalid_copy");
+  const plan = await inventory(
+    member.root,
+    dirname(dirname(location.workDir)),
+    git,
+    max,
+    member.base,
+    signal,
+  );
+  if (!plan.source?.commit) throw new Error("invalid_base");
+  const workDir = join(location.workDir, member.path);
+  let parent = location.workDir;
+  for (const name of member.path.split("/").slice(0, -1)) {
+    parent = join(parent, name);
+    if (!(await stat(parent))) await mkdir(native(parent), { mode: 0o700 });
+    await identity(parent);
+  }
+  await mkdir(native(workDir), { mode: 0o700 });
+  member.directoryId = await identity(workDir);
+  member.tree = { branch: `olivercode/${randomUUID()}`, commit: plan.source.commit };
+  checkpoint();
+  await plan.repo.add(member.tree, workDir);
+  checkpoint();
+  await populate(plan, member.root, workDir, member.directoryId, member.base, signal, progress);
+  await plan.repo.verify(member.tree, workDir);
+  return plan.include.map((path) => `${member.path}/${path}`);
+}
+
+async function populate(
+  plan: Awaited<ReturnType<typeof inventory>>,
+  projectDir: string,
+  workDir: string,
+  directoryId: string,
+  base: string | undefined,
+  signal: AbortSignal,
+  progress: (step: SnapshotProgress) => void,
+) {
+  const { source, repo } = plan;
   const step: SnapshotProgress = { phase: "before", files: 0, bytes: 0, cached: 0, done: false };
   let last = 0;
   function report(bytes: number) {
@@ -290,7 +403,7 @@ export async function materialize(
   }
   const checked = async (path: string) => {
     signal.throwIfAborted();
-    if ((await identity(workDir)) !== location.directoryId) throw new Error("invalid_copy");
+    if ((await identity(workDir)) !== directoryId) throw new Error("invalid_copy");
     if (keyForRoot(await canonical(dirname(path))) !== keyForRoot(dirname(path)))
       throw new Error("unsafe_parent");
   };
@@ -372,16 +485,8 @@ export async function materialize(
       }
       report(file.size);
     }
-  await verifyCopy(location, git);
   await syncDir(workDir);
-  await syncDir(container);
-  signal.throwIfAborted();
   progress({ ...step, done: true });
-  return {
-    base: base ?? source?.current ?? source?.commit,
-    include: plan.include,
-    leftOut: plan.leftOut,
-  };
 }
 
 export async function copyBytes(root: string) {
@@ -402,10 +507,23 @@ export async function copyBytes(root: string) {
 }
 
 export async function relocateCopy(location: CopyLocation, git: string, project: string) {
-  if (!location.tree) return;
+  const members = location.layout?.members.filter((m) => m.tree && !m.external) ?? [];
+  if (!location.tree && !members.length) return;
   await checkContainer(location);
   if ((await identity(location.workDir)) !== location.directoryId) throw new Error("invalid_copy");
-  await new Repository(git, project).relocate(location.tree, location.workDir, location.projectDir);
+  if (location.tree)
+    await new Repository(git, project).relocate(
+      location.tree,
+      location.workDir,
+      location.projectDir,
+    );
+  for (const m of members)
+    if (m.tree)
+      await new Repository(git, join(project, m.path)).relocate(
+        m.tree,
+        join(location.workDir, m.path),
+        m.root,
+      );
 }
 // An explicit discard covers only entries present when it was requested.
 // A new file in a partially deleted directory must survive a later restart.
@@ -468,6 +586,122 @@ async function erase(dir: string, approval: Approval | undefined, verifyOnly = f
     });
 }
 
+// A crashed creation has no baseline. Only reclaim a verified subset of
+// the original project, even if the incomplete folder has our owner token.
+export async function approveIncomplete(location: CopyLocation, git: string, max: number) {
+  await verifyCopy(location, git);
+  const partial = await originalSubset(location, git, max);
+  location.approved = partial.files.map((item) => [item.path, item.stamp ?? ""]);
+  location.approvedDirs = partial.directories;
+}
+async function originalSubset(
+  location: Pick<CopyLocation, "projectDir" | "workDir" | "tree" | "token">,
+  git: string,
+  max: number,
+) {
+  const { projectDir, workDir } = location;
+  const source = await new Repository(git, projectDir).describe();
+  const partial: Snapshot = { id: location.token, files: [], directories: [], skipped: [] };
+  for await (const _ of scan(workDir, max, partial, !host.windows, {
+    include: source?.paths,
+    localLinksOnly: true,
+  })) {
+  }
+  if (partial.skipped.some((s) => s.path !== ".git" || !location.tree))
+    throw new Error("unsaved_copy");
+  for (const path of partial.directories ?? []) await identity(join(projectDir, path));
+  for (const item of partial.files) {
+    const original = join(projectDir, item.path);
+    await identity(dirname(original));
+    const existing = await inspect(original, item.path, max);
+    if (!existing || !same(existing.item, item)) throw new Error("unsaved_copy");
+  }
+  return partial;
+}
+
+// Attachments have no baseline until the engine commits the new membership.
+// Detach only the exact registered directory. An unrelated or changed file
+// must survive, even when the transfer failed after Git created its lock.
+export async function recoverAttachment(
+  location: CopyLocation,
+  member: Member,
+  git: string,
+  max: number,
+  checkpoint: () => void,
+) {
+  const tree = member.tree;
+  if (
+    !tree ||
+    !member.directoryId ||
+    !validPath(member.path, "win32") ||
+    !/^olivercode\/[a-f0-9-]{36}$/.test(tree.branch)
+  )
+    throw new Error("invalid_copy");
+  await verifyCopy(location, git);
+  const parent = dirname(dirname(location.workDir));
+  if ((await identity(parent)) !== location.storageId) throw new Error("invalid_copy");
+  const original = join(location.workDir, member.path);
+  const saved = join(parent, `unfinished-${tree.branch.slice("olivercode/".length)}`);
+  const repo = new Repository(git, member.root);
+  let approval: Snapshot | undefined;
+  if (await stat(original)) {
+    if ((await identity(original)) !== member.directoryId || (await stat(saved)))
+      throw new Error("invalid_copy");
+    const pointer = join(original, ".git");
+    if (!tree.admin && !(await stat(pointer))) {
+      await fs.rmdir(native(original));
+      return;
+    }
+    await repo.mayRemove(tree, original);
+    checkpoint();
+    if (tree.index && (await repo.changed(tree, original))) throw new Error("unsaved_copy");
+    if (tree.index) {
+      approval = await originalSubset(
+        { projectDir: member.root, workDir: original, token: location.token, tree },
+        git,
+        max,
+      ).catch(() => undefined);
+    }
+    const stamp = fingerprint(await lstat(native(pointer), { bigint: true }));
+    await repo.mayRemove(tree, original);
+    if (tree.index && (await repo.changed(tree, original))) throw new Error("unsaved_copy");
+    if ((await identity(original)) !== member.directoryId || (await stat(saved)))
+      throw new Error("invalid_copy");
+    await rename(native(original), native(saved));
+    if (approval && (await identity(saved)) === member.directoryId) {
+      const files = new Map(approval.files.map((f) => [f.path, f.stamp ?? ""]));
+      files.set(".git", stamp);
+      await repo.remove(tree, original, saved);
+      if (
+        await eraseVerified(saved, files, approval.directories ?? [], member.directoryId).then(
+          () => true,
+          () => false,
+        )
+      )
+        return;
+      return saved;
+    }
+  }
+  if (!(await stat(saved))) return;
+  if ((await identity(saved)) !== member.directoryId || (await stat(original)))
+    throw new Error("invalid_copy");
+  await repo.remove(tree, original, saved);
+  return saved;
+}
+
+async function eraseVerified(
+  dir: string,
+  files: Map<string, string>,
+  dirs: string[],
+  directoryId: string,
+) {
+  if ((await identity(dir)) !== directoryId) throw new Error("directory_changed");
+  const approval = { files, directories: new Set(dirs) };
+  await erase(dir, approval, true);
+  if ((await identity(dir)) !== directoryId) throw new Error("directory_changed");
+  await erase(dir, approval);
+}
+
 // Moving into a private sibling detaches the directory from all normal
 // clients before deletion. If interrupted, only that same directory identity
 // can be resumed. Never ask Git to recursively delete any working files.
@@ -511,6 +745,23 @@ export async function disposeCopy(
           ]);
         }
       } else if (await stat(pointer)) throw new Error("foreign_repository");
+      for (const m of location.layout?.members ?? []) {
+        const dir = join(workDir, m.path);
+        if (!m.tree) {
+          if (await stat(join(dir, ".git"))) throw new Error("foreign_repository");
+          continue;
+        }
+        if ((await identity(dir)) !== m.directoryId) throw new Error("invalid_copy");
+        const repo = new Repository(git, m.root);
+        await repo.mayRemove(m.tree, dir);
+        if (location.approved) {
+          if (await repo.changed(m.tree, dir)) throw new Error("unsaved_copy");
+          location.approved.push([
+            `${m.path}/.git`,
+            fingerprint(await lstat(native(join(dir, ".git")), { bigint: true })),
+          ]);
+        }
+      }
       if (location.removing && location.approved)
         await erase(
           workDir,
@@ -544,6 +795,13 @@ export async function disposeCopy(
     // Git. A previous attempt may have stopped before the directory moved.
     if (approval) await erase(trash, approval, true);
     guard?.();
+    for (const m of location.layout?.members ?? [])
+      if (m.tree)
+        await new Repository(git, m.root).remove(
+          m.tree,
+          join(workDir, m.path),
+          join(trash, m.path),
+        );
     if (tree?.admin || (tree && (await stat(join(trash, ".git")))))
       await repo.remove(tree, workDir, trash);
     // Normal clients have no access to the renamed directory. During the

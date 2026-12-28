@@ -32,6 +32,7 @@ import {
 import { checkAccess } from "../../host/src/limits.ts";
 import { serviceManager, target } from "../../host/src/service.ts";
 import { windowCapture } from "./capture.ts";
+import { computerDownload } from "./computer-download.ts";
 import { authorizeProgram, type TestedCommand } from "./consent.ts";
 import { fileHandles } from "./fileHandles.ts";
 import type { Host } from "./host.ts";
@@ -45,6 +46,7 @@ import { atomic, type LocalLog } from "./storage.ts";
 import type { createSystem } from "./system.ts";
 import { userCommand } from "./terminal-command.ts";
 import { text } from "./text.ts";
+import { toolDocument } from "./tool-documents.ts";
 import type { Grants } from "./transport.ts";
 import { createVault } from "./vault.ts";
 import { visualHandlers } from "./visual.ts";
@@ -215,7 +217,7 @@ export function attachBridge(options: Options) {
   );
   const cli = app.isPackaged ? userCommand(app.getPath("home"), dataDir) : undefined;
   const links = windowsPrompts(app, process.platform, app.isPackaged, process.execPath);
-  const { showApp, ...visuals } = visualHandlers(win, save);
+  const visuals = visualHandlers(win, save);
   const handlers: Handlers<typeof ShellApi> = {
     ...options.network,
     ...capture.handlers,
@@ -588,11 +590,23 @@ export function attachBridge(options: Options) {
       return host.call(call, { folder });
     }
     if (call.method === "showApp") {
-      const { dark } = api.showApp.input.parse(call.input);
-      const { document } = api.showApp.output.parse(await host.call(call));
+      const { document, ...props } = api.showApp.output.parse(await host.call(call));
       if (!document || page !== navigation) throw new ServiceError("connect_expired");
-      await showApp(document, dark);
-      return {};
+      return { ...props, url: toolDocument(document) };
+    }
+    if (call.method === "appAction") {
+      const input = api.appAction.input.parse(call.input);
+      const { args, tool, ...key } = input;
+      const detail = JSON.stringify(args, null, 2);
+      if (Buffer.byteLength(detail) > 32 * 1024 || /[\p{Bidi_Control}]/u.test(detail))
+        throw new ServiceError("connect_input");
+      const info = api.showApp.output.parse(
+        await host.call({ service: "connect", method: "showApp", input: { ...key, dark: false } }),
+      );
+      if (!info.live || info.tool !== tool || page !== navigation)
+        throw new ServiceError("connect_expired");
+      await ask(`允许「${info.server}」调用 ${tool}？`, detail);
+      return host.call({ ...call, input });
     }
     if (call.method === "login") {
       const key = api.login.input.parse(call.input);
@@ -854,6 +868,8 @@ export function attachBridge(options: Options) {
       if (!ours(event)) throw new ServiceError("access_denied");
       if (call.service === "shell") return hold(() => invoke(options.network, call));
       if (call.service === "connect") return hold(() => connect(call));
+      if (call.service === "computers" && call.method === "download")
+        return hold(() => computerDownload(call.input, save, (c) => host.call(c)));
       return host.call(call);
     });
   });

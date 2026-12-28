@@ -17,6 +17,7 @@ export interface ImportedConversation {
 export async function saveHistory(
   ledger: Ledger,
   input: ImportedConversation,
+  peer?: { taskId: string; deviceId: string; signal: AbortSignal },
 ): Promise<"imported" | "duplicate"> {
   const { db } = ledger;
   const { sourceId, agentId, messages } = input;
@@ -38,7 +39,7 @@ export async function saveHistory(
     projectDir = await missingPath(projectDir);
     missing = true;
   }
-  const taskId = randomUUID();
+  const taskId = peer?.taskId ?? randomUUID();
   const turns: { turn: Turn; messages: ImportedConversation["messages"][number][] }[] = [];
   let createdAt = Infinity,
     updatedAt = 0;
@@ -70,6 +71,7 @@ export async function saveHistory(
   const last = turns.at(-1)?.turn;
   const task = Task.parse({
     taskId,
+    peerDevice: peer?.deviceId,
     turnId: last?.turnId,
     agentId,
     projectDir,
@@ -86,8 +88,15 @@ export async function saveHistory(
   return db.transaction(() => {
     // Different import requests can finish resolving the same folder together.
     if (db.get("imports", sourceId)) return "duplicate";
+    peer?.signal.throwIfAborted();
+    if (peer && (missing || projectDir !== input.projectDir || db.get("tasks", taskId)))
+      throw new Error("invalid_history");
     db.put("imports", sourceId, true);
-    ledger.saveProject({ ...ledger.project(projectDir), missing });
+    ledger.saveProject({
+      ...ledger.project(projectDir),
+      missing,
+      ...(peer ? { trusted: true } : {}),
+    });
     ledger.saveTask(task, updatedAt);
     db.put("contexts", taskId, "history", taskId);
     for (const { turn, messages } of turns) {

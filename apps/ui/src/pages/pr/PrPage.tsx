@@ -8,7 +8,9 @@ import { Button, Empty, Icon, IconButton, Segmented } from "../../kit/basic.tsx"
 import { openRepository, projectLink } from "../git/links.ts";
 import { useCloseRange } from "./BatchClose.tsx";
 import { Details } from "./Details.tsx";
+import { Guides } from "./Guides.tsx";
 import { parseAddress, Settings } from "./Settings.tsx";
+import { Sites } from "./Sites.tsx";
 import { matchesPull } from "./selection.ts";
 import {
   Badge,
@@ -22,7 +24,7 @@ import {
   useLinks,
 } from "./shared.tsx";
 import { Create } from "./TaskActions.tsx";
-import { api, checks, states, t, who } from "./text.ts";
+import { api, checks, sites, states, t, who } from "./text.ts";
 import { TaskPicker } from "./Watch.tsx";
 
 type Location = Extract<Route, { page: "pr" }>;
@@ -173,7 +175,7 @@ function Page({
   scope: ForgeScope;
   location: Location;
   change: () => void;
-  create: () => void;
+  create?: () => void;
   settings: () => void;
 }) {
   const { forge } = useClient(),
@@ -233,7 +235,7 @@ function Page({
         <div className="ph">
           <b>{t.title}</b>
           <span className="sp" />
-          <IconButton icon="plus" label={t.open} size="sm" onClick={create} />
+          {create && <IconButton icon="plus" label={t.open} size="sm" onClick={create} />}
           <IconButton icon="filter" label={t.filters} size="sm" onClick={() => setFilters(true)} />
           <IconButton icon="reload" label={t.reload} size="sm" onClick={refresh} />
         </div>
@@ -247,6 +249,7 @@ function Page({
             >
               <Icon name="branch" size="s" />
               <span className="el">
+                {scope.repo.site && `${sites[scope.repo.site.kind].label} · `}
                 {scope.repo.owner}/{scope.repo.name}
               </span>
               <Icon name="cd" size="xs" />
@@ -260,7 +263,7 @@ function Page({
             value={filter.query}
             onChange={(e) => apply({ ...filter, query: e.target.value })}
           />
-          {batch.controls}
+          {!scope.repo.site && batch.controls}
           <Segmented
             size="sm"
             wide
@@ -289,10 +292,10 @@ function Page({
                 type="button"
                 className={`row li2${p.number === number ? " on" : ""}`}
                 aria-pressed={p.number === number || batch.selected(p)}
-                title="按住 Shift 拖动可选择多项，按 Esc 取消"
+                title={scope.repo.site ? undefined : "按住 Shift 拖动可选择多项，按 Esc 取消"}
                 data-selected={batch.selected(p) || undefined}
                 onPointerDown={(e) => {
-                  if (e.button === 0 && e.shiftKey) {
+                  if (!scope.repo.site && e.button === 0 && e.shiftKey) {
                     e.preventDefault();
                     batch.start(p);
                   }
@@ -346,6 +349,7 @@ function Page({
             {t.copy}
           </Button>
           <span className="sp" />
+          <Guides scope={scope} pulls={list} refresh={refresh} />
           <span className="k2 t12 el">@{scope.account}</span>
         </div>
       </div>
@@ -422,8 +426,19 @@ export default function PrPage({ route }: { route: Location }) {
     setShow(undefined);
     edit("");
   };
+  const mayOpen =
+    !!repo?.site &&
+    q.data?.repo?.site?.id === repo.site.id &&
+    !!connection.data?.access?.abilities.includes("open");
   const picker = (
     <div className="pr-picker">
+      <Sites
+        choose={(repo) => {
+          set({ page: "pr", repo });
+          setShow(undefined);
+          edit("");
+        }}
+      />
       <TaskPicker taskId={taskId} choose={setTask} />
       <input
         aria-label={t.address}
@@ -438,7 +453,7 @@ export default function PrPage({ route }: { route: Location }) {
       {address && !parsed && <p>{t.badAddress}</p>}
       {q.error != null && !address && <Pending {...q} />}
       <div className="pr-row">
-        {chosen && (
+        {chosen && (!q.data?.repo?.site || mayOpen) && (
           <Button onClick={() => setShow("create")}>{q.data?.repo ? t.open : t.publish}</Button>
         )}
         <span className="sp" />
@@ -452,7 +467,12 @@ export default function PrPage({ route }: { route: Location }) {
     <main className="mid pn pr-page">
       {scope && connection.data?.api === "ok" ? (
         <Page
-          key={repository(scope.repo) + scope.account + current.number + current.taskId}
+          key={
+            (scope.repo.site?.id ?? repository(scope.repo)) +
+            scope.account +
+            current.number +
+            current.taskId
+          }
           location={{
             ...current,
             taskId:
@@ -462,7 +482,9 @@ export default function PrPage({ route }: { route: Location }) {
                 : undefined),
           }}
           scope={scope}
-          create={() => setShow(chosen ? "create" : "choose")}
+          create={
+            !scope.repo.site || mayOpen ? () => setShow(chosen ? "create" : "choose") : undefined
+          }
           change={() => setShow("choose")}
           settings={() => setShow("settings")}
         />
@@ -481,7 +503,11 @@ export default function PrPage({ route }: { route: Location }) {
                 <>
                   <p>{connection.data && api[connection.data.api]}</p>
                   <div className="gp">
-                    <Settings repo={repo} changed={connection.retry} />
+                    {repo?.site ? (
+                      <Sites changed={connection.retry} />
+                    ) : (
+                      <Settings repo={repo} changed={connection.retry} />
+                    )}
                   </div>
                 </>
               )}
@@ -496,7 +522,11 @@ export default function PrPage({ route }: { route: Location }) {
       )}
       {show === "settings" && (
         <Dialog label={t.accounts} close={() => setShow(undefined)}>
-          <Settings repo={repo} changed={connection.retry} />
+          {repo?.site ? (
+            <Sites changed={connection.retry} />
+          ) : (
+            <Settings repo={repo} changed={connection.retry} />
+          )}
         </Dialog>
       )}
       {show === "create" && chosen && (

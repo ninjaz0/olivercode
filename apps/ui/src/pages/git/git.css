@@ -147,3 +147,44 @@
 .oc-git .oc-git-tabs .seg {
   flex: none;
 }
+.oc-layout-command {
+  white-space: pre-wrap;
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.oc-git .oc-repo-base {
+  width: auto;
+  max-width: 48%;
+}
+.oc-git .oc-multi {
+  max-height: min(55vh, 540px);
+  overflow: auto;
+}
+.oc-multi > section {
+  padding: 12px;
+  border-bottom: 1px solid var(--line2);
+}
+.oc-multi > section > * + * {
+  margin-top: 8px;
+}
+.oc-multi .fld {
+  min-width: 0;
+}
+.oc-changes select.oc-repo-base {
+  width: auto;
+  max-width: 32%;
+}
+.oc-download-options {
+  margin: 8px 0 0;
+  min-inline-size: 0;
+  border: 0;
+  padding: 0;
+}
+.oc-download-options .sr input.fld {
+  min-width: 0;
+  width: 42%;
+}
+.oc-download-options textarea.fld {
+  width: 100%;
+  resize: vertical;
+}

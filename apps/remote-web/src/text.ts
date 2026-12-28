@@ -190,6 +190,9 @@ export const scopes = {
   respond: "回答和同意",
   compose: "发消息、新建、停止和整理",
   terminal: "看终端输出",
+  preferences: "修改外观",
+  download: "下载项目文件",
+  transfer: "接收搬来的任务",
 };
 export const errors: Record<RemoteError, string> = {
   wrong_host: "这个地址的电脑已更换，请核对地址后重新扫码。",

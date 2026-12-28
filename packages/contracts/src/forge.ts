@@ -22,8 +22,73 @@ const body = z.string().max(60000);
 const title = id.max(256);
 const plan = { planId: z.uuid(), version: id };
 const action = { actionId: z.uuid() };
-export const ForgeRepo = z.strictObject({ host: ForgeHost, owner: login, name });
+export const ForgeKind = z.enum([
+  "gitlab",
+  "gitea",
+  "forgejo",
+  "bitbucket",
+  "bitbucketDC",
+  "azure",
+  "gitcafe",
+  "origin",
+  "tanstack",
+]);
+export type ForgeKind = z.infer<typeof ForgeKind>;
+const segment = id
+  .max(128)
+  .regex(/^[\p{L}\p{N}_. -]+$/u)
+  .refine((v) => v.trim() === v && v !== "." && v !== "..");
+const namespace = id
+  .max(512)
+  .refine((s) => s.split("/").every((v) => segment.safeParse(v).success));
+const remote = z.strictObject({
+  host: ForgeHost,
+  owner: namespace,
+  name: segment,
+  site: z.strictObject({ id: z.uuid(), kind: ForgeKind, origin: z.url() }),
+});
+export const ForgeRepo = z.union([
+  z.strictObject({ host: ForgeHost, owner: login, name, site: z.never().optional() }),
+  remote,
+]);
+export const ForgeSite = z.strictObject({
+  repo: remote,
+  account: login,
+  auth: z.enum(["cli", "token"]),
+  write: z.boolean(),
+  publish: z.boolean().optional(),
+  issues: z.boolean(),
+});
+export type ForgeSite = z.infer<typeof ForgeSite>;
+export const ForgeConnect = z.strictObject({
+  kind: ForgeKind,
+  origin: id.max(2048),
+  owner: namespace,
+  name: segment,
+  secret: id.max(8192).optional(),
+  write: z.boolean(),
+  publish: z.boolean().optional(),
+  issues: z.boolean(),
+});
+export type ForgeConnect = z.infer<typeof ForgeConnect>;
 export type ForgeRepo = z.infer<typeof ForgeRepo>;
+// Only sites with a deterministic HTTPS clone URL can be offered as Git destinations.
+export function siteGitUrl({ site, owner, name }: ForgeRepo): string | undefined {
+  if (!site) return;
+  const path = owner.split("/").map(encodeURIComponent).join("/");
+  const slug = encodeURIComponent(name);
+  switch (site.kind) {
+    case "azure":
+      return `${site.origin}/${path}/_git/${slug}`;
+    case "bitbucketDC":
+      return `${site.origin}/scm/${path}/${slug}.git`;
+    case "gitlab":
+    case "gitea":
+    case "forgejo":
+    case "bitbucket":
+      return `${site.origin}/${path}/${slug}.git`;
+  }
+}
 export const ForgeScope = z.strictObject({ repo: ForgeRepo, account: login });
 export type ForgeScope = z.infer<typeof ForgeScope>;
 const scope = ForgeScope.shape;
@@ -259,6 +324,7 @@ export const ForgeDetail = ForgePull.extend({
   ),
   stack: z.array(ForgePull),
   maintainerCanModify: z.boolean().optional(),
+  webUrl: z.url().optional(),
   canPushBack: z.enum(["allowed", "fork", "denied", "deleted", "unknown"]),
   checkedAt: time,
 });
@@ -397,6 +463,9 @@ export type ForgeSetupPlan = z.infer<typeof ForgeSetupPlan>;
 // Only this service is exposed to the renderer.
 export const ForgeApi = {
   methods: {
+    sites: { input: none, output: z.object({ sites: z.array(ForgeSite) }) },
+    connectSite: { input: ForgeConnect, output: ForgeSite },
+    forgetSite: { input: z.strictObject({ id: z.uuid() }), output: done },
     target: {
       input: z.strictObject({ taskId: id }),
       output: z.object({
@@ -483,10 +552,12 @@ export const ForgeApi = {
       input: z.strictObject({ ...pull, taskId: id, watch: watch.nullable() }),
       output: done,
     },
+    guide: { input: z.strictObject(selected), output: z.object({ text: z.string().optional() }) },
     assist: {
       input: z.strictObject({
         ...selected,
         taskId: id,
+        modelId: id.optional(),
         kind: z.enum(["guide", "conflict", "question", "feedback"]),
         question: z.string().max(1000).optional(),
       }),
@@ -510,6 +581,18 @@ export interface ForgeDriver {
   capabilities(scope: ForgeScope): Promise<ForgeAccess>;
   read(scope: ForgeScope, number: number): Promise<ForgeDetail>;
   write(plan: ForgePlan, signal: AbortSignal): Promise<ForgeReceipt>;
+}
+
+// Line 31 supplies an authenticated device transport. A read-only route has no write operation.
+export type ForgeRoute =
+  | {
+      deviceId: string;
+      access: "read";
+      driver: Pick<ForgeDriver, "identify" | "capabilities" | "read">;
+    }
+  | { deviceId: string; access: "write"; driver: ForgeDriver };
+export interface ForgeRouter {
+  resolve(deviceId: string, scope: ForgeScope): Promise<ForgeRoute | undefined>;
 }
 
 // Main process only. Scope is the selected host, repo and exact active login.

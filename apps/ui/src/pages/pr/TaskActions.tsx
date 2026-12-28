@@ -5,6 +5,7 @@ import {
   ForgeRepo,
   type ForgeScope,
   gitPreferences,
+  siteGitUrl,
   type Task,
 } from "@olivercode/contracts";
 import { type ComponentProps, useCallback, useMemo, useState } from "react";
@@ -18,11 +19,12 @@ import { GitFooter } from "../git/Branch.tsx";
 import { Commit, Transfer } from "../git/Commit.tsx";
 import { useConnection } from "../git/Connection.tsx";
 import { ReviewAddress } from "../git/RepoLinks.tsx";
+import { SitePicker } from "../git/SitePicker.tsx";
 import { Confirm } from "./Confirm.tsx";
 import { useDraft, Write } from "./Draft.tsx";
 import { Settings } from "./Settings.tsx";
 import { Dialog, openPull, Pending, repository, useAction } from "./shared.tsx";
-import { code, outcomes, problem, t } from "./text.ts";
+import { code, outcomes, problem, siteText, t } from "./text.ts";
 import { pullFiles, safe } from "./writing.ts";
 
 function Description({
@@ -96,14 +98,16 @@ function Description({
               填入仓库模板
             </Button>
           )}
-          <label>
-            <input
-              type="checkbox"
-              checked={maintainers}
-              onChange={(e) => setMaintainers(e.target.checked)}
-            />{" "}
-            允许项目维护者修改我的分支
-          </label>
+          {!scope.repo.site && (
+            <label>
+              <input
+                type="checkbox"
+                checked={maintainers}
+                onChange={(e) => setMaintainers(e.target.checked)}
+              />{" "}
+              允许项目维护者修改我的分支
+            </label>
+          )}
           <div className="pr-row">
             <label className="sp">
               <input type="checkbox" checked={draft} onChange={(e) => setDraft(e.target.checked)} />{" "}
@@ -193,8 +197,9 @@ export function Create({
     useCallback(() => forge.target({ taskId: task.taskId }), [forge, task.taskId]),
     head,
   );
+  const [selected, select] = useState<ForgeRepo>();
   const project = target.data,
-    repo = project?.repo;
+    repo = project?.repo ?? selected;
   const lookup = useCallback(
     () => forge.connection({ host: repo?.host ?? host, repo }),
     [forge, host, repo],
@@ -209,6 +214,7 @@ export function Create({
   const oid = head ?? project?.head;
   const url =
     project?.url ??
+    (repo && siteGitUrl(repo)) ??
     (scope ? `https://${scope.repo.host}/${scope.repo.owner}/${scope.repo.name}.git` : "");
   const login = useConnection(url, plan.busy);
   function dismiss() {
@@ -235,7 +241,10 @@ export function Create({
       setCreated(true);
       setStep("upload");
     }
-    if (r.outcome === "uploaded") setStep("open");
+    if (r.outcome === "uploaded") {
+      if (repo?.site && !connection.data?.access?.abilities.includes("open")) close();
+      else setStep("open");
+    }
   }
   if (step === "commit")
     return (
@@ -274,7 +283,14 @@ export function Create({
         <p>{head ? t.changed : problem({ code: "no_commits" })}</p>
       </Dialog>
     );
-  if (step === "open" && scope && repo && connection.data?.api === "ok")
+  const canOpen = !repo?.site || connection.data?.access?.abilities.includes("open");
+  if (
+    project.repo?.site &&
+    connection.data?.api === "ok" &&
+    !connection.data.access?.abilities.includes("upload")
+  )
+    return <Transfer workDir={task.workDir} expectedHead={oid} close={close} />;
+  if (canOpen && step === "open" && scope && repo && connection.data?.api === "ok")
     return (
       <Description
         task={task}
@@ -287,11 +303,23 @@ export function Create({
     );
   return (
     <Dialog
-      label={publish ? t.publish : t.upload}
+      label={publish ? t.publishSite : t.upload}
       close={close}
       busy={plan.busy}
       error={plan.error}
     >
+      {!project.repo && !created && (
+        <SitePicker
+          publish
+          selected={selected}
+          busy={plan.busy}
+          choose={(value) => {
+            dismiss();
+            select(value);
+            setStep("upload");
+          }}
+        />
+      )}
       {!repo && (
         <label>
           {t.host}
@@ -306,7 +334,11 @@ export function Create({
       {!connection.data ? (
         <Pending {...connection} />
       ) : connection.data.api !== "ok" ? (
-        <Settings repo={repo} changed={connection.retry} />
+        repo?.site ? (
+          <p>{siteText.reconnect}</p>
+        ) : (
+          <Settings repo={repo} changed={connection.retry} />
+        )
       ) : (
         <>
           <p>
@@ -353,7 +385,7 @@ export function Create({
             <Button onClick={() => setTransfer(true)}>{t.verifyUpload}</Button>
           )}
           <div className="bs">
-            {repo && (
+            {project.repo && canOpen && (
               <Button disabled={plan.busy} onClick={() => setStep("open")}>
                 {t.nextOpen}
               </Button>
@@ -395,6 +427,64 @@ export function Create({
     </Dialog>
   );
 }
+function PublishActions({
+  task,
+  dirty,
+  close,
+  setMode,
+}: {
+  task: Task;
+  dirty: boolean;
+  close: () => void;
+  setMode: (mode: Mode) => void;
+}) {
+  const { forge } = useClient();
+  const choice = useResource(
+    useCallback(async () => {
+      const { sites } = await forge.sites({});
+      if (!sites.length) return { available: false, allowOpen: true, allowPublish: true };
+      const target = await forge.target({ taskId: task.taskId });
+      const match = sites.find((row) => row.repo.site.id === target.repo?.site?.id);
+      return {
+        available:
+          !!target.repo?.site ||
+          (!target.repo && sites.some((row) => row.publish && siteGitUrl(row.repo))),
+        allowOpen: !match || (!!match.publish && match.repo.site.kind === "gitlab"),
+        allowPublish: !match || !!match.publish,
+      };
+    }, [forge, task.taskId]),
+  );
+  return (
+    <>
+      {choice.data?.allowOpen !== false && (
+        <button
+          type="button"
+          className="mi"
+          onClick={() => {
+            close();
+            setMode(dirty ? "commit" : "open");
+          }}
+        >
+          <Icon name="merge" />
+          {dirty ? t.start : t.open}
+        </button>
+      )}
+      {choice.data?.allowPublish !== false && (
+        <button
+          type="button"
+          className="mi"
+          onClick={() => {
+            close();
+            setMode("publish");
+          }}
+        >
+          <Icon name="up" />
+          {choice.data?.available ? t.publishSite : t.publish}
+        </button>
+      )}
+    </>
+  );
+}
 export function TaskFooter(props: ComponentProps<typeof GitFooter>) {
   const { task, bar } = props;
   const [review, toggleReview] = useState(false);
@@ -408,28 +498,7 @@ export function TaskFooter(props: ComponentProps<typeof GitFooter>) {
         extra={(state, close) => (
           <>
             <div className="sep" />
-            <button
-              type="button"
-              className="mi"
-              onClick={() => {
-                close();
-                setMode(state.dirty ? "commit" : "open");
-              }}
-            >
-              <Icon name="merge" />
-              {state.dirty ? t.start : t.open}
-            </button>
-            <button
-              type="button"
-              className="mi"
-              onClick={() => {
-                close();
-                setMode("publish");
-              }}
-            >
-              <Icon name="up" />
-              {t.publish}
-            </button>
+            <PublishActions task={task} dirty={state.dirty} close={close} setMode={setMode} />
             <button
               type="button"
               className="mi"

@@ -15,33 +15,8 @@ import {
   syncDir,
   validPath,
 } from "./platform.ts";
-import { fingerprint, inspect, type Snapshot, same, scan } from "./scan.ts";
+import { fingerprint, inspect } from "./scan.ts";
 import { identity, Repository } from "./worktree.ts";
-
-// A crashed creation has no baseline. Only reclaim a verified subset of
-// the original project, even if the incomplete folder has our owner token.
-export async function approveIncomplete(location: CopyLocation, git: string, max: number) {
-  await verifyCopy(location, git);
-  const { projectDir, workDir } = location;
-  const source = await new Repository(git, projectDir).describe();
-  const partial: Snapshot = { id: location.token, files: [], directories: [], skipped: [] };
-  for await (const _ of scan(workDir, max, partial, !host.windows, {
-    include: source?.paths,
-    localLinksOnly: true,
-  })) {
-  }
-  if (partial.skipped.some((s) => s.path !== ".git" || !location.tree))
-    throw new Error("unsaved_copy");
-  for (const path of partial.directories ?? []) await identity(join(projectDir, path));
-  for (const item of partial.files) {
-    const original = join(projectDir, item.path);
-    await identity(dirname(original));
-    const existing = await inspect(original, item.path, max);
-    if (!existing || !same(existing.item, item)) throw new Error("unsaved_copy");
-  }
-  location.approved = partial.files.map((item) => [item.path, item.stamp ?? ""]);
-  location.approvedDirs = partial.directories;
-}
 
 export async function readAdvice(root: string) {
   try {

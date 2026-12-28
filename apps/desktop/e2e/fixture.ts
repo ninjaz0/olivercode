@@ -10,6 +10,7 @@ export async function readLog(data: string) {
 // Observe this test's own processes or preload in a private copy. No test
 // switches, alternate entry points or instrumentation ship with the app.
 export type Fixture =
+  | "widget"
   | "engine"
   | "service-dev"
   | "service-test"
@@ -134,7 +135,8 @@ export async function fixture(dir: string, data: string, kind: Fixture) {
           return globalThis.testEngine = child;
         };
       }
-    ${await readFile(main, "utf8")}`,
+    ${await readFile(main, "utf8")}
+    ${kind === "widget" ? "globalThis.testDocument=toolDocument" : ""}`,
     );
   } else {
     const assets = join(ui, "assets");

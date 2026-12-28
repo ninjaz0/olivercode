@@ -1,15 +1,21 @@
-import { downloadFolders, effectiveSettings } from "@olivercode/contracts";
+import {
+  downloadFolders,
+  effectiveSettings,
+  type ForgeRepo,
+  siteGitUrl,
+} from "@olivercode/contracts";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { useClient } from "../../app/client.tsx";
 import { go, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { copyChoice, draftFor } from "../../composer/draft.ts";
-import { Button, Icon, Toggle } from "../../kit/basic.tsx";
+import { Button, Icon, Segmented, Toggle } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { useConnection } from "./Connection.tsx";
 import { useAutoUpdates } from "./Preferences.tsx";
 import { LinkDialog } from "./RepoLinks.tsx";
+import { SitePicker } from "./SitePicker.tsx";
 import { clean, Pending, useAction, useRead, version, Window } from "./shared.tsx";
 import { gitText as t } from "./text.ts";
 
@@ -83,10 +89,19 @@ export function ProjectDialogs() {
 function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
   const { git, shell } = useClient();
   const action = useAction();
-  const clone = mode === "clone";
+  const [selected, setSelected] = useState<ForgeRepo>();
+  const clone = mode === "clone" || !!selected;
   const [parent, setParent] = useState("");
   const { settings } = useSettings();
   const [url, setUrl] = useState(prefill?.url ?? "");
+  const [sparse, setSparse] = useState("");
+  const [depth, setDepth] = useState("");
+  const validDepth = (value: string) =>
+    !value || (Number.isInteger(Number(value)) && Number(value) > 0 && Number(value) <= 1000000);
+  const [moduleDepth, setModuleDepth] = useState("");
+  const [modules, setModules] = useState<"none" | "direct" | "recursive">("none");
+  const invalidDepth = !validDepth(depth) || (modules !== "none" && !validDepth(moduleDepth));
+  const [skipped, setSkipped] = useState<string[]>([]);
   const [organized, setOrganized] = useState(settings.git?.organized ?? false);
   const branch = url === prefill?.url ? prefill.branch : undefined;
   const connection = useConnection(url, action.busy);
@@ -132,8 +147,22 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
       }
       const input = { parent, name: folder, actionId };
       const result = clone
-        ? await git.clone({ ...input, url, access, organized, branch })
+        ? await git.clone({
+            ...input,
+            url,
+            access,
+            organized,
+            branch,
+            modules,
+            sparse: sparse
+              .split("\n")
+              .map((x) => x.trim())
+              .filter(Boolean),
+            depth: Number(depth) || undefined,
+            moduleDepth: modules === "none" ? undefined : Number(moduleDepth) || undefined,
+          })
         : await git.create({ ...input, git: track });
+      setSkipped(result.skipped ?? []);
       setDone(result.projectDir);
       if (!clone) open(result.projectDir);
     });
@@ -156,25 +185,46 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
       confirm={done ? t.open : clone ? t.download : t.make}
       disabled={
         !done &&
-        (connection.blocked || picking || !parent || !folder.trim() || (clone && !url.trim()))
+        (connection.blocked ||
+          picking ||
+          !parent ||
+          !folder.trim() ||
+          (clone && (!url.trim() || invalidDepth)))
       }
       onConfirm={done ? () => open(done) : submit}
     >
       {done ? (
         <>
           <p>{t.done}</p>
+          {!!skipped.length && (
+            <p>
+              {t.skippedModules}
+              {clean(skipped.join("、"))}
+            </p>
+          )}
           <div className="path m">{clean(done)}</div>
         </>
       ) : (
         <>
+          {!prefill && (
+            <SitePicker
+              selected={selected}
+              busy={action.busy}
+              choose={(repo) => {
+                setSelected(repo);
+                setUrl(repo ? (siteGitUrl(repo) ?? "") : "");
+                setName(repo?.name);
+              }}
+            />
+          )}
           {clone && (
             <input
               className="fld"
               placeholder={t.urlHint}
               aria-label={t.url}
               autoComplete="off"
-              disabled={action.busy}
-              value={url}
+              disabled={action.busy || !!selected}
+              value={selected ? decodeURI(url) : url}
               maxLength={2048}
               onChange={(e) => setUrl(e.target.value.trim())}
             />
@@ -231,6 +281,64 @@ function ProjectForm({ mode, close }: { mode: Mode; close: () => void }) {
             )}
           </div>
           {connection.prompt}
+          {clone && (
+            <details>
+              <summary>{t.partialDownload}</summary>
+              <fieldset disabled={action.busy} className="oc-download-options">
+                <textarea
+                  className="fld"
+                  rows={2}
+                  aria-label={t.paths}
+                  placeholder={t.paths}
+                  value={sparse}
+                  onChange={(e) => setSparse(e.target.value)}
+                />
+                <label className="sr">
+                  <span className="sp">{t.depth}</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={1000000}
+                    className="fld"
+                    placeholder={t.allDepth}
+                    value={depth}
+                    onChange={(e) => setDepth(e.target.value)}
+                  />
+                </label>
+                <div className="sr">
+                  <span className="sp">{t.modulesLabel}</span>
+                  <Segmented<"none" | "direct" | "recursive">
+                    label={t.modulesLabel}
+                    value={modules}
+                    options={[
+                      { label: t.noneModules, value: "none" },
+                      { label: t.direct, value: "direct" },
+                      { label: t.recursive, value: "recursive" },
+                    ]}
+                    onChange={setModules}
+                  />
+                </div>
+                {modules !== "none" && (
+                  <>
+                    <label className="sr">
+                      <span className="sp">{t.moduleDepth}</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={1000000}
+                        className="fld"
+                        placeholder={t.allDepth}
+                        value={moduleDepth}
+                        onChange={(e) => setModuleDepth(e.target.value)}
+                      />
+                    </label>
+                    <small className="m">{t.sameSite}</small>
+                  </>
+                )}
+                {invalidDepth && <small role="alert">{t.invalidDepth}</small>}
+              </fieldset>
+            </details>
+          )}
           {clone && <p className="t12">{t.trusted}</p>}
           {clone && action.busy && (
             <Button

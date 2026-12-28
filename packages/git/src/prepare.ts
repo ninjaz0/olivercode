@@ -29,7 +29,7 @@ export function preparationCommand(
   if (platform !== "win32")
     return { shell: "/bin/sh" as const, exe: "/bin/sh", args: ["-c", command] };
   const system = win32.join(systemRoot, "System32");
-  if (source === "t3.json")
+  if (source === "t3.json" || source.startsWith("t3.json · "))
     return {
       shell: "PowerShell" as const,
       exe: win32.join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
@@ -55,14 +55,14 @@ export function preparationCommand(
 
 // Suggestions carry no execution rights. Re-read the manifests and identifiable
 // local scripts in the actual destination, even for a newly materialized copy.
-export async function candidates(directory: string, copy: boolean) {
+export async function candidates(directory: string, copy: boolean, managed = false) {
   await identity(directory);
   const [t3, pkg] = await Promise.all([
     read(directory, "t3.json"),
     read(directory, "package.json"),
   ]);
   const list: GitPreparation[] = [];
-  async function add(source: string, value: unknown) {
+  async function add(source: string, value: unknown, layout?: GitPreparation["layout"]) {
     if (
       typeof value !== "string" ||
       !value.trim() ||
@@ -87,6 +87,7 @@ export async function candidates(directory: string, copy: boolean) {
     const { shell } = preparationCommand(source, value);
     list.push({
       source,
+      layout,
       shell,
       directory,
       copy,
@@ -94,6 +95,11 @@ export async function candidates(directory: string, copy: boolean) {
       command: value,
       version: digest([source, shell, value, t3?.hash, pkg?.hash, scripts, copy]),
     });
+  }
+  const layout = t3?.json.worktreeLayout;
+  if (record(layout)) {
+    if (copy) await add("t3.json · worktreeLayout.create", layout.create, "create");
+    if (managed && !copy) await add("t3.json · worktreeLayout.remove", layout.remove, "remove");
   }
   const entries = t3?.json.scripts;
   if (Array.isArray(entries))
@@ -107,10 +113,16 @@ export async function candidates(directory: string, copy: boolean) {
   return list;
 }
 export async function prepare(plan: GitPreparation, root: string, signal: AbortSignal) {
-  const match = (await candidates(root, plan.copy)).find((p) => p.version === plan.version);
+  const match = (await candidates(root, plan.copy, plan.layout === "remove")).find(
+    (p) => p.version === plan.version,
+  );
   if (!match || match.command !== plan.command || match.shell !== plan.shell) fail("stale_plan");
   const { exe, args, windowsVerbatimArguments } = preparationCommand(match.source, match.command);
   const env = shellEnvironment();
+  if (match.layout) {
+    env.OLIVERCODE_WORK_DIR = root;
+    env.OLIVERCODE_LAYOUT_ACTION = match.layout;
+  }
   // Do not inject the directory into the command line. Reject a path that
   // would add more than the single project bin directory to PATH.
   if (root.includes(delimiter)) fail("unsafe_path");

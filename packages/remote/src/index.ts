@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
+  homeFingerprint,
   type RemoteApi,
   type RemotePlan,
   type RemoteRoute,
@@ -13,6 +14,8 @@ import { listen } from "./listener.ts";
 import { photos } from "./photos.ts";
 import { type Backend, protocol } from "./protocol.ts";
 import { cli, type Foreground, failure, type Machine, type Prepared, prepare } from "./routes.ts";
+
+export { createComputers } from "./computers/index.ts";
 
 interface Options extends Backend {
   dataDir: string;
@@ -160,6 +163,7 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
         }
       },
       identity,
+      identity ? undefined : { hostId: devices().profile.hostId, secret: devices().homeIdentity() },
     ).catch((e) => {
       if (e instanceof ServiceError) throw e;
       return failure(route.tls ? "certificate_invalid" : "listen_failed");
@@ -270,10 +274,14 @@ export function createRemote(options: Options, bind = listen): Service<typeof Re
         }),
       async invite() {
         if (!active) failure("not_running");
-        return devices().issue(
-          active.route.origin,
-          active.config.mode === "lan" && !active.route.tls,
-        );
+        const home = active.config.mode === "lan" && !active.route.tls;
+        const invite = devices().issue(active.route.origin, home);
+        return {
+          ...invite,
+          computerUrl: home
+            ? invite.url
+            : `${invite.url}.${homeFingerprint(devices().homeIdentity())}`,
+        };
       },
       async cancel() {
         devices().cancel();

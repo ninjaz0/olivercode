@@ -160,6 +160,7 @@ async function copyHistory(ledger: Ledger, copies: Copies, c: Branch | Move, roo
     turnId: entries.at(-1)?.turnId ?? randomUUID(),
     state: "completed",
     title: source.title,
+    peerDevice: source.peerDevice,
     agentId: source.agentId,
     modelId: source.modelId,
     settings: moving || source.sideOf ? {} : source.settings,

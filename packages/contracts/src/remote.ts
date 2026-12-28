@@ -10,6 +10,7 @@ import {
 import { PermissionMode } from "./permission.ts";
 import { Visual } from "./render.ts";
 import { done, id, none, type ServiceDef, text, time } from "./service.ts";
+import { TransferAction, TransferReply } from "./transfer.ts";
 
 export * from "./home.ts";
 
@@ -17,11 +18,25 @@ export const REMOTE_PROTOCOL = 1;
 export const REMOTE_PATH = "/api/remote";
 export const REMOTE_PORT = 47831;
 export const PAIR_LIFETIME = 5 * 60_000;
-export const RemotePermission = z.enum(["progress", "details", "respond", "compose", "terminal"]);
+export const RemotePermission = z.enum([
+  "progress",
+  "details",
+  "respond",
+  "compose",
+  "terminal",
+  "transfer",
+  "download",
+  "preferences",
+]);
 export type RemotePermission = z.infer<typeof RemotePermission>;
 export const remoteDefaults: readonly RemotePermission[] = ["progress", "details"];
 export const remoteFeatures = [
   "tasks",
+  "search",
+  "capacity",
+  "transfer",
+  "download",
+  "preferences",
   "conversation",
   "changes",
   "answer",
@@ -60,6 +75,7 @@ export const RemoteGrant = z.strictObject({
   ceiling: PermissionMode.optional(),
   revision: time,
   taskIds: z.array(id).optional(),
+  screens: z.array(id).optional(),
   pairedAt: time,
   lastUsed: time,
 });
@@ -132,10 +148,24 @@ export type RemoteRobot = z.infer<typeof RemoteRobot>;
 const answer = z
   .record(id, z.union([z.string(), z.number(), z.boolean(), z.array(z.string())]))
   .nullable();
+const theme = z.enum(["system", "dark", "light"]);
 export const RemoteCall = z.discriminatedUnion("type", [
+  z.strictObject({
+    type: z.literal("download"),
+    ...task,
+    path: id,
+    offset: time,
+    stream: z.uuid().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("preferences"),
+    change: z.strictObject({ expected: theme, theme }).optional(),
+  }),
+  z.strictObject({ type: z.literal("transfer"), step: TransferAction }),
   z.strictObject({ type: z.literal("pair"), code, name, kind }),
   z.strictObject({ type: z.literal("session") }),
   z.strictObject({ type: z.literal("tasks"), ...sync }),
+  z.strictObject({ type: z.literal("search"), text }),
   z.strictObject({ type: z.literal("conversation"), ...task, ...sync, before: id.optional() }),
   z.strictObject({ type: z.literal("changes"), ...task }),
   z.strictObject({ type: z.literal("diff"), ...task, path: id }),
@@ -157,6 +187,7 @@ export const RemoteCall = z.discriminatedUnion("type", [
     side: z.enum(["before", "after"]),
   }),
   z.strictObject({ type: z.literal("projects") }),
+  z.strictObject({ type: z.literal("capacity"), projectId: id, agentId: id }),
   z.strictObject({ type: z.literal("usage") }),
   z.strictObject({ type: z.literal("files"), ...task, path: z.string() }),
   z.strictObject({ type: z.literal("file"), ...task, path: id }),
@@ -198,6 +229,8 @@ export const RemoteCall = z.discriminatedUnion("type", [
       projectId: id.optional(),
       agentId: id.optional(),
       permission: PermissionMode.optional(),
+      match: id.optional(),
+      copy: z.boolean().optional(),
     })
     .refine(
       (c) =>
@@ -318,12 +351,29 @@ export const RemoteReceipt = z.object({
   commandId: z.uuid(),
   status: z.enum(["unknown", "accepted", "done", "failed", "interrupted", "conflict"]),
   taskId: id.optional(),
+  turnId: id.optional(),
   error: RemoteError.optional(),
   received: z.boolean().optional(),
 });
 export type RemoteReceipt = z.infer<typeof RemoteReceipt>;
 export const RemoteReply = z.discriminatedUnion("type", [
+  TransferReply,
+  z.object({ type: z.literal("preferences"), theme }),
+  z.object({
+    type: z.literal("download"),
+    size: time,
+    hash: id,
+    stream: z.uuid(),
+    data: z.base64(),
+  }),
   RemoteWelcome,
+  z.object({
+    type: z.literal("capacity"),
+    version: id,
+    load: time,
+    issue: z.enum(["busy", "login", "quota", "project", "memory"]).optional(),
+  }),
+  z.object({ type: z.literal("search"), taskIds: z.array(id) }),
   z.object({ type: z.literal("projects"), projects: z.array(RemoteProject) }),
   z.object({
     type: z.literal("usage"),
@@ -415,7 +465,12 @@ export const RemotePlan = z.object({
   blocked: id.optional(),
 });
 export type RemotePlan = z.infer<typeof RemotePlan>;
-const grant = { permissions, ceiling: PermissionMode.optional(), taskIds: z.array(id).optional() };
+const grant = {
+  screens: z.array(id).optional(),
+  permissions,
+  ceiling: PermissionMode.optional(),
+  taskIds: z.array(id).optional(),
+};
 export const RemoteApi = {
   methods: {
     status: { input: none, output: RemoteStatus },
@@ -453,7 +508,10 @@ export const RemoteApi = {
       input: none,
       output: z.object({ stage: id, ok: z.boolean(), traceId: z.uuid(), seenAt: time.optional() }),
     },
-    invite: { input: none, output: z.object({ url: id, expiresAt: time }) },
+    invite: {
+      input: none,
+      output: z.object({ url: id, computerUrl: id.optional(), expiresAt: time }),
+    },
     cancel: { input: none, output: done },
     decide: {
       input: z.strictObject({ requestId: z.uuid(), allow: z.boolean(), ...grant }),

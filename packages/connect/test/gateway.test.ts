@@ -2,19 +2,59 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { type TestContext, test } from "node:test";
 import { Task } from "@olivercode/contracts";
+import { environmentAction } from "../../mcp/src/app-environment.ts";
 import { declarations, parseCall } from "../../mcp/src/tools.ts";
 import { memoryVault } from "../../setup/src/secrets.ts";
+import { applications } from "../src/apps.ts";
 import { type Gate, gateway } from "../src/gateway.ts";
 import { authorization } from "../src/login.ts";
 import { switches } from "../src/scope.ts";
 import { plans, storage } from "../src/store.ts";
 import { fixture } from "./util.ts";
 
+test("app 只交出工具摘要，核对后仅改本任务，项目关闭时拒绝提高", async (t) => {
+  const { task, api, target } = await setup(t);
+  const services = { connect: api };
+  let approvals = 0;
+  const scope = {
+    task,
+    signal: new AbortController().signal,
+    guard: () => {},
+    ask: async () => {
+      approvals++;
+    },
+  };
+  const list = await environmentAction(services, { name: "mcp_servers", args: {} }, scope);
+  assert.doesNotMatch(JSON.stringify(list), /draft|command|loginSite|storage|schema/);
+  const change = (choice: "on" | "off") =>
+    environmentAction(
+      services,
+      {
+        name: "mcp_server_update",
+        args: { choice, serverId: target.serverId, version: target.version },
+      },
+      scope,
+    );
+  await change("off");
+  await change("off");
+  assert.equal(approvals, 1);
+  assert.equal(
+    (await api.status({ taskId: task.taskId, projectDir: task.projectDir })).servers[0]?.enabled,
+    false,
+  );
+  assert.equal((await api.status({ projectDir: task.projectDir })).servers[0]?.enabled, true);
+  await change("on");
+  await change("off");
+  await api.change({ context: { projectDir: task.projectDir }, target, choice: "off" });
+  await assert.rejects(change("on"), /项目未启用/);
+  assert.equal(approvals, 3);
+});
 export async function setup(t: TestContext) {
   const { machine, draft, dir, trace } = await fixture(t);
   const db = await storage(machine, memoryVault());
   const auth = authorization(db, () => {});
-  const service = gateway(db, auth, { idleMs: 50 });
+  const apps = applications();
+  const service = gateway(db, auth, { idleMs: 50, snapshot: apps.snapshot });
   t.after(async () => {
     await service.close();
     await auth.close();
@@ -63,7 +103,7 @@ export async function setup(t: TestContext) {
   const call = (q: string, ctx = gate) =>
     turn.handle({ name: "tool_call", args: { id, input: { q } } }, ctx);
   const lines = async () => (await readFile(trace, "utf8")).trim().split("\n");
-  return { api, target, turn, service, task, stop, gate, approved, id, call, lines, trace };
+  return { apps, api, target, turn, service, task, stop, gate, approved, id, call, lines, trace };
 }
 test("搜索与取说明不启动，权限表同时限制发现和执行，开关下一轮生效", async (t) => {
   const { turn, id, call, gate, lines, api, service, stop, target, task, approved } =
@@ -136,4 +176,37 @@ test("工具自己报的错连同原因交给 AI，好让它改了再试", async
   const result = (await call("missing")) as { untrusted: string; isError: boolean };
   assert.equal(result.isError, true);
   assert.match(result.untrusted, /没有名叫 missing 的文章/);
+});
+
+test("小应用只用本次会话的同一工具，重验参数并在断开后只读", async (t) => {
+  const { apps, task, turn, gate } = await setup(t);
+  let appRef = "";
+  const toolList = (await turn.handle({ name: "tool_search", args: { query: "write" } }, gate)) as {
+    untrusted: { id: string }[];
+  };
+  const id = toolList.untrusted[0]?.id;
+  assert.ok(id);
+  await turn.handle(
+    { name: "tool_call", args: { id, input: { q: "河畔咖啡" } } },
+    {
+      ...gate,
+      publish(ref, page) {
+        appRef = ref;
+        assert.match(page?.initial ?? "", /河畔咖啡/);
+        assert.match(JSON.stringify(page?.structuredContent), /河畔咖啡/);
+        assert.doesNotMatch(JSON.stringify(page), /sample-key/);
+      },
+    },
+  );
+  assert.ok(appRef);
+  const key = { taskId: task.taskId, turnId: task.turnId, appRef };
+  const action = { ...key, tool: "write", args: { q: "订双人座" } };
+  assert.equal((await apps.appLive(key)).live, true);
+  const result = await apps.appAction(action);
+  assert.match(result.text, /双人座/);
+  assert.equal(result.structuredContent?.query, "订双人座");
+  await assert.rejects(apps.appAction({ ...action, tool: "search" }));
+  await assert.rejects(apps.appAction({ ...action, args: { q: 23 } }));
+  await turn.close();
+  await assert.rejects(apps.appAction(action));
 });

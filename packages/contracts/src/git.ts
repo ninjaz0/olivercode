@@ -26,7 +26,8 @@ export const GitConnection = z.object({
 export type GitConnection = z.infer<typeof GitConnection>;
 const destination = { ...operation, parent: id, name: id.max(150) };
 const target = { remote: id, url: id, branch: ref };
-const result = z.object({ projectDir: id, git: z.boolean() });
+const depth = z.int().min(1).max(1000000).optional();
+const result = z.object({ projectDir: id, git: z.boolean(), skipped: z.array(id).optional() });
 
 export const GitReceipt = z.object({
   id: z.uuid(),
@@ -175,6 +176,7 @@ export const GitBranchPlan = z.object({
 });
 export type GitBranchPlan = z.infer<typeof GitBranchPlan>;
 export const GitPreparation = z.object({
+  layout: z.enum(["create", "remove"]).optional(),
   ...version,
   source: id,
   shell: z.enum(["cmd.exe", "PowerShell", "/bin/sh"]),
@@ -297,7 +299,7 @@ export const GitApi = {
       }),
     },
     downloadModule: {
-      input: z.strictObject({ ...execute, ...operation, access }),
+      input: z.strictObject({ ...execute, ...operation, access, depth }),
       output: done,
     },
     refresh: { input: z.strictObject({ ...execute, ...operation, access }), output: GitStatus },
@@ -313,6 +315,10 @@ export const GitApi = {
         url: id.max(2048),
         access,
         organized: z.boolean().optional(),
+        depth,
+        sparse: z.array(id.max(2048)).max(100).optional(),
+        modules: z.enum(["none", "direct", "recursive"]).optional(),
+        moduleDepth: depth,
         branch: ref.optional(),
       }),
       output: result,

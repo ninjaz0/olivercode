@@ -88,3 +88,9 @@ olivercode wait 任务号
 - `agents` 指定可用实例编号。`lockedAgents` 锁住列出的 AI 实例配置。也可只锁部分字段，例如 `"lockedAgentFields": {"claude": ["path", "args"]}` 只锁定 Claude Code 的程序位置和启动参数。受管实例不能整体重置或删除。`clients` 只允许列出的客户端，可选 `desktop`、`cli`、`remote`。
 - `disabled` 中的 `network` 关闭设备接入和工作流接收请求。`remote`、`tunnel`、`mcp`、`layoutScripts` 可分别关闭设备互联、Tailscale、MCP 网关或自定义样式。这些规则的范围是 OliverCode 自身的功能。用户自行执行的命令和第三方 AI 的出站连接仍由系统和相应程序管理。
 - `expiresAt` 使用 Unix 毫秒时间。规则无效、过期或来源冲突时请联系管理员。签名远程分发尚未启用。
+
+## 让别的 AI 用
+
+在「设置 → 外接工具和技能 → 让别的 AI 用」为每个应用生成一份配置，粘到对应应用的 MCP 设置。配置带有专用凭据，只能交给你信任的本机客户端。它使用应用内固定位置的 cli.mjs 和 Electron 的 Node 模式，不依赖 PATH。也可以让已安装的 `olivercode mcp` 读取同一环境变量 OLIVERCODE_MCP_KEY。保持桌面或后台服务运行。首次连接回桌面核对名称、项目、只读或操作权限，以及 1 到 30 天的期限。名称由客户端自报，谁拿到配置谁就可能使用它。每份配置只绑定一个项目，设置中可看最近 50 条使用记录、撤销或重新配置。
+
+只读提供 list_tasks、read_task、wait_task、get_result。能操作时再加 start_task、send_message、stop_task。时间是 Unix 毫秒，按消息 id 去重。发起操作前保存唯一 requestId，断开后用 get_result 取回原轮次。pending 时带 turnId 再等，needsUser 时请用户回桌面处理。等待时可带 MCP progressToken 接收进度。停止或撤销授权不抹去已完成的副作用。OAuth 和 HTTPS 通知目前只有接口和本机假服务测试，等有公网地址和授权服务再开放。

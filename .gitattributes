@@ -11,6 +11,7 @@
 *.cjs text eol=lf
 *.sh text eol=lf
 *.svg text eol=lf
+*.webmanifest text eol=lf
 *.xlsx binary
 *.docx binary
 *.pptx binary

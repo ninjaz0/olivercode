@@ -5,7 +5,13 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { ForgeApi, forgeLayers, type Task } from "@olivercode/contracts";
+import {
+  ForgeApi,
+  type ForgeRepo,
+  forgeLayers,
+  siteGitUrl,
+  type Task,
+} from "@olivercode/contracts";
 import { createGit } from "@olivercode/git";
 import type { Runner } from "../src/cli.ts";
 import { obj, stackOf } from "../src/github.ts";
@@ -45,7 +51,7 @@ function reviewThread(id: string) {
     comments: { nodes: [message(`${id}c`, "这里要防止空值")], pageInfo: { ...pageInfo } },
   };
 }
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, sites?: Host["sites"]) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "oc-forge-")));
   const workDir = join(dir, "本地"),
     remote = join(dir, "remote");
@@ -257,6 +263,8 @@ async function fixture(t: TestContext) {
     agentId: "fake",
   } as Task;
   const host: Host = {
+    sites,
+    simulate: !!sites,
     gitPath,
     dir,
     home: dir,
@@ -297,6 +305,10 @@ async function fixture(t: TestContext) {
   });
   return {
     f: service.handlers,
+    mapLocalRemote(repo: ForgeRepo) {
+      if (!host.fixture) throw Error("no remote");
+      host.fixture.repo = repo;
+    },
     p,
     r,
     control,
@@ -850,4 +862,487 @@ test("行评缺少原始片段时按左右侧补上差异代码，过时讨论�
   assert.match(threads[0]?.context ?? "", /\+newValue\(\);$/);
   assert.match(threads[1]?.context ?? "", /-old\(\);$/);
   assert.equal(threads[2]?.context, "");
+});
+
+const siteProject = {
+  kind: "gitlab" as const,
+  origin: "https://code.example.invalid:9443",
+  owner: "shop/team",
+  name: "store",
+  write: true,
+  issues: false,
+};
+const gitlabPull = {
+  iid: 7,
+  id: 93,
+  author: { username: "cat" },
+  title: "会员价",
+  state: "opened",
+  diff_refs: { base_sha: base, head_sha: head },
+  source_branch: "feature",
+  target_branch: "main",
+  description: "请核对",
+  updated_at: "2026-01-01",
+};
+function memory() {
+  const values = new Map<string, string>();
+  const vault: NonNullable<NonNullable<Host["sites"]>["vault"]> = async (input) => {
+    if (input.action === "put") values.set(input.name, input.value);
+    if (input.action === "delete") values.delete(input.name);
+    return { storage: "encrypted", value: values.get(input.name) };
+  };
+  return { vault, values };
+}
+test("自建 GitLab 多级组使用 glab，核对身份、版本、评论回执，断开后不再访问", async (t) => {
+  const notes: unknown[] = [];
+  let user = "cat",
+    posts = 0,
+    sha = head;
+  const { f, restart } = await fixture(t, {
+    run: (name) => async (args, options) => {
+      assert.equal(name, "glab");
+      assert.equal(args[2], "code.example.invalid:9443");
+      const path = args.at(-1) ?? "";
+      const p = { ...gitlabPull, diff_refs: { base_sha: base, head_sha: sha } };
+      const ok = (data: unknown) => ({ out: JSON.stringify(data), code: 0, error: "" });
+      if (path === "user") return ok({ username: user });
+      assert.ok(path.startsWith("projects/shop%2Fteam%2Fstore"));
+      if (!path.includes("/merge_requests")) return ok({ id: 1, visibility: "private" });
+      if (path.includes("/diffs?"))
+        return ok([{ old_path: "价格", new_path: "价格", diff: "@@ -1 +1 @@\n-1\n+2" }]);
+      if (path.includes("/pipelines?")) return ok([{ ref: "feature", sha, status: "success" }]);
+      if (path.includes("/notes?")) return ok(notes);
+      if (path.endsWith("/notes")) {
+        assert.equal(args[4], "POST");
+        posts++;
+        notes.unshift({ author: { username: user }, id: posts, body: obj(options.input).body });
+        throw Error("lost reply");
+      }
+      return ok(path.endsWith("/7") ? p : [p]);
+    },
+  });
+  const item = await f.connectSite(siteProject),
+    s = { repo: item.repo, account: item.account };
+  assert.equal((await f.list({ ...s, page: 1 })).pulls[0]?.title, "会员价");
+  const d = await f.detail({ ...s, number: 7 });
+  assert.equal(d.checks, "passed");
+  assert.equal(d.files[0]?.additions, 1);
+  assert.deepEqual(d.access.abilities, ["read", "comment"]);
+  const input = { ...s, action: { ...revision, kind: "comment" as const, body: "很好" } };
+  const old = await f.plan(input);
+  sha = "c".repeat(40);
+  await assert.rejects(f.execute(version(old)), { code: "stale_plan" });
+  sha = head;
+  user = "other";
+  await assert.rejects(f.plan(input), { code: "account_mismatch" });
+  user = "cat";
+  assert.equal(posts, 0);
+  assert.equal((await f.execute(version(await f.plan(input)))).outcome, "done");
+  assert.equal(posts, 1);
+  const again = await restart();
+  assert.equal((await again.sites({})).sites.length, 1);
+  await again.forgetSite({ id: item.repo.site.id });
+  await assert.rejects(again.list({ ...s, page: 1 }), { code: "login_required" });
+});
+test("只在加密服务可用时保存令牌，拒绝替换域名、跨站和未授权评论", async (t) => {
+  const { vault, values } = memory();
+  const { f } = await fixture(t, {
+    vault,
+    send: async (url, init) => {
+      assert.equal(init.redirect, "error");
+      assert.equal(new Headers(init.headers).get("PRIVATE-TOKEN"), "fake-only");
+      assert.ok(url.startsWith(`${siteProject.origin}/company/api/v4/`));
+      return Response.json(
+        url.endsWith("/user")
+          ? { username: "cat" }
+          : url.endsWith("/7")
+            ? gitlabPull
+            : url.includes("/merge_requests")
+              ? []
+              : { id: 4 },
+      );
+    },
+  });
+  const row = await f.connectSite({
+    ...siteProject,
+    origin: `${siteProject.origin}/company`,
+    secret: "fake-only",
+    write: false,
+  });
+  assert.equal(values.size, 1);
+  assert.ok(!JSON.stringify(await f.sites({})).includes("fake-only"));
+  await assert.rejects(
+    f.plan({
+      repo: row.repo,
+      account: row.account,
+      action: { kind: "comment", ...revision, body: "hi" },
+    }),
+    { code: "forbidden" },
+  );
+  await assert.rejects(
+    f.list({ repo: { ...row.repo, host: "other.example.invalid" }, account: row.account, page: 1 }),
+    { code: "account_mismatch" },
+  );
+  await f.forgetSite({ id: row.repo.site.id });
+  assert.equal(values.size, 0);
+});
+
+for (const kind of ["gitea", "forgejo"] as const)
+  test(`${kind} 读取文件、检查、意见并确认后评论`, async (t) => {
+    const { vault } = memory();
+    const sent: unknown[] = [];
+    const { f } = await fixture(t, {
+      vault,
+      send: async (url, init) => {
+        assert.equal(new Headers(init.headers).get("authorization"), "token offline");
+        const path = new URL(url).pathname;
+        const p = {
+          id: 1,
+          number: 7,
+          title: "会员价",
+          user: { login: "cat" },
+          base: { sha: base, ref: "main" },
+          head: { sha: head, ref: "price" },
+        };
+        if (init.method === "POST") {
+          sent.push(JSON.parse(String(init.body)));
+          return Response.json({ id: 123 });
+        }
+        if (path.endsWith("/user")) return Response.json({ login: "cat" });
+        if (path.endsWith("/pulls")) return Response.json([p]);
+        if (path.endsWith("/files")) return Response.json([{ filename: "商品", additions: 3 }]);
+        if (path.endsWith("/status"))
+          return Response.json({ statuses: [{ context: "test", status: "failure" }] });
+        if (path.endsWith("/comments"))
+          return Response.json([{ id: 2, user: p.user, body: "已看过" }]);
+        return Response.json(p);
+      },
+    });
+    const { repo, account } = await f.connectSite({
+      ...siteProject,
+      kind,
+      owner: "shop",
+      secret: "offline",
+    });
+    const s = { repo, account };
+    assert.equal((await f.list({ ...s, page: 1 })).pulls[0]?.head, head);
+    const d = await f.detail({ ...s, number: 7 });
+    assert.equal(d.files[0]?.additions, 3);
+    assert.equal(d.checks, "failed");
+    assert.equal(d.timeline[0]?.body, "已看过");
+    const plan = await f.plan({ ...s, action: { kind: "comment", ...revision, body: "通过" } });
+    assert.equal(sent.length, 0);
+    assert.equal((await f.execute(version(plan))).outcome, "done");
+    assert.deepEqual(sent, [{ body: "通过" }]);
+  });
+
+test("Bitbucket Cloud 固定 API 地址，分页只读页码，令牌不跟随返回链接", async (t) => {
+  const { vault } = memory();
+  const p = {
+    id: 7,
+    title: "会员价",
+    author: { display_name: "cat" },
+    source: { commit: { hash: head }, branch: { name: "price" } },
+    destination: { commit: { hash: base }, branch: { name: "main" } },
+  };
+  const { f } = await fixture(t, {
+    vault,
+    send: async (url, init) => {
+      assert.ok(url.startsWith("https://api.bitbucket.org/2.0/"));
+      assert.equal(
+        new Headers(init.headers).get("authorization"),
+        `Basic ${Buffer.from("a@test.invalid:fake").toString("base64")}`,
+      );
+      const path = new URL(url).pathname;
+      if (path.endsWith("/user")) return Response.json({ uuid: "{cat}" });
+      if (path.endsWith("/pullrequests"))
+        return Response.json({ values: [p], next: "https://other.invalid/" });
+      if (path.includes("diffstat"))
+        return Response.json({ values: [{ new: { path: "price" }, lines_added: 5 }] });
+      if (path.endsWith("/statuses"))
+        return Response.json({ values: [{ name: "test", state: "SUCCESSFUL" }] });
+      if (path.endsWith("/comments"))
+        return Response.json({ values: [{ id: 2, user: p.author, content: { raw: "好" } }] });
+      return Response.json({ ...p, uuid: "1" });
+    },
+  });
+  const { repo, account } = await f.connectSite({
+    ...siteProject,
+    kind: "bitbucket",
+    origin: "https://bitbucket.org",
+    owner: "team",
+    secret: "a@test.invalid:fake",
+  });
+  const list = await f.list({ repo, account, page: 1 });
+  assert.equal(list.more, true);
+  assert.equal(list.pulls[0]?.number, 7);
+  const d = await f.detail({ repo, account, number: 7 });
+  assert.equal(d.checks, "passed");
+  assert.equal(d.additions, 5);
+  assert.equal(d.timeline[0]?.body, "好");
+});
+
+test("Bitbucket 企业版保留安装路径和项目键，检查和评论按提交取", async (t) => {
+  const { vault } = memory();
+  const p = {
+    id: 7,
+    title: "会员价",
+    author: { user: { name: "cat" } },
+    fromRef: { latestCommit: head, displayId: "price" },
+    toRef: { latestCommit: base, displayId: "main" },
+  };
+  const { f } = await fixture(t, {
+    vault,
+    send: async (url, init) => {
+      assert.ok(url.startsWith(`${siteProject.origin}/code/rest/api/latest/`));
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer offline");
+      if (url.includes("/profile/"))
+        return Response.json({ values: [] }, { headers: { "X-AUSERNAME": "cat" } });
+      if (url.includes("/activities"))
+        return Response.json({ values: [{ comment: { id: 1, text: "好" } }] });
+      if (url.includes("/changes"))
+        return Response.json({ values: [{ path: { toString: "price" } }] });
+      if (url.includes("/builds"))
+        return Response.json({ values: [{ name: "test", state: "SUCCESSFUL" }] });
+      if (url.includes("/pull-requests?")) return Response.json({ values: [p], isLastPage: true });
+      return Response.json(p);
+    },
+  });
+  const { repo, account } = await f.connectSite({
+    ...siteProject,
+    kind: "bitbucketDC",
+    origin: `${siteProject.origin}/code`,
+    owner: "SHOP",
+    secret: "offline",
+  });
+  assert.equal(account, "cat");
+  assert.equal((await f.list({ repo, account, page: 1 })).pulls[0]?.number, 7);
+  const d = await f.detail({ repo, account, number: 7 });
+  assert.equal(d.checks, "passed");
+  assert.equal(d.files[0]?.path, "price");
+  assert.equal(d.timeline[0]?.body, "好");
+});
+
+test("Azure DevOps 沿用 az，限制组织和项目，把讨论和检查归到同一请求", async (t) => {
+  const p = {
+    pullRequestId: 7,
+    title: "会员价",
+    createdBy: { displayName: "cat" },
+    lastMergeSourceCommit: { commitId: head },
+    lastMergeTargetCommit: { commitId: base },
+    sourceRefName: "refs/heads/price",
+    targetRefName: "refs/heads/main",
+    status: "active",
+  };
+  const { f } = await fixture(t, {
+    run: (tool) => async (args) => {
+      assert.equal(tool, "az");
+      assert.equal(args[1], "get-access-token");
+      return { out: "fake-azure", code: 0, error: "" };
+    },
+    send: async (url, init) => {
+      assert.ok(url.startsWith("https://dev.azure.com/shop/"));
+      assert.equal(new Headers(init.headers).get("authorization"), "Bearer fake-azure");
+      if (url.includes("connectionData"))
+        return Response.json({ authenticatedUser: { id: "cat" } });
+      if (url.includes("/threads?"))
+        return Response.json({ value: [{ id: 1, comments: [{ id: 2, content: "核对" }] }] });
+      if (url.includes("/changes?"))
+        return Response.json({ changeEntries: [{ item: { path: "/price" } }] });
+      if (url.includes("/iterations?")) return Response.json({ value: [{ id: 1 }] });
+      if (url.includes("/statuses?"))
+        return Response.json({ value: [{ context: { name: "test" }, state: "succeeded" }] });
+      if (url.includes("/pullrequests?")) return Response.json({ value: [p] });
+      return Response.json({ ...p, id: "project" });
+    },
+  });
+  const { repo, account } = await f.connectSite({
+    ...siteProject,
+    kind: "azure",
+    origin: "https://dev.azure.com",
+  });
+  assert.equal((await f.list({ repo, account, page: 1 })).pulls[0]?.number, 7);
+  const d = await f.detail({ repo, account, number: 7 });
+  assert.equal(d.files[0]?.path, "/price");
+  assert.equal(d.timeline[0]?.body, "核对");
+  assert.equal(d.checks, "passed");
+  await assert.rejects(f.connectSite({ ...siteProject, kind: "azure" }), { code: "invalid_url" });
+});
+
+const hostedPull = {
+  id: 7,
+  number: 7,
+  title: "会员价",
+  author: "cat",
+  headSha: head,
+  baseSha: base,
+  head: "price",
+  base: "main",
+};
+test("GitCafe 用已有 cafe 会话查询本人和仓库，所有请求限定已选站点", async (t) => {
+  const { f } = await fixture(t, {
+    run: (tool) => async (args) => {
+      assert.equal(tool, "cafe");
+      assert.equal(args[3], `${siteProject.origin}/api`);
+      const path = args[1] ?? "";
+      const value =
+        path === "/auth/principal"
+          ? { user: { username: "cat" } }
+          : path.includes("/pulls?")
+            ? { pulls: [hostedPull] }
+            : path.endsWith("/7")
+              ? { pull: hostedPull }
+              : path.includes("/comments")
+                ? [{ id: 1, body: "核对" }]
+                : path.endsWith("store")
+                  ? { id: 2 }
+                  : [];
+      return { out: JSON.stringify(value), code: 0, error: "" };
+    },
+  });
+  const { repo, account } = await f.connectSite({ ...siteProject, kind: "gitcafe", owner: "shop" });
+  assert.equal((await f.list({ repo, account, page: 1 })).pulls[0]?.number, 7);
+  const d = await f.detail({ repo, account, number: 7 });
+  assert.equal(d.timeline[0]?.body, "核对");
+  assert.deepEqual(d.access.abilities, ["read"]);
+});
+
+test("Cursor Origin 只接受固定的只读命令，镜像引导回 GitHub", async (t) => {
+  let mirror = false;
+  const { f } = await fixture(t, {
+    run: (name) => async (args) => {
+      assert.equal(name, "origin");
+      const ok = (v: unknown) => ({ code: 0, error: "", out: JSON.stringify(v) });
+      if (args[0] === "auth") return ok({ user: { id: "cat" } });
+      assert.ok(args.includes("shop/store"));
+      if (args[0] === "repo")
+        return ok({ name: "store", mirrorStatus: mirror ? "inbound" : "no-mirror" });
+      if (args.at(-1) === "help") return ok(Object.keys(hostedPull));
+      if (args[1] === "list") return ok([hostedPull]);
+      assert.equal(args[1], "view");
+      return ok({ ...hostedPull, comments: [{ id: 2, body: "核对" }] });
+    },
+  });
+  const input = {
+    ...siteProject,
+    origin: "https://cursor.com",
+    owner: "shop",
+    kind: "origin" as const,
+  };
+  const { account, repo } = await f.connectSite(input);
+  assert.equal((await f.list({ account, repo, page: 1 })).pulls[0]?.title, "会员价");
+  assert.equal((await f.detail({ account, repo, number: 7 })).timeline[0]?.body, "核对");
+  mirror = true;
+  await assert.rejects(f.connectSite(input), { code: "github_mirror" });
+});
+
+test("TanStack Source 用 src api 读游标和版本，隐藏的来源不冒充可用", async (t) => {
+  const { f } = await fixture(t, {
+    run: (name) => async (args) => {
+      assert.equal(name, "src");
+      const path = args[1] ?? "";
+      const value =
+        path === "user"
+          ? { username: "cat" }
+          : path.includes("cursor=")
+            ? { items: [] }
+            : path.includes("/pulls?")
+              ? { items: [hostedPull, { ...hostedPull, headSha: null }], next: "a&b" }
+              : path.endsWith("/files")
+                ? { files: [{ path: "price", additions: 3 }] }
+                : path.endsWith("/checks")
+                  ? { checks: [{ name: "test", state: "success" }] }
+                  : path.includes("/issues/")
+                    ? { timeline: [{ id: 2, body: "核对" }] }
+                    : path.endsWith("/7")
+                      ? hostedPull
+                      : { id: 1 };
+      return { out: JSON.stringify(value), code: 0, error: "" };
+    },
+  });
+  const { repo, account } = await f.connectSite({
+    ...siteProject,
+    origin: "https://source.tanstack.com",
+    owner: "shop",
+    kind: "tanstack",
+  });
+  assert.equal((await f.list({ repo, account, page: 1 })).pulls.length, 1);
+  assert.equal((await f.list({ repo, account, page: 2 })).more, false);
+  const d = await f.detail({ repo, account, number: 7 });
+  assert.equal(d.timeline[0]?.body, "核对");
+  assert.equal(d.additions, 3);
+  assert.equal(d.checks, "passed");
+});
+
+test("发布到明确选中的 GitLab 仓库，核对公开历史和两端分支后仅建一次合并请求", async (t) => {
+  let sha = head;
+  let target = base;
+  let writes = 0;
+  const { f, workDir, run, remote, mapLocalRemote, control } = await fixture(t, {
+    run: (name) => async (args, options) => {
+      assert.equal(name, "glab");
+      const path = args.at(-1) ?? "";
+      const ok = (data: unknown) => ({ out: JSON.stringify(data), code: 0, error: "" });
+      if (path === "user") return ok({ username: "cat" });
+      if (path.includes("/repository/branches/"))
+        return ok({ commit: { id: path.endsWith("/topic") ? sha : target } });
+      if (!path.includes("/merge_requests"))
+        return ok({ id: 1, visibility: "public", default_branch: "main" });
+      const p = {
+        ...gitlabPull,
+        sha,
+        source_branch: "topic",
+        source_project_id: 1,
+        target_project_id: 1,
+        diff_refs: { base_sha: target, head_sha: sha },
+      };
+      if (path.endsWith("/merge_requests") && args[4] === "POST") {
+        assert.equal(obj(options.input).title, "Draft: 会员价");
+        writes++;
+        return ok(p);
+      }
+      if (path.endsWith("/7")) return ok(p);
+      if (path.includes("state=opened") && writes) return ok([p]);
+      return ok([]);
+    },
+  });
+  const { repo, account } = await f.connectSite({ ...siteProject, publish: true });
+  const s = { repo, account },
+    taskId = "t";
+  assert.equal(siteGitUrl(repo), "https://code.example.invalid:9443/shop/team/store.git");
+  await writeFile(join(workDir, "a.ts"), "first");
+  run("add", ".");
+  run("commit", "-qm", "first");
+  sha = run("rev-parse", "HEAD");
+  run("remote", "add", "origin", siteGitUrl(repo) ?? "");
+  assert.deepEqual((await f.target({ taskId })).repo, repo);
+  run("remote", "remove", "origin");
+  mapLocalRemote(repo);
+  const prepare = () => f.plan({ ...s, action: { kind: "upload", taskId, head: sha } });
+  const before = await prepare();
+  assert.equal(before.bind, true);
+  assert.equal(before.private, false);
+  await assert.rejects(f.execute(version(before)), { code: "confirmation_required" });
+  assert.equal(run("remote"), "");
+  const receipt = await f.execute({ ...version(await prepare()), confirmPublic: true });
+  assert.equal(receipt.outcome, "uploaded");
+  assert.equal(run(`--git-dir=${remote}`, "rev-parse", "refs/heads/topic"), sha);
+  const action = {
+    kind: "open" as const,
+    taskId,
+    head: sha,
+    baseBranch: "main",
+    title: "会员价",
+    body: "说明",
+    draft: true,
+  };
+  const plan = await f.plan({ ...s, action });
+  target = "c".repeat(40);
+  await assert.rejects(f.execute(version(plan)), { code: "stale_plan" });
+  assert.equal(writes, 0);
+  const open = async () => f.execute(version(await f.plan({ ...s, action })));
+  assert.equal((await open()).outcome, "opened");
+  assert.equal((await open()).outcome, "existing");
+  assert.equal(writes, 1);
+  assert.equal(control.calls.length, 0);
 });

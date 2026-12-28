@@ -189,3 +189,52 @@ test("经确认的命令在副本开工前运行，只执行一次，原文件�
   const failed = await wait("B", "failed");
   assert.equal(failed.reason, "prepare_failed");
 });
+
+test("同一任务的嵌套仓库逐库核对，第二份过期不影响第一份提交", async (t) => {
+  const { workDir, command, wait, git, run } = await desktop(t);
+  for (const name of ["前台", "后台"]) {
+    await mkdir(join(workDir, name));
+    run("-C", name, "init", "-q", "-b", "main");
+    await writeFile(join(workDir, name, "价格"), "原价");
+    run("-C", name, "add", ".");
+    run("-C", name, "commit", "-qm", "首次");
+  }
+  await command({
+    type: "create",
+    commandId: "multi",
+    taskId: "multi",
+    agentId: "test",
+    projectDir: workDir,
+    copy: {},
+    text: "两边都加上会员价",
+  });
+  const task = await wait("multi", "awaiting_approval");
+  const dirs = ["前台", "后台"].map((n) => join(task.workDir, n));
+  for (const dir of dirs) await writeFile(join(dir, "价格"), "会员价");
+  await command({ type: "stop", commandId: "stop", taskId: "multi" });
+  await wait("multi", "stopped");
+  const plans = [];
+  for (const dir of dirs) {
+    const plan = GitApi.methods.commitPlan.output.parse(
+      await git("commitPlan", { workDir: dir, taskId: "multi" }),
+    );
+    assert.equal(plan.files[0]?.origin, "task");
+    plans.push({
+      workDir: dir,
+      planId: plan.planId,
+      version: plan.version,
+      message: "会员价",
+      picks: [{ path: "价格", version: "whole" }],
+      author: { name: "Test", email: "test@example.invalid" },
+    });
+  }
+  const [front, back] = plans;
+  assert.ok(front && back);
+  await writeFile(join(back.workDir, "价格"), "人工修改");
+  const result = GitApi.methods.commit.output.parse(await git("commit", front));
+  assert.equal(result.indexState, "synced");
+  await assert.rejects(git("commit", back), { code: "stale_plan" });
+  assert.equal(run("-C", front.workDir, "log", "-1", "--format=%s"), "会员价");
+  assert.equal(run("-C", back.workDir, "log", "-1", "--format=%s"), "首次");
+  assert.equal(await readFile(join(workDir, "前台", "价格"), "utf8"), "原价");
+});

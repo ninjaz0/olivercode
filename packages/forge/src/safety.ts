@@ -20,8 +20,8 @@ export function fail(code = "invalid_request"): never {
 export const codeOf = (e: unknown) => (e instanceof ServiceError ? e.code : "offline");
 export const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export const repoKey = ({ host, owner, name }: ForgeRepo) =>
-  [host, owner, name].join("/").toLowerCase();
+export const repoKey = ({ host, owner, name, site }: ForgeRepo) =>
+  site ? JSON.stringify([site, owner, name]) : [host, owner, name].join("/").toLowerCase();
 export const key = ({ repo, account }: ForgeScope, ...ids: unknown[]) =>
   JSON.stringify([repoKey(repo), account.toLowerCase(), ...ids]);
 export const match = (a: ForgeRepo | null | undefined, b: ForgeRepo) =>

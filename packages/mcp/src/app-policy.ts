@@ -8,6 +8,7 @@ export type Consent = {
   remember?: string;
   external?: boolean;
   projectRead?: boolean;
+  desktopOnly?: boolean;
 };
 export type ActionScope = {
   task: Task;
@@ -89,6 +90,7 @@ export class TaskApprovals {
       title,
       detailsMissing: false,
       toolKind: "olivercode",
+      desktopOnly: consent.desktopOnly,
       command: detail,
       options: taskOptions({ task: key ? "这个任务里都允许" : undefined }),
     });
@@ -186,6 +188,8 @@ export function problem(error: unknown): AppProblem {
     result_unknown: "尚未确认网上的结果，请先查询当前状态，不要重新提交。",
     stale_plan: stale,
     changed: stale,
+    managed_policy: "组织规则禁止此修改，请在设置里核对组织规则。",
+    connect_review: "外接工具已变化，请用户重新核对工具清单。",
     stale_anchor: stale,
     task_changed: stale,
     archived: "任务已经存档，请先把它恢复到活动列表。",

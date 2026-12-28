@@ -38,8 +38,11 @@ export function secretCall(value: unknown): boolean {
     typeof value === "object" &&
     "service" in value &&
     (value.service === "secrets" ||
+      value.service === "outside" ||
+      (value.service === "balances" && "method" in value && value.method === "save") ||
       value.service === "vaults" ||
       value.service === "remote" ||
+      value.service === "computers" ||
       (value.service === "flows" && "method" in value && value.method === "configure") ||
       (value.service === "shell" &&
         "method" in value &&
@@ -48,6 +51,7 @@ export function secretCall(value: unknown): boolean {
         "method" in value &&
         (value.method === "save" || value.method === "models")) ||
       (value.service === "connect" && "method" in value && value.method === "save") ||
+      (value.service === "forge" && "method" in value && value.method === "connectSite") ||
       (value.service === "issues" && "method" in value && value.method === "connect"))
   );
 }

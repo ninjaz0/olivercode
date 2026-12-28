@@ -1,7 +1,23 @@
 import { z } from "zod";
 import { id, none, type ServiceDef, time } from "./service.ts";
 
+const rate = z.number().min(0).max(1e9);
+const model = id.trim().min(1).max(256);
+export const PriceRule = z.strictObject({
+  agentId: id,
+  model,
+  aliases: z.array(model),
+  rates: z.tuple([rate, rate, rate, rate]).optional(),
+});
+export type PriceRule = z.infer<typeof PriceRule>;
+export const PriceRules = z.array(PriceRule).refine((rules) => {
+  const keys = rules.flatMap((r) =>
+    [r.model, ...r.aliases].map((m) => JSON.stringify([r.agentId, m])),
+  );
+  return new Set(keys).size === keys.length;
+});
 export const UsageSettings = z.object({
+  pricing: PriceRules.optional(),
   // Zero keeps all local turns. Visibility preferences don't delete history.
   keepDays: z.union([z.literal(0), z.literal(30), z.literal(90), z.literal(365)]).default(0),
   excludedAgents: z.array(id).default([]),

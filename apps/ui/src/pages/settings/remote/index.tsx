@@ -8,6 +8,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useClient } from "../../../app/client.tsx";
 import { useSettings } from "../../../app/settings.tsx";
 import { errorCode } from "../../../composer/text.ts";
+import { showBoard } from "../../../computers/Board.tsx";
+import { Connections } from "../../../computers/Connections.tsx";
 import {
   Button,
   Empty,
@@ -260,6 +262,7 @@ export function RemoteSettings() {
           </>
         )}
       </div>
+      <Connections name={state.name} show={() => showBoard()} />
       <Robot />
       {state.problem && (
         <p role="alert" className="remote-feedback">

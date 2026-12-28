@@ -78,6 +78,8 @@ export const shortcuts = [
   row("effortDown", k.effortDown, doing, "", compose | approval),
   row("effort", k.effort, doing, "Mod+Shift+E", compose | approval),
   row("permission", k.permission, doing, "Mod+Shift+A", compose | approval),
+  row("selectComputer", "选择电脑", doing, "", fresh),
+  row("nextComputer", "轮换电脑", doing, "", fresh),
   row("folder", k.folder, doing, "", fresh),
   row("branch", k.branch, doing, "", fresh),
   row("workspace", k.workspace, doing, "Mod+Shift+X", fresh),

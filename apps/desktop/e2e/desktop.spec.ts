@@ -18,6 +18,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import {
   type AppClient,
   AppSettings,
@@ -227,6 +228,92 @@ async function command(...args: string[]) {
   const [code] = await once(cli, "close");
   return { code, stdout, stderr };
 }
+
+test("外部 AI 专用配置可直接启动标准流，首次同意、任务等人、撤销由桌面决定", async () => {
+  const desktop = await launch();
+  await start();
+  await button("选择文件夹").click();
+  await button("其他文件夹").click();
+  await button("信任").click();
+  await expect(page.getByRole("textbox")).toBeVisible();
+  const invite = await page.evaluate(() =>
+    window.olivercode.outside.invite({ name: "本机编辑器" }),
+  );
+  const { command, args, env } = JSON.parse(invite.config).mcpServers.olivercode;
+  const child = spawn(command, args, { cwd: project, env: { ...childEnvironment(data), ...env } });
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  let sequence = 0;
+  async function rpc(method: string, params: object) {
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: ++sequence, method, params })}\n`);
+    const line = await lines.next();
+    if (line.done) throw Error("stdio ended before reply");
+    const reply = JSON.parse(line.value);
+    expect(reply.id).toBe(sequence);
+    return reply;
+  }
+  const call = async (name: string, input: object) => rpc("tools/call", { name, arguments: input });
+  try {
+    const init = await rpc("initialize", {
+      protocolVersion: "2025-11-25",
+      clientInfo: { name: "fixture" },
+    });
+    expect(init.result?.serverInfo.name).toBe("olivercode");
+    await page.getByText("能操作任务", { exact: true }).click();
+    await button("允许连接").click();
+    expect((await rpc("tools/list", {})).result.tools).toHaveLength(7);
+    const requestId = randomUUID();
+    const start = await call("start_task", { text: "整理本周的介绍", requestId });
+    const taskId = start.result?.structuredContent.taskId;
+    expect(typeof taskId).toBe("string");
+    const waiting = await call("wait_task", { taskId });
+    expect(waiting.result.structuredContent.needsUser).toBe(true);
+    expect((await call("approve", { taskId })).error).toBeTruthy();
+    await page
+      .getByRole("button", { name: /整理本周的介绍/ })
+      .first()
+      .click();
+    await approve();
+    expect((await call("get_result", { requestId })).result.structuredContent.success).toBe(true);
+    await page.evaluate((id) => window.olivercode.outside.revoke({ id }), invite.id);
+    expect((await call("list_tasks", {})).error).toBeTruthy();
+  } finally {
+    child.stdin.end();
+    const timer = setTimeout(() => child.kill(), 3000);
+    try {
+      await closed;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  await requestQuit(desktop);
+  await finish(desktop);
+});
+
+test("外接小应用隔离载入一次性文档，只用消息通道联络宿主", async () => {
+  const desktop = await launch("widget");
+  const url = await desktop.evaluate(() =>
+    Reflect.get(
+      globalThis,
+      "testDocument",
+    )(`<p>河畔咖啡</p>
+   <script>parent.postMessage({kind:"ready",node:typeof require,api:typeof window.olivercode},"*")</script>`),
+  );
+  await page.evaluate((src) => {
+    const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts");
+    window.addEventListener("message", (event) => {
+      if (event.source === frame.contentWindow && event.data?.kind === "ready")
+        document.title = JSON.stringify([event.origin, event.data.node, event.data.api]);
+    });
+    frame.src = src;
+    document.body.append(frame);
+  }, url);
+  await expect(page).toHaveTitle(JSON.stringify(["null", "undefined", "undefined"]));
+  await expect(page.frameLocator("iframe").getByText("河畔咖啡")).toBeVisible();
+  await requestQuit(desktop);
+  await finish(desktop);
+});
 
 test("终端发起任务，桌面审批后命令行只输出回答", async () => {
   const desktop = await launch();

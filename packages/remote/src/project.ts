@@ -41,7 +41,7 @@ function privateForm(value: unknown): boolean {
 }
 function card(a: Approval) {
   const local = a.toolKind === "olivercode" || a.scope !== undefined;
-  const desktop = a.toolKind === "secret" || a.toolKind === "login";
+  const desktop = !!a.desktopOnly || a.toolKind === "secret" || a.toolKind === "login";
   const hidden =
     desktop ||
     a.paths.some(protectedFile) ||

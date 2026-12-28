@@ -20,6 +20,9 @@ import {
 } from "@olivercode/contracts";
 import type { createNotices } from "@olivercode/remote-notice";
 import { catalog, projectTag, usage } from "./catalog.ts";
+import { capacity } from "./computers/capacity.ts";
+import { downloads } from "./computers/download.ts";
+import { type Incoming, receiver } from "./computers/receive.ts";
 import { type Devices, deny, digest, Refusal } from "./devices.ts";
 import { type Picture, readProject } from "./files.ts";
 import { photos } from "./photos.ts";
@@ -28,7 +31,21 @@ import { clean, project, protectedFile, summary } from "./project.ts";
 type Write = Extract<RemoteCall, { turnId: string } | { type: "create" }>;
 type Read = Extract<RemoteCall, { type: "tasks" | "conversation" }>;
 export interface Backend {
-  engine: NativeEnginePort & { readReceipt(commandId: string): Receipt | undefined };
+  incoming?: Incoming;
+  resources?: () => Promise<{ memory: number; available: number; parallel: number }>;
+  preferences?: (
+    change: Extract<RemoteCall, { type: "preferences" }>["change"],
+    signal: AbortSignal,
+  ) => Promise<"light" | "dark" | "system">;
+  engine: NativeEnginePort & {
+    peerCreate?: (
+      command: Extract<Command, { type: "create" }>,
+      deviceId: string,
+      automatic: boolean,
+      signal: AbortSignal,
+    ) => Promise<Receipt>;
+    readReceipt(commandId: string): Receipt | undefined;
+  };
   terminal?: Pick<Handlers<typeof TerminalApi>, "list" | "replay">;
   beforeFiles: (task: Task, path?: string) => Promise<void>;
   available?: (dir: string, agentId: string) => boolean;
@@ -47,6 +64,11 @@ function visible(grant: RemoteGrant, task: Task) {
 }
 const permissions = {
   tasks: "progress",
+  search: "details",
+  capacity: "compose",
+  transfer: "transfer",
+  preferences: "preferences",
+  download: "download",
   usage: "details",
   projects: "compose",
   stop: "compose",
@@ -80,6 +102,7 @@ function receipt(commandId: string, value: Receipt | undefined, taskId: string):
     type: "receipt",
     commandId,
     taskId,
+    ...(value?.turnId ? { turnId: value.turnId } : {}),
     status: value?.status ?? "unknown",
     error: value?.error ? "unavailable" : undefined,
   };
@@ -102,6 +125,8 @@ function current(
 export function protocol(devices: Devices, backend: Backend) {
   const { engine } = backend;
   const library = photos(devices.db);
+  const download = downloads();
+  const transfer = backend.incoming && receiver(devices, backend.incoming);
   const thumbnails = new Map<string, string>();
   async function shrink(data: string, signal: AbortSignal) {
     if (!backend.picture || data.length > Math.ceil((16 * 1024 * 1024) / 3) * 4) return;
@@ -134,6 +159,9 @@ export function protocol(devices: Devices, backend: Backend) {
   const epoch = randomUUID();
   const capabilities = remoteFeatures.filter(
     (f) =>
+      (f !== "preferences" || !!backend.preferences) &&
+      (f !== "transfer" || !!transfer) &&
+      (f !== "capacity" || !!engine.peerCreate) &&
       (f !== "terminal" || !!backend.terminal) &&
       (f !== "preview" || !!backend.picture) &&
       (f !== "reviews" || !!backend.reviews) &&
@@ -285,6 +313,19 @@ export function protocol(devices: Devices, backend: Backend) {
   ): Promise<Extract<Command, { taskId: string }>> {
     const { taskId, turnId } = call;
     if (call.type === "create" && grant.taskIds) deny("forbidden");
+    if (
+      call.type === "create" &&
+      (call.copy || call.match) &&
+      (grant.kind !== "computer" || !call.projectId || !engine.peerCreate)
+    )
+      deny("forbidden");
+    if (
+      call.type === "create" &&
+      grant.kind === "computer" &&
+      call.permission &&
+      call.permission !== "ask"
+    )
+      deny("forbidden");
     if (call.type === "create" && call.projectId && call.agentId) {
       const { agentId, permission = "ask" } = call;
       const target = (await catalog(engine, backend.available)).get(call.projectId);
@@ -296,6 +337,10 @@ export function protocol(devices: Devices, backend: Backend) {
         limitPermission(permission, grant.ceiling ?? "ask") !== permission
       )
         deny("forbidden");
+      if (call.match) {
+        const state = await capacity(backend, call.projectId, agentId, signal);
+        if (state.issue || call.match !== state.version) deny("stale");
+      }
       await backend.beforeWrite({ agentId, projectDir: target.dir, workDir: target.dir });
       signal.throwIfAborted();
       if (backend.available?.(target.dir, agentId) === false) deny("stale");
@@ -304,6 +349,7 @@ export function protocol(devices: Devices, backend: Backend) {
         commandId: id,
         taskId: randomUUID(),
         projectDir: target.dir,
+        copy: call.copy ? {} : undefined,
         agentId,
         permission,
         text: call.text,
@@ -380,6 +426,11 @@ export function protocol(devices: Devices, backend: Backend) {
         attachments,
       };
     }
+    if (
+      grant.kind === "computer" &&
+      limitPermission(result.task.permission, grant.ceiling ?? "ask") !== result.task.permission
+    )
+      deny("forbidden");
     if (call.expectedPermission && call.expectedPermission !== result.task.permission)
       deny("stale");
     if (call.when === "next_turn")
@@ -436,7 +487,15 @@ export function protocol(devices: Devices, backend: Backend) {
       .prepare("INSERT INTO receipts(id,device,task,permission,digest) VALUES(?,?,?,?,?)")
       .run(id, grant.deviceId, taskId, permissions[call.type], digest(JSON.stringify(call)));
     try {
-      const reply = await engine.request(cmd);
+      const reply =
+        cmd.type === "create" && grant.kind === "computer"
+          ? await (engine.peerCreate ?? (() => deny("unsupported")))(
+              cmd,
+              grant.deviceId,
+              call.type === "create" && !!call.match,
+              signal,
+            )
+          : await engine.request(cmd);
       if (reply.type !== "receipt") deny("unavailable");
       if ("images" in call && (reply.status === "accepted" || reply.status === "done"))
         library.remove(grant.deviceId, call.images);
@@ -467,7 +526,34 @@ export function protocol(devices: Devices, backend: Backend) {
         }
       );
     requirePermission(grant, permissions[call.type]);
+    if (call.type === "preferences") {
+      if (grant.kind !== "computer" || grant.taskIds || !backend.preferences) deny("forbidden");
+      signal.throwIfAborted();
+      return { type: "preferences", theme: await backend.preferences(call.change, signal) };
+    }
+    if (call.type === "transfer") {
+      if (!transfer || grant.kind !== "computer" || grant.taskIds) deny("forbidden");
+      requirePermission(grant, "compose");
+      requirePermission(grant, "progress");
+      return transfer(grant.deviceId, call.step, signal);
+    }
     if (call.type === "tasks") return sync(grant, call, signal);
+    if (call.type === "capacity") {
+      if (grant.kind !== "computer" || grant.taskIds) deny("forbidden");
+      return capacity(backend, call.projectId, call.agentId, signal);
+    }
+    if (call.type === "search") {
+      requirePermission(grant, "progress");
+      const visibleIds = new Set((await tasks(grant)).map((t) => t.taskId));
+      const result = await engine.request({ type: "search", text: call.text, limit: 200 });
+      if (result.type !== "search") deny("unavailable");
+      return {
+        type: "search",
+        taskIds: [
+          ...new Set(result.hits.filter((h) => visibleIds.has(h.taskId)).map((h) => h.taskId)),
+        ],
+      };
+    }
     if (call.type === "projects") {
       if (grant.taskIds) deny("forbidden");
       return {
@@ -509,7 +595,14 @@ export function protocol(devices: Devices, backend: Backend) {
     signal.throwIfAborted();
     if (call.type === "file" || call.type === "files")
       return readProject(task.workDir, call, signal, backend.picture);
+    if (call.type === "download") {
+      if (grant.kind !== "computer" || task.secret || task.state === "login_required")
+        deny("forbidden");
+      requirePermission(grant, "details");
+      return download(grant.deviceId, task.workDir, call, signal);
+    }
     if (call.type === "preview") {
+      if (grant.kind === "computer" && !grant.screens?.includes(task.taskId)) deny("forbidden");
       if (!backend.picture || task.secret || task.state === "login_required") deny("desktop_only");
       return {
         type: "preview",

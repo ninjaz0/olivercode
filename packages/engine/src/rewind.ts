@@ -41,6 +41,7 @@ export function truncate(ledger: Ledger, c: Rewind) {
   const { task, entries, turns, last } = selection(ledger, c);
   for (const entry of entries) {
     if (entry.kind === "question") releaseAnswer(db, entry.taskId, entry.entryId);
+    if (entry.kind === "message" && entry.appRef) db.remove("appPages", entry.appRef);
     db.remove("entries", entry.entryId);
   }
   for (const row of turns) db.remove("turns", row.turn.turnId);

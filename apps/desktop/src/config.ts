@@ -16,6 +16,7 @@ export const Runtime = z.strictObject({
     })
     .optional(),
   organization: EffectivePolicy.optional(),
+  installed: z.boolean().optional(),
   initialLaunch: z.boolean().optional(),
   permissionCeiling: ceiling.optional(),
   dataDir: z.string().refine(isAbsolute),
@@ -195,6 +196,7 @@ export function runtime(
   const realAI = packaged ? confirmed : process.env.OLIVERCODE_REAL_AI === "1";
   if (dirname(script) !== codeDir || !statSync(script).isFile()) throw new Error("missing_adapter");
   return Runtime.parse({
+    installed: packaged,
     permissionCeiling: ceiling
       .catch("ask")
       .optional()

@@ -37,3 +37,8 @@ export class ServiceError extends Error {
     this.code = code;
   }
 }
+
+// A service at home or in the office often has no certificate. Plain http is only
+// accepted for these addresses.
+export const nearbyHost =
+  /^(?:localhost|127(?:\.\d+){3}|10(?:\.\d+){3}|192\.168(?:\.\d+){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d+){2}|\[::1\]|[\w-]+\.local)$/i;

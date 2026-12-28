@@ -11,6 +11,9 @@ export const scopes: Record<RemotePermission, string> = {
   respond: "回答和同意",
   compose: "发消息、新建、停止和整理任务",
   terminal: "看项目终端输出",
+  preferences: "允许统一修改这台电脑的深浅外观",
+  download: "下载项目文件到对方电脑",
+  transfer: "接收搬来的任务和文件，信任新建的独立文件夹",
 };
 export const routes: Record<RemoteRoute["mode"], string> = {
   lan: "家里的网",
@@ -51,6 +54,7 @@ export const w = {
   pair: "连手机",
   scan: "用手机扫一扫",
   qr: "配对二维码",
+  copyInvite: "复制给另一台电脑",
   lifetime: "二维码每 5 分钟自动更新，关闭后失效。",
   localHint: "这个地址只在本机有效，手机无法打开。",
   localPair: "仅供本机测试",
@@ -178,5 +182,6 @@ export const keywords = [
   ...Object.values(routes),
   ...Object.values(machines),
   ...Object.values(w).filter((v) => typeof v === "string"),
+  "连另一台电脑 连接管理 已互联的电脑 合起来看 电脑标识 昵称 图标 置顶 路线 追踪号 移除 SSH 只当遥控器 纯远程 自动分配 派任务时自动选电脑 分配权重 搬到别的电脑 批量设置 深浅外观 下载 允许看哪些任务的网页画面 选择电脑 轮换电脑",
   "每次都问 改文件不问 自动判断 全部不问 二维码 扫码 设备 局域网 组网 断开手机 权限 HTTPS Tailscale 网络访问 配对",
 ].join(" ");

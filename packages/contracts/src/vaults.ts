@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { serviceAddress } from "./balances.ts";
 import { done, id, none, type ServiceDef } from "./service.ts";
 
 const name = z
@@ -9,9 +10,11 @@ const name = z
   .regex(/^[^\p{Cc}\p{Bidi_Control}]+$/u);
 const sourceId = z.uuid();
 const revision = z.int().nonnegative();
-// Personal desktop integration only. No login tokens, CLI paths or shell options.
+// Only metadata goes to disk and to the list API.
 export const SourceConfig = z.strictObject({
-  kind: z.literal("onepassword"),
+  kind: z.enum(["onepassword", "connect"]),
+  address: serviceAddress.optional(),
+  unattended: z.boolean().optional(),
   name,
   account: z
     .string()
@@ -19,7 +22,20 @@ export const SourceConfig = z.strictObject({
     .max(255)
     .regex(/^(?:[a-z\d][a-z\d.-]*)?$/i),
 });
-export const SecretSource = SourceConfig.extend({ sourceId });
+export const AddSource = SourceConfig.extend({
+  token: id
+    .max(16384)
+    .regex(/^[^\r\n]+$/)
+    .optional(),
+}).refine((s) =>
+  s.kind === "connect"
+    ? !!s.address && !!s.token && !s.account
+    : !s.address && !s.token && !s.unattended,
+);
+export const SecretSource = SourceConfig.extend({
+  sourceId,
+  storage: z.enum(["memory", "encrypted"]).optional(),
+});
 export type SecretSource = z.infer<typeof SecretSource>;
 
 const locator = z.strictObject({
@@ -48,10 +64,28 @@ export const SavedSecret = z.strictObject({
   reference: SecretReference,
 });
 export type SavedSecret = z.infer<typeof SavedSecret>;
+export const AutomationScope = z.strictObject({
+  kind: z.enum(["schedule", "flow"]),
+  id,
+  version: id,
+  title: id,
+  projectDir: id,
+  agentId: id,
+  service: id,
+  purpose: id,
+  field: id,
+});
+export type AutomationScope = z.infer<typeof AutomationScope>;
+const grant = z.strictObject({
+  grantId: z.uuid(),
+  scope: AutomationScope,
+  reference: SecretReference,
+});
 export const VaultSettings = z.strictObject({
   revision,
   sources: z.array(SecretSource),
   saved: z.array(SavedSecret),
+  grants: z.array(grant).optional(),
 });
 export type VaultSettings = z.infer<typeof VaultSettings>;
 
@@ -59,7 +93,8 @@ export type VaultSettings = z.infer<typeof VaultSettings>;
 export const VaultsApi = {
   methods: {
     list: { input: none, output: VaultSettings },
-    add: { input: SourceConfig, output: SecretSource },
+    revoke: { input: grant.pick({ grantId: true }), output: done },
+    add: { input: AddSource, output: SecretSource },
     rename: { input: z.strictObject({ sourceId, name }), output: done },
     remove: { input: z.strictObject({ sourceId, revision }), output: done },
     save: { input: SavedSecret.omit({ id: true }), output: done },

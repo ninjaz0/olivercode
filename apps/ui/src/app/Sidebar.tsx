@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { BoardLink } from "../computers/Board.tsx";
 import { Button, Empty, Icon, IconButton, Segmented, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
@@ -20,6 +21,7 @@ import { t as pr } from "../pages/pr/text.ts";
 import { direction } from "../pages/task/direction.ts";
 import { PathLabel } from "../pages/task/PathLabel.tsx";
 import { relativeLabel } from "../pages/task/path.ts";
+import { BalanceTile } from "../pages/usage/Balances.tsx";
 import { useKeys } from "../shortcuts/useKeys.ts";
 import { BatchRow } from "./BatchRow.tsx";
 import { folders, itemKey, pathKey, selectRange, taskList, toggle } from "./list.ts";
@@ -126,6 +128,7 @@ const TaskRow = memo(function TaskRow({
             >
               <span className="pr-side-title">
                 <span className="el">
+                  {task.transfer && (task.transfer.targetId ? "已搬走 · " : "核对交接 · ")}
                   {relativeLabel(task.workDir, task.title || text.untitled)}
                 </span>
                 <TaskLink id={id} small />
@@ -456,6 +459,8 @@ export function Sidebar({ search, offerUndo, mac, onSaveTool }: SidebarProps) {
           </button>
         ))}
       </nav>
+      <BalanceTile />
+      <BoardLink />
       {filtered && (
         <Button
           size="sm"

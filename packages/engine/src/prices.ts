@@ -136,7 +136,8 @@ const claude = new Map<string, Model>([
   ["claude-haiku-4-5-20251001", { name: "Haiku 4.5", standard: [1, 5, 0.1, 1.25] }],
 ]);
 
-export function modelPrice(agent: string, model?: string) {
+export function modelPrice(agent: string, model?: string, override?: Rates): Model | undefined {
+  if (model && override) return { name: model, standard: override, fast: 1, ultrafast: 1 };
   if (model)
     return (agent === "codex" ? codex : agent === "claude" ? claude : undefined)?.get(model);
 }

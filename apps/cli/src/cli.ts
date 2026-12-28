@@ -28,6 +28,7 @@ export interface ConsoleIO {
 }
 const help = `OliverCode  ${version}
 olivercode 文件夹
+olivercode mcp  （使用设置里复制的专用配置，通过标准输入输出连接）
 olivercode run "要做的事" [--project 文件夹] [--agent 编号] [--model 型号] [--permission ask|edit|auto|all] [--copy] [--wait] [--json]
 olivercode send 任务号 "下一句话" [--wait]
 olivercode answer 任务号 问题号 '{"字段":"回答"}' [--wait]
@@ -36,7 +37,7 @@ olivercode permission 任务号 [ask]
 olivercode project list | show 文件夹 | pin 文件夹 | unpin 文件夹 | untrust 文件夹
 olivercode schedule list | runs 编号 | run 编号 | enable 编号 | disable 编号 | remove 编号 | save 文件
 olivercode flow list | pending | runs 流程号 | run 流程号 [输入文件] [--wait] | show 运行号 | wait 运行号 | stop 运行号
-olivercode pair | remote status | remote check | remote revoke 设备号
+olivercode pair [computer] | remote status | remote check | remote revoke 设备号
 olivercode usage [--date 年-月-日] | cost [--from 日期 --to 日期] | quota [--refresh --agent 编号]
 olivercode theme [system|light|dark] | backup list | backup create | db check | db repair
 olivercode policy show | validate 文件 | template mdm|reg|admx|adml 文件
@@ -272,9 +273,13 @@ async function execute(argv: string[], io: ConsoleIO): Promise<Result> {
           if (!status.route) throw new ServiceError("remote_off");
           if (!(await io.confirm("生成一次性配对链接？现有邀请会失效。最终授权仍需在桌面确认。")))
             throw new ServiceError("consent_required");
-          const { url, expiresAt } = await client.remote.invite({});
+          const desktop = (verb === "pair" ? sub : arg) === "computer";
+          const { url, computerUrl, expiresAt } = await client.remote.invite({});
+          if (desktop && !computerUrl) throw new ServiceError("invalid_response");
           // Only the interactive terminal sees the invitation. Keep it out of JSON and pipes.
-          progress(url);
+          progress(desktop ? (computerUrl ?? url) : url);
+          if (desktop)
+            return ok({ expiresAt }, "请在另一台电脑粘贴链接，在主机桌面核对数字并选择权限。");
           return ok({ expiresAt }, "请在自己的设备打开链接，到桌面核对数字并选择权限。");
         }
         if (!sub || sub === "status") return ok(await client.remote.status({}));

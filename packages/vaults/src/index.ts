@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
+  AddSource,
+  type AutomationScope,
   type SecretReference,
   type SecretSource,
   type Service,
@@ -9,9 +12,12 @@ import {
   type VaultsApi,
 } from "@olivercode/contracts";
 
+export { connectDriver } from "./connect.ts";
 export { desktopCLI } from "./onepassword.ts";
 
 export interface Driver {
+  setup?(source: SecretSource, token: string): Promise<"memory" | "encrypted">;
+  remove?(source: SecretSource): Promise<void>;
   probe(source: SecretSource, signal: AbortSignal): Promise<void>;
   items(source: SecretSource, signal: AbortSignal): Promise<VaultItem[]>;
   // Ownership passes to the engine. There is no value cache.
@@ -30,6 +36,7 @@ export function createVaults(
 ) {
   const shutdown = new AbortController();
   const listeners = new Set<() => void>();
+  const authorized = new Map<string, AbortController>();
   const active = new Map<string, AbortController>();
   const jobs = new Set<Promise<unknown>>();
   let serial = Promise.resolve();
@@ -59,6 +66,12 @@ export function createVaults(
         if (!next.sources.some((s) => s.sourceId === id)) {
           controller.abort();
           active.delete(id);
+        }
+      }
+      for (const [id, controller] of authorized) {
+        if (!next.grants?.some((g) => g.grantId === id)) {
+          controller.abort();
+          authorized.delete(id);
         }
       }
       for (const notify of listeners) notify();
@@ -116,31 +129,55 @@ export function createVaults(
   }
   const resolve = (ref: SecretReference, signal?: AbortSignal) =>
     perform(ref.sourceId, (driver, info, stop) => driver.read(info, ref, stop), signal);
+  function revoke({ grantId }: { grantId: string }) {
+    return write((next) => {
+      next.grants = next.grants?.filter((g) => g.grantId !== grantId);
+      return done;
+    });
+  }
   const service: Service<typeof VaultsApi> = {
     handlers: {
       async list() {
         await serial;
         return structuredClone(await load());
       },
-      add: (config) =>
-        write((next) => {
-          const entry = { ...config, sourceId: randomUUID() };
-          next.sources.push(entry);
-          return { ...entry };
-        }),
+      revoke,
+      async add(input) {
+        const { token, ...config } = AddSource.parse(input);
+        const entry: SecretSource = { ...config, sourceId: randomUUID() };
+        const driver = drivers[entry.kind];
+        if (token) {
+          if (!driver?.setup) throw new ServiceError("simulation_only");
+          entry.storage = await driver.setup(entry, token);
+        }
+        try {
+          return await write((next) => {
+            next.sources.push(entry);
+            return { ...entry };
+          });
+        } catch (error) {
+          await driver?.remove?.(entry).catch(() => {});
+          throw error;
+        }
+      },
       rename: ({ sourceId, name }) =>
         write((next) => {
           source(next, sourceId).name = name;
           return done;
         }),
-      remove: ({ sourceId, revision }) =>
-        write((next) => {
+      async remove({ sourceId, revision }) {
+        const old = await write((next) => {
           if (next.revision !== revision) throw new ServiceError("vault_changed");
-          source(next, sourceId);
+          const entry = source(next, sourceId);
+          if (next.grants)
+            next.grants = next.grants.filter((g) => g.reference.sourceId !== sourceId);
           next.sources = next.sources.filter((s) => s.sourceId !== sourceId);
           next.saved = next.saved.filter((s) => s.reference.sourceId !== sourceId);
-          return done;
-        }),
+          return entry;
+        });
+        await drivers[old.kind]?.remove?.(old).catch(() => {});
+        return done;
+      },
       save: ({ name, vault, reference }) =>
         write((next) => {
           source(next, reference.sourceId);
@@ -175,6 +212,8 @@ export function createVaults(
       shutdown.abort();
       for (const controller of active.values()) controller.abort();
       active.clear();
+      for (const c of authorized.values()) c.abort();
+      authorized.clear();
       listeners.clear();
       await Promise.allSettled([serial, ...jobs]);
     },
@@ -188,5 +227,35 @@ export function createVaults(
     }
     return { bytes, invalidated };
   }
-  return { ...service, resolve, take };
+  function dedicated(data: VaultSettings, ref: SecretReference) {
+    const entry = source(data, ref.sourceId);
+    if (entry.kind !== "connect" || !entry.unattended) throw missing();
+  }
+  function authorize(scope: AutomationScope, reference: SecretReference, valid: () => boolean) {
+    return write((next) => {
+      dedicated(next, reference);
+      if (!valid()) throw missing();
+      const grantId = randomUUID();
+      next.grants = [
+        ...(next.grants ?? []).filter((g) => !isDeepStrictEqual(scope, g.scope)),
+        { grantId, scope, reference },
+      ];
+      return grantId;
+    });
+  }
+  async function automatic(scope: AutomationScope, signal: AbortSignal) {
+    await serial;
+    const data = await load();
+    const grant = data.grants?.find((g) => isDeepStrictEqual(g.scope, scope));
+    if (!grant) return;
+    dedicated(data, grant.reference);
+    const control = authorized.get(grant.grantId) ?? new AbortController();
+    authorized.set(grant.grantId, control);
+    const material = await take(grant.reference, AbortSignal.any([signal, control.signal]));
+    return {
+      bytes: material.bytes,
+      invalidated: AbortSignal.any([material.invalidated, control.signal]),
+    };
+  }
+  return { ...service, resolve, take, authorize, automatic, revoke };
 }

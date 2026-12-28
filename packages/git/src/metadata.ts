@@ -73,7 +73,7 @@ function resolveSource(r: Repo, url: string) {
   return parts[1] + path.join("/");
 }
 export async function submodules(host: Host, r: Repo) {
-  if (r.readOnly !== "submodules") return [];
+  if (r.readOnly !== "submodules" && r.readOnly !== "sparse") return [];
   const { head } = await current(r);
   if (!head) return [];
   const input = await r.git.text(r.root, ["cat-file", "blob", `${head}:.gitmodules`], {
@@ -95,6 +95,14 @@ export async function submodules(host: Host, r: Repo) {
     const url = config.get(`${key.slice(0, -4)}url`);
     if (url) paths.set(path, url);
   }
+  const omitted = new Set(
+    r.readOnly === "sparse"
+      ? (await r.git.text(r.root, ["ls-files", "-t", "-z"]))
+          .split("\0")
+          .filter((x) => x.startsWith("S "))
+          .map((x) => x.slice(2))
+      : [],
+  );
   const tree = await r.git.text(r.root, ["ls-tree", "-r", "-z", head]);
   const plans = [];
   for (const entry of tree.split("\0")) {
@@ -104,6 +112,7 @@ export async function submodules(host: Host, r: Repo) {
       source = paths.get(path);
     if (!source || !validPath(path, "win32") || /[\p{Cc}\p{Bidi_Control}]/u.test(path))
       fail("unsafe_path");
+    if (omitted.has(path)) continue;
     const commit = checkedOid(m[1] ?? "");
     const { url } = await address(host, resolveSource(r, source));
     const dest = join(r.root, path),

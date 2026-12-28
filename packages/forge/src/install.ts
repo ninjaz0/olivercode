@@ -29,21 +29,37 @@ const within = (base: string, path: string) => {
   const rel = relative(base, path);
   return !isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`);
 };
-export async function trusted(dir: string, projects: Iterable<string>, env: NodeJS.ProcessEnv) {
+export async function trusted(
+  dir: string,
+  projects: Iterable<string>,
+  env: NodeJS.ProcessEnv,
+  tool = "gh",
+  home?: string,
+) {
   const bundled = join(dir, `cli-${release}`);
   const candidates = windows
-    ? [join(env.ProgramFiles ?? "C:\\Program Files", "GitHub CLI")]
+    ? [join(env.ProgramFiles ?? "C:\\Program Files", tool === "gh" ? "GitHub CLI" : tool)]
     : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
-  for (const folder of [...candidates, bundled]) {
+  if (tool !== "gh" && home && isAbsolute(home)) {
+    if (windows) {
+      const programs = join(home, "AppData", "Local", "Programs");
+      candidates.push(join(programs, tool), join(programs, tool, "bin"));
+      if (tool === "glab")
+        candidates.push(join(env.ProgramFiles ?? "C:\\Program Files", "GitLab CLI"));
+    } else candidates.push(join(home, ".local", "bin"));
+  }
+  for (const folder of tool === "gh" ? [...candidates, bundled] : candidates) {
     try {
-      const path = await realpath(join(folder, filename));
+      const path = await realpath(
+        join(folder, tool === "gh" ? filename : tool + (windows ? ".exe" : "")),
+      );
       if (!isAbsolute(path) || [...projects].some((x) => within(x, path))) continue;
       if (
         !within(folder, path) &&
         !(
           !windows &&
           folder.endsWith("/bin") &&
-          within(join(dirname(folder), "Cellar", "gh"), path)
+          within(join(dirname(folder), "Cellar", tool), path)
         )
       )
         continue;

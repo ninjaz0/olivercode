@@ -106,6 +106,31 @@ export const ConnectChange = z.strictObject({
 });
 export type ConnectChange = z.infer<typeof ConnectChange>;
 
+// Stored in the private task database, outside transcript and event bodies.
+export const WidgetData = z.record(z.string(), z.json());
+export type WidgetData = z.infer<typeof WidgetData>;
+export interface ToolDocument {
+  taskId: string;
+  turnId: string;
+  serverId: string;
+  html: string;
+  tool: string;
+  server: string;
+  initial: string;
+  structuredContent?: WidgetData;
+  input: string;
+}
+export const ToolRpc = z.object({
+  jsonrpc: z.literal("2.0"),
+  id: z.union([z.string(), z.int()]).optional(),
+  method: z.string(),
+  params: z.unknown().optional(),
+});
+export const ToolArguments = z.object({
+  name: z.string(),
+  arguments: z.record(z.string(), z.json()).default({}),
+});
+const appKey = z.strictObject({ taskId: id, turnId: id, appRef: z.uuid() });
 export const ConnectApi = {
   methods: {
     status: { input: ConnectContext, output: ConnectStatus },
@@ -141,10 +166,31 @@ export const ConnectApi = {
       output: z.strictObject({ browser: id.optional() }),
     },
     logout: { input: key, output: done },
-    // The page gets an empty reply. Only the native isolated viewer receives the document.
+    // The host replaces the document with a one-use, sandboxed subframe URL.
     showApp: {
-      input: z.strictObject({ taskId: id, turnId: id, appRef: z.uuid(), dark: z.boolean() }),
-      output: z.strictObject({ document: z.string().max(131072).optional() }),
+      input: appKey.extend({ dark: z.boolean() }),
+      output: z.strictObject({
+        document: z
+          .string()
+          .max(512 * 1024)
+          .optional(),
+        url: id.optional(),
+        live: z.boolean().optional(),
+        tool: z.string().optional(),
+        server: z.string().optional(),
+        initial: z.string().optional(),
+        structuredContent: WidgetData.optional(),
+        input: z.string().optional(),
+      }),
+    },
+    appLive: { input: appKey, output: z.strictObject({ live: z.boolean() }) },
+    appAction: {
+      input: appKey.extend({ tool: id, args: z.record(z.string(), z.json()) }),
+      output: z.strictObject({
+        text: z.string(),
+        isError: z.boolean(),
+        structuredContent: WidgetData.optional(),
+      }),
     },
     skills: {
       input: ConnectContext.extend({ menuOnly: z.boolean().optional() }),

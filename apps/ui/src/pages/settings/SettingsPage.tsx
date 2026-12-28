@@ -7,6 +7,7 @@ import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
 import { issueGroups } from "../issues/Connections.tsx";
 import { Settings as GitHubSettings } from "../pr/Settings.tsx";
+import { Sites } from "../pr/Sites.tsx";
 import { useAiResults } from "./AiSearch.tsx";
 import { AiSettings, ImportDialog } from "./ai";
 import { Confirm, type Confirmation } from "./Confirm.tsx";
@@ -144,7 +145,7 @@ export default function SettingsPage() {
         rows: [
           {
             id: "connect",
-            text: "MCP 外接工具 技能 登录 提醒 插件 环境变量",
+            text: "MCP 外接工具 技能 登录 提醒 插件 环境变量 让别的 AI 用 外部 AI 连接 配置 期限 只读 撤销 调用记录 小应用",
             target: "mcp",
             content: (
               <button type="button" className="sr" onClick={() => open("mcp")}>
@@ -159,7 +160,19 @@ export default function SettingsPage() {
     web: browserGroups(preferences, ask),
     project: projectGroups(preferences, ask),
     proj: projects.proj,
-    git: [{ label: "", rows: [{ id: "github", text: "GitHub", content: <GitHubSettings /> }] }],
+    git: [
+      {
+        label: "",
+        rows: [
+          { id: "github", text: "GitHub", content: <GitHubSettings /> },
+          {
+            id: "code-sites",
+            text: "代码网站 GitLab TanStack Source src Cursor Origin origin GitCafe cafe Azure DevOps az Bitbucket Data Center Bitbucket Cloud Forgejo Gitea glab 访问令牌 合并请求 发布目标 远程工单 评论",
+            content: <Sites />,
+          },
+        ],
+      },
+    ],
     health: health.groups,
     arc: management.arc,
     mnt: management.mnt,

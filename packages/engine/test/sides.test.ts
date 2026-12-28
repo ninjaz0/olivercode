@@ -36,8 +36,10 @@ test("two independent readers can run next to a blocked parent; the third waits 
   assert.equal(a.task.unread, false);
   assert.equal(a.entries.find((e) => e.kind === "approval")?.approval.selected, "deny");
   assert.notEqual(a.task.sessionId, parent.task.sessionId);
-  await f.send(side("b"));
-  await f.wait("awaiting_answer", "b");
+  await f.send({ ...side("b"), modelId: "default" });
+  const reader = await f.wait("awaiting_answer", "b");
+  assert.equal(reader.task.modelId, "default");
+  assert.equal((await f.conversation("t")).task.modelId, parent.task.modelId);
   await f.send(side("c"));
   assert.equal((await f.conversation("c")).task.state, "queued");
   assert.equal((await f.conversation("c")).task.waitingFor, undefined);

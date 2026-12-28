@@ -85,6 +85,13 @@ export function gitMock(params: URLSearchParams, initialBranch?: string): AppCli
     const cached = repos.get(workDir);
     if (cached) return cached;
     const data = scene();
+    if (params.has("multiRepo") && /前台|后台/.test(workDir))
+      data.files = workDir.endsWith("前台")
+        ? [file("商品卡片.tsx", "原价", "会员价"), file("价格.css", undefined, ".member-price {}")]
+        : [
+            file("商品.ts", "price", "price, memberPrice"),
+            file("商品.test.ts", undefined, "expect(product.memberPrice).toBe(18)"),
+          ];
     if (initialBranch) {
       data.branch = initialBranch;
       data.branches.push(initialBranch);
@@ -100,8 +107,11 @@ export function gitMock(params: URLSearchParams, initialBranch?: string): AppCli
       head: commits[0]?.oid ?? oid(0),
       source: branch,
       branch,
-      url:
-        initialBranch || params.has("gitAuth")
+      url: params.has("multiRepo")
+        ? workDir.endsWith("前台")
+          ? "https://git.example.invalid/shop/web.git"
+          : "https://git.example.invalid/shop/api.git"
+        : initialBranch || params.has("gitAuth")
           ? "https://github.com/olive-studio/coffee.git"
           : "https://example.invalid/cafe/site",
       remote: "origin",
@@ -151,6 +161,7 @@ export function gitMock(params: URLSearchParams, initialBranch?: string): AppCli
     },
     async status({ workDir }) {
       if (
+        (params.has("multiRepo") && !/前台|后台|库存/.test(workDir)) ||
         plain.has(workDir) ||
         (!repos.has(workDir) && !/咖啡店网站|记账|git|OliverCode[/\\]c[/\\]/i.test(workDir))
       )

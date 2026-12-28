@@ -63,7 +63,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     result =
       q === "missing"
         ? { isError: true, content: [{ type: "text", text: "没有名叫 missing 的文章" }] }
-        : { content: [{ type: "text", text }] };
+        : {
+            content: [{ type: "text", text }],
+            structuredContent:
+              params.name === "write" ? { query: q, source: process.env.VALUE } : undefined,
+          };
   }
   if (method === "resources/read")
     result = {

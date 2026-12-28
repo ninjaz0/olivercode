@@ -40,7 +40,7 @@ export const sections = {
   diff: "看改动",
   project: "项目",
   proj: "文件夹",
-  git: "GitHub",
+  git: "代码网站",
   web: "浏览器",
   ai: "AI",
   mcp: "外接工具和技能",

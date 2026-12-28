@@ -13,10 +13,12 @@ import type {
   GitPushPlan,
   Handlers,
 } from "@olivercode/contracts";
+import { siteGitUrl } from "@olivercode/contracts";
 import type { createGit } from "@olivercode/git";
 import { z } from "zod";
 import { once } from "./actions.ts";
 import type { Cli, CliOptions } from "./cli.ts";
+import type { SiteDriver } from "./driver.ts";
 import { type GitHub, obj, root } from "./github.ts";
 import { trusted } from "./install.ts";
 import {
@@ -32,8 +34,10 @@ import {
   redact,
   sensitive,
 } from "./safety.ts";
+import type { Connections } from "./sites/connection.ts";
 
 export interface Host extends CliOptions {
+  sites?: import("./sites/connection.ts").SiteHost;
   engine: EnginePort;
   git: Handlers<typeof GitApi>;
   gitPath: string;
@@ -93,12 +97,49 @@ async function bind(dir: string, remote: string, version: string) {
     await rm(lock, { force: true });
   }
 }
-export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
+export function local(
+  host: Host,
+  cli: Cli,
+  gh: GitHub,
+  store: Records,
+  registry: Connections,
+  sites: SiteDriver,
+) {
   const { git, engine } = host;
-  const address = (s: ForgeScope) =>
-    host.fake && host.fixture && match(host.fixture.repo, s.repo) ? host.fixture.remote : url(s);
+  const address = (s: ForgeScope) => {
+    if (host.fake && host.fixture && match(host.fixture.repo, s.repo)) return host.fixture.remote;
+    return s.repo.site ? (siteGitUrl(registry.find(s).repo) ?? fail("unsupported")) : url(s);
+  };
+  const verify = (s: ForgeScope, signal: AbortSignal) =>
+    s.repo.site ? sites.verify(s, signal) : cli.verify(s, signal);
+  async function branches(s: ForgeScope, branch: string, target?: string, signal?: AbortSignal) {
+    if (!s.repo.site) return gh.refs(s, branch, target, signal);
+    const access = await sites.capabilities(s);
+    if (!access.abilities.includes("upload")) fail("forbidden");
+    if (!target) return { access, head: undefined, base: undefined, existing: undefined };
+    if (!access.abilities.includes("open")) fail("unsupported");
+    const { api, request } = await registry.open(s, signal);
+    return {
+      access,
+      ...(await (api.refs ?? fail("unsupported"))(request, access.id, branch, target)),
+    };
+  }
   const resolve = (value: string, domain?: string) => {
     if (host.fake && host.fixture?.remote === value) return host.fixture.repo;
+    const connected = registry.sites().filter(({ repo }) => {
+      if (domain && repo.host !== domain) return false;
+      const url = siteGitUrl(repo);
+      if (!url) return false;
+      if (value === url) return true;
+      if (repo.site.kind === "azure") return false;
+      return (
+        value === url.slice(0, -4) ||
+        (repo.site.origin === `https://${repo.host}` &&
+          value === url.replace(`https://${repo.host}/`, `git@${repo.host}:`))
+      );
+    });
+    if (connected.length > 1) fail("account_mismatch");
+    if (connected[0]) return connected[0].repo;
     const parsed = addressRepo(value);
     return parsed && (!domain || domain === parsed.host) && cli.registered(parsed.host)
       ? parsed
@@ -215,7 +256,7 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
         ...(await summarize(workDir, await history(workDir, a.head), signal)),
       };
     } else {
-      const refs = await gh.refs(s, branch, a.kind === "open" ? a.baseBranch : undefined, signal);
+      const refs = await branches(s, branch, a.kind === "open" ? a.baseBranch : undefined, signal);
       stamp = refs;
       if (a.kind === "open") {
         if (!dest || refs.head !== a.head) fail("upload_first");
@@ -235,7 +276,10 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
         };
       } else {
         if (!refs.access.abilities.includes("upload")) fail("forbidden");
-        if (!dest) {
+        if (!dest && s.repo.site) {
+          if (t.projectDir !== workDir) fail("repo_mismatch");
+          configVersion = (await config(workDir)).version;
+        } else if (!dest) {
           const created = store.get("created", k, receipt);
           if (
             !created ||
@@ -272,7 +316,7 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
             signal?.removeEventListener("abort", stop);
           }
           if (
-            transfer.previous !== refs.head ||
+            (!s.repo.site && transfer.previous !== refs.head) ||
             transfer.head !== a.head ||
             transfer.url !== dest.url ||
             transfer.branch !== branch
@@ -308,7 +352,7 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
     signal: AbortSignal,
   ): Promise<ForgeReceipt> {
     const { workDir, preview, configVersion, k, access } = p;
-    await cli.verify(s, signal);
+    await verify(s, signal);
     if (a.kind === "publish") {
       const published = await once<"created" | "unknown">(
         store,
@@ -349,6 +393,27 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
         store,
         key(s, "open", preview.branch, a.baseBranch, a.head),
         async () => {
+          if (s.repo.site) {
+            const { api, request, site } = await registry.open(s, signal);
+            if (!site.publish || a.maintainers) fail("forbidden");
+            const source = preview.branch ?? fail();
+            const opened = await (api.open ?? fail("unsupported"))(request, {
+              source,
+              target: a.baseBranch,
+              title: a.title,
+              body: a.body,
+              draft: a.draft,
+            });
+            const checked = await branches(s, source, a.baseBranch, signal);
+            if (
+              checked.head !== a.head ||
+              checked.base !== preview.base ||
+              checked.existing !== opened
+            )
+              fail("result_unknown");
+            number = checked.existing;
+            return "opened";
+          }
           const result = obj(
             await cli.api(
               s.repo.host,
@@ -371,7 +436,7 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
           return "opened";
         },
         async () => {
-          const refs = await gh.refs(s, preview.branch ?? fail(), a.baseBranch);
+          const refs = await branches(s, preview.branch ?? fail(), a.baseBranch, signal);
           if (refs.head !== a.head || refs.base !== preview.base || !refs.existing)
             return "unknown";
           number = refs.existing;
@@ -414,7 +479,7 @@ export function local(host: Host, cli: Cli, gh: GitHub, store: Records) {
         hash(plan.commits.map((c) => c.oid)) !== hash(preview.commits.map((c) => c.oid))
       )
         fail("stale_plan");
-      await cli.verify(s, signal);
+      await verify(s, signal);
       if (signal.aborted) fail("cancelled");
       const result = await git.push({
         workDir,

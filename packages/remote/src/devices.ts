@@ -163,6 +163,7 @@ export class Devices {
       name: request.name,
       kind: request.kind,
       permissions: input.permissions,
+      screens: request.kind === "computer" ? input.screens : undefined,
       ceiling: input.ceiling,
       taskIds: input.taskIds,
       revision: 1,
@@ -181,6 +182,7 @@ export class Devices {
       !grant ||
       grant.revision !== input.revision ||
       (input.ceiling && limitPermission(input.ceiling, grant.ceiling ?? "ask") !== input.ceiling) ||
+      input.screens?.some((id) => !grant.screens?.includes(id)) ||
       input.permissions.some((p) => !grant.permissions.includes(p)) ||
       (grant.taskIds &&
         (!input.taskIds || input.taskIds.some((id) => !grant.taskIds?.includes(id))))
@@ -190,6 +192,7 @@ export class Devices {
       ...grant,
       ceiling: input.ceiling ?? grant.ceiling,
       permissions: input.permissions,
+      screens: input.screens,
       taskIds: input.taskIds,
       revision: grant.revision + 1,
     });

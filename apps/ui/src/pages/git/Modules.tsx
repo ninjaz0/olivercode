@@ -8,6 +8,7 @@ export function Modules({ workDir, close }: { workDir: string; close: () => void
   const { git } = useClient();
   const query = useRead(useCallback(() => git.submodules({ workDir }), [git, workDir]));
   const action = useAction();
+  const [depth, setDepth] = useState("");
   const [path, pick] = useState("");
   const modules = query.data?.modules;
   const selected = modules?.find((m) => m.path === path && !m.exists);
@@ -33,7 +34,13 @@ export function Modules({ workDir, close }: { workDir: string; close: () => void
         void action.run(async (actionId) => {
           const access = await connection.ask(actionId);
           if (access === null) return;
-          await git.downloadModule({ ...version(selected), workDir, access, actionId });
+          await git.downloadModule({
+            ...version(selected),
+            depth: Number(depth) || undefined,
+            workDir,
+            access,
+            actionId,
+          });
           pick("");
           query.retry();
         });
@@ -65,6 +72,18 @@ export function Modules({ workDir, close }: { workDir: string; close: () => void
             </button>
           ))}
         </div>
+      )}
+      {selected && (
+        <input
+          type="number"
+          className="fld"
+          min={1}
+          max={1000000}
+          aria-label={t.moduleDepth}
+          placeholder={t.allDepth}
+          value={depth}
+          onChange={(e) => setDepth(e.target.value)}
+        />
       )}
       {connection.prompt}
     </Window>

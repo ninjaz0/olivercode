@@ -2,6 +2,8 @@ import type { Task } from "@olivercode/contracts";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { TrustFolder, trust } from "../composer/Composer.tsx";
 import { draftFor } from "../composer/draft.ts";
+import { Move, moveWords } from "../computers/Move.tsx";
+import { useComputers } from "../computers/state.tsx";
 import { Button, Icon, Key, Spinner } from "../kit/basic.tsx";
 import type { IconName } from "../kit/icons.ts";
 import { type Anchor, Popover, useToast } from "../kit/overlay.tsx";
@@ -43,7 +45,7 @@ import { apply, flow, query, type Result } from "./workflows.ts";
 
 const emptyAnchor = { left: 0, right: 0, top: 0, bottom: 0 };
 type Menu = "context" | "copy" | "manage" | "open" | "later" | "bulk";
-type Form = "unpin" | "archive" | "rename" | "group" | "delete" | "date" | "move";
+type Form = "transfer" | "unpin" | "archive" | "rename" | "group" | "delete" | "date" | "move";
 type Layer = { kind: Menu | Form; ids: string[]; anchor: Anchor; target?: string };
 export type SaveTool = (task: Task) => void | Promise<void>;
 export type OfferUndo = (message: string, undo: () => Promise<void>, id?: number) => void;
@@ -59,6 +61,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
   const keys = useKeys();
   const attach = useAttachments(offerUndo);
   const { links, copy } = useLinksMenu();
+  const { computers } = useComputers();
   const [layer, setLayer] = useState<Layer>();
   const { busy, run } = useOperation();
   const { settings } = useSettings();
@@ -281,6 +284,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
         }
       });
     };
+    if (kind === "transfer") return <Move task={task} close={close} />;
     if (kind === "move") return <MoveDialog task={task} target={current.target} close={close} />;
     if (kind === "group") return <GroupDialog busy={busy} ids={ids} close={close} group={group} />;
     if (kind === "date")
@@ -469,6 +473,13 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
                   })}
                 </>
               )}
+              {!!computers.length &&
+                !owner &&
+                !away &&
+                !task.transfer &&
+                !task.sideOf &&
+                !task.delegate &&
+                item("pc", moveWords.title, next("transfer"))}
               {!owner && item("list", text.manage, next("manage"), true)}
               {item("copy", o.copy, next("copy"), true)}
               {!owner && item("ext", text.openFolder, next("open"), true)}

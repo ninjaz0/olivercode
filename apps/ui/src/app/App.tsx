@@ -13,6 +13,8 @@ import {
 import "./workflows.css";
 import { DraftStatus } from "../composer/DraftStatus.tsx";
 import { flushDrafts } from "../composer/save.ts";
+import { BoardHost } from "../computers/Board.tsx";
+import { useComputers } from "../computers/state.tsx";
 import { Button, Empty } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
@@ -20,6 +22,7 @@ import { useScheduleNotices } from "../pages/auto/notices.ts";
 import { ImportDialog } from "../pages/settings/ai/ImportDialog.tsx";
 import { HealthNotices } from "../pages/settings/health/Notices.tsx";
 import { errors as remoteErrors, w as remoteWords } from "../pages/settings/remote/text.ts";
+import { OutsideConsent } from "../pages/settings/tools/Outside.tsx";
 import { Activity } from "../pages/task/Activity.tsx";
 import { SecretPasteGuard } from "../pages/task/Secret.tsx";
 import { resolveBindings } from "../shortcuts/bindings.ts";
@@ -143,6 +146,7 @@ function useMedia(query: string) {
 }
 export function App(props: Hooks) {
   const client = useClient();
+  const { controller } = useComputers();
   const [info, setInfo] = useState<Info>();
   const [infoError, setInfoError] = useState(false);
   const current = useRoute();
@@ -214,18 +218,23 @@ export function App(props: Hooks) {
       <ThemeContext.Provider value={theme}>
         <KeysContext.Provider value={keys}>
           <ToastHost>
-            {!owner && <HealthNotices />}
-            <Activity />
-            <Workspace
-              {...props}
-              mac={mac}
-              dark={dark}
-              right={right}
-              side={side}
-              version={info?.version}
-              infoError={infoError}
-              systemTheme={setSystemDark}
-            />
+            {!controller && (
+              <>
+                {!owner && <HealthNotices />}
+                <Activity />
+                <Workspace
+                  {...props}
+                  mac={mac}
+                  dark={dark}
+                  right={right}
+                  side={side}
+                  version={info?.version}
+                  infoError={infoError}
+                  systemTheme={setSystemDark}
+                />
+              </>
+            )}
+            <BoardHost />
           </ToastHost>
         </KeysContext.Provider>
       </ThemeContext.Provider>
@@ -583,6 +592,7 @@ function Workspace({
           onImport={onImport ?? (() => setImporting(true))}
         />
       )}
+      {!owner && ready && <OutsideConsent />}
       {importing && <ImportDialog onClose={() => setImporting(false)} />}
       {quit && (
         <Dialog

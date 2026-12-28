@@ -9,9 +9,11 @@ import {
   type AppServices,
   appearanceAction,
   appPermission,
+  environmentAction,
   issuesAction,
   listPage,
   pullsAction,
+  searchActions,
   TaskApprovals,
   timerAction,
   untrusted,
@@ -36,6 +38,53 @@ const scope: ActionScope = {
   ask: async () => assert.fail("只读请求不应弹卡"),
 };
 
+test("运行环境不带路径和登录信息，偏好确认后仅改白名单，按需查找不显示禁用功能", async () => {
+  let current = AppSettings.parse({});
+  const services: AppServices = {
+    settings: {
+      presets: [],
+      current: () => current,
+      save: async (patch) => {
+        current = AppSettings.parse({ ...current, ...patch });
+      },
+    },
+  };
+  const info = await environmentAction(services, { name: "environment", args: {} }, scope);
+  assert.deepEqual(Object.keys(info).sort(), [
+    "arch",
+    "os",
+    "parallelism",
+    "preferences",
+    "release",
+    "runtime",
+  ]);
+  const change = { name: "set_preferences", args: { textSize: "large" } } as const;
+  const names = searchActions(
+    { assigned: false, mode: "do", services: new Set(["settings"]) },
+    "偏好",
+  );
+  assert.ok(
+    names.some((a) => a.name === "set_preferences") && !names.some((a) => a.name === "mcp_servers"),
+  );
+  await assert.rejects(
+    environmentAction(services, change, {
+      ...scope,
+      ask: async () => {
+        current.textSize = "small";
+      },
+    }),
+    /已变/,
+  );
+  current = AppSettings.parse({});
+  await environmentAction(services, change, {
+    ...scope,
+    ask: async (c) => {
+      assert.ok(c.external);
+      assert.match(c.detail, /文字大小/);
+    },
+  });
+  assert.equal(current.textSize, "large");
+});
 test("定时新建继承权限，改时间保留原 AI、条件、模板、固定任务与其他设置", async (t) => {
   const f = await scheduleFixture(t);
   let folder = "original";

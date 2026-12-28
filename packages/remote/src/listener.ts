@@ -77,13 +77,15 @@ export async function listen(
   dispatch: (input: unknown, controller: AbortController) => Promise<RemoteReply>,
   seen: () => void,
   identity?: HomeIdentity,
+  computerIdentity?: HomeIdentity,
 ) {
   const files = await assets(webDir);
   const origin = new URL(route.origin);
   if (origin.protocol === "http:" && !identity && route.address !== "127.0.0.1")
     failure("missing_identity");
   const receive = identity ? encryptedHost(identity, dispatch) : dispatch;
-  const wireLimit = identity ? Math.ceil(((maxBytes + 16) * 4) / 3) + 256 : maxBytes;
+  const sealed = computerIdentity && encryptedHost(computerIdentity, dispatch);
+  const wireLimit = identity || sealed ? Math.ceil(((maxBytes + 16) * 4) / 3) + 256 : maxBytes;
   const accept = limit();
   const probe = `/ready/${randomUUID()}`;
   let active = false;
@@ -158,9 +160,18 @@ export async function listen(
     try {
       raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     } catch {
+      if (!identity && size > maxBytes) return tooLarge();
       return reply(res, 400, { type: "error", code: "invalid" });
     }
-    const result = await receive(raw, controller);
+    const computer =
+      sealed &&
+      raw &&
+      typeof raw === "object" &&
+      "type" in raw &&
+      (raw.type === "open" || raw.type === "sealed");
+    if (!computer && !identity && size > maxBytes) return tooLarge();
+    const result =
+      computer && sealed ? await sealed(raw, controller) : await receive(raw, controller);
     if (active && !signal.aborted) reply(res, 200, result);
   }
   function serve(req: IncomingMessage, res: ServerResponse) {

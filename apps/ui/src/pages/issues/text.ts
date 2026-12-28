@@ -144,7 +144,15 @@ export const issueText = {
     { name: "提出需求", title: "", body: "想解决什么问题？\n\n希望怎么做？" },
   ],
 };
-export const platform = { github: "GitHub", linear: "Linear", jira: "Jira" };
+export const platform = {
+  gitlab: "GitLab",
+  gitea: "Gitea",
+  forgejo: "Forgejo",
+  azure: "Azure DevOps",
+  github: "GitHub",
+  linear: "Linear",
+  jira: "Jira",
+};
 export const storageLabel = {
   encrypted: "系统加密",
   memory: "仅本次运行",

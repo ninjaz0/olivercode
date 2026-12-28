@@ -4,12 +4,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { type TestContext, test } from "node:test";
 import {
   AppSettings,
   EngineRequest,
   FlowsApi,
   ManagedPolicy,
+  OutsideApi,
   type Response,
 } from "@olivercode/contracts";
 import { fixture, gitPath } from "../../../packages/engine/test/fixture.ts";
@@ -137,6 +139,57 @@ test("桌面和命令行联调模拟转接器，管道输入、中文空格路�
   assert.equal(result.code, 0, result.err);
   assert.equal(result.out, "写好了。");
   assert.match(await readFile(join(dir, "模拟结果.txt"), "utf8"), /已完成/);
+  const invite = OutsideApi.methods.invite.output.parse(
+    await backend.dispatch({ service: "outside", method: "invite", input: { name: "本机编辑器" } }),
+  );
+  const mcp = spawn(process.execPath, [resolve(import.meta.dirname, "../src/index.ts"), "mcp"], {
+    cwd: dir,
+    env: {
+      ...process.env,
+      ...JSON.parse(invite.config).mcpServers.olivercode.env,
+      OLIVERCODE_DEV_PROFILE: name,
+    },
+  });
+  const closed = new Promise((resolve) => mcp.once("close", resolve));
+  cleanup.defer(async () => {
+    if (mcp.exitCode === null) mcp.kill();
+    await closed;
+  });
+  const lines = createInterface({ input: mcp.stdout })[Symbol.asyncIterator]();
+  let id = 0;
+  const rpc = async (method: string, params: object) => {
+    mcp.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params })}\n`);
+    const line = await lines.next();
+    assert.ok(!line.done);
+    const msg = JSON.parse(line.value);
+    assert.equal(msg.id, id);
+    return msg;
+  };
+  assert.equal(
+    (await rpc("initialize", { protocolVersion: "2025-11-25", clientInfo: { name: "editor" } }))
+      .result.serverInfo.name,
+    "olivercode",
+  );
+  await backend.dispatch({
+    service: "outside",
+    method: "decide",
+    input: { id: invite.id, projectDir: dir, days: 1, permission: "operate" },
+  });
+  assert.equal((await rpc("tools/list", {})).result.tools.length, 7);
+  const read = await rpc("tools/call", { name: "read_task", arguments: { taskId } });
+  assert.match(JSON.stringify(read.result.structuredContent), /写好了/);
+  const started = await rpc("tools/call", {
+    name: "send_message",
+    arguments: { taskId, text: "检查进度", requestId: "more" },
+  });
+  assert.equal(started.result.structuredContent.taskId, taskId);
+  const blocked = await rpc("tools/call", { name: "wait_task", arguments: { taskId } });
+  assert.equal(blocked.result.structuredContent.needsUser, true);
+  await rpc("tools/call", { name: "stop_task", arguments: { taskId, requestId: "stop" } });
+  await backend.dispatch({ service: "outside", method: "revoke", input: { id: invite.id } });
+  assert.ok((await rpc("tools/list", {})).error);
+  mcp.stdin.end();
+  assert.equal(await closed, 0);
   const backup = await execute(root, "backup", "create", "--json");
   assert.equal(backup.code, 0, backup.out);
   assert.ok(

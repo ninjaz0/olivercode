@@ -1,6 +1,6 @@
 import type { ConnectApi, Service } from "@olivercode/contracts";
 import { memoryVault, type Vault } from "../../setup/src/secrets.ts";
-import { applications } from "./apps.ts";
+import { type Archive, applications } from "./apps.ts";
 import type { Machine } from "./config.ts";
 import { discover } from "./discover.ts";
 import { gateway, type Provider } from "./gateway.ts";
@@ -12,6 +12,7 @@ import { plans, storage } from "./store.ts";
 
 interface Options extends Machine {
   resolve: Resolve;
+  archive?: Archive;
   vault?: Vault;
 }
 
@@ -19,7 +20,7 @@ export async function createConnect(
   options: Options,
 ): Promise<Service<typeof ConnectApi> & { gateway: Provider }> {
   const db = await storage(options, options.vault ?? memoryVault());
-  const apps = applications();
+  const apps = applications(options.archive);
   const retire = (id: string) => {
     sessions.retire(id);
     apps.retire(id);
@@ -39,9 +40,11 @@ export async function createConnect(
       discover: () => discover(options.system.homeDir),
       login: auth.login,
       logout: auth.logout,
-      showApp: async (input) => {
+      showApp: apps.showApp,
+      appLive: apps.appLive,
+      appAction: async (input) => {
         await options.resolve({ taskId: input.taskId });
-        return apps.showApp(input);
+        return apps.appAction(input);
       },
     },
     subscribe: (listener) => db.subscribe(() => listener({ type: "changed" })),

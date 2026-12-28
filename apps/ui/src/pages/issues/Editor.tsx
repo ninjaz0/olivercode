@@ -88,6 +88,9 @@ function Form({
   select,
   catalog,
 }: { scope: IssueScope; catalog: IssueCatalog } & Props) {
+  const caps = status.connections.find(
+    (c) => c.tracker === scope.tracker && c.account === scope.account && c.host === scope.host,
+  )?.capabilities;
   const dirs = projectsFor(status, scope);
   const [projectDir, setDir] = useState(dirs[0] ?? "");
   const [change, setChange] = useState<IssueChange>();
@@ -185,40 +188,43 @@ function Form({
         />
       </Field>
       {(draft.format || detail?.warnings.includes("format")) && <p>{warning.format}</p>}
-      <Choices
-        options={catalog.labels}
-        current={detail?.labels ?? []}
-        selected={draft.labels}
-        update={(labels) => patch({ labels })}
-        label={t.labels}
-      />
-      {scope.tracker === "github" ? (
+      {caps?.labels && (
         <Choices
-          options={catalog.assignees}
-          current={detail?.assignees ?? []}
-          selected={draft.assignees}
-          update={(assignees) => patch({ assignees })}
-          label={t.assignees}
+          options={catalog.labels}
+          current={detail?.labels ?? []}
+          selected={draft.labels}
+          update={(labels) => patch({ labels })}
+          label={t.labels}
         />
-      ) : (
-        <Field label={t.assignees}>
-          <select
-            value={draft.assignees[0] ?? ""}
-            onChange={(e) => patch({ assignees: e.target.value ? [e.target.value] : [] })}
-          >
-            <option value="">{t.none}</option>
-            {[
-              ...new Map(
-                [...catalog.assignees, ...(detail?.assignees ?? [])].map((a) => [a.id, a]),
-              ).values(),
-            ].map((o) => (
-              <option key={o.id} value={o.id}>
-                {o.name}
-              </option>
-            ))}
-          </select>
-        </Field>
       )}
+      {caps?.assignees &&
+        (scope.tracker === "github" ? (
+          <Choices
+            options={catalog.assignees}
+            current={detail?.assignees ?? []}
+            selected={draft.assignees}
+            update={(assignees) => patch({ assignees })}
+            label={t.assignees}
+          />
+        ) : (
+          <Field label={t.assignees}>
+            <select
+              value={draft.assignees[0] ?? ""}
+              onChange={(e) => patch({ assignees: e.target.value ? [e.target.value] : [] })}
+            >
+              <option value="">{t.none}</option>
+              {[
+                ...new Map(
+                  [...catalog.assignees, ...(detail?.assignees ?? [])].map((a) => [a.id, a]),
+                ).values(),
+              ].map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+        ))}
       <Buttons
         busy={false}
         close={close}
@@ -251,11 +257,21 @@ export function Editor(props: Props) {
   const { issues } = useClient();
   const { initial, status, close } = props;
   const [detail] = useState(props.detail);
-  const choices = scopes(status).filter((s) => projectsFor(status, s).length);
+  const choices = scopes(status).filter(
+    (s) =>
+      projectsFor(status, s).length &&
+      status.connections.some(
+        (c) =>
+          c.tracker === s.tracker &&
+          c.account === s.account &&
+          c.host === s.host &&
+          c.capabilities.create,
+      ),
+  );
   const [scope, set] = useState<IssueScope | undefined>(
     detail
       ? scopeOf(detail.ref)
-      : initial && projectsFor(status, initial).length
+      : initial && choices.some((c) => issueId(c) === issueId(initial))
         ? scopeOf(initial)
         : choices.length === 1
           ? choices[0]

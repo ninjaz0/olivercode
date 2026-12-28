@@ -10,10 +10,16 @@ export * from "./connect.ts";
 export * from "./context.ts";
 
 import { DraftExchange, DraftResult } from "./drafts.ts";
+import { Transfer } from "./transfer.ts";
+
+export * from "./transfer.ts";
+
 import { ScheduledDelivery } from "./schedules.ts";
 
 export * from "./app.ts";
 export * from "./appearance.ts";
+export * from "./balances.ts";
+export * from "./computers.ts";
 export * from "./delegates.ts";
 export * from "./drafts.ts";
 export * from "./files.ts";
@@ -24,6 +30,7 @@ export * from "./git.ts";
 export * from "./health.ts";
 export * from "./issues.ts";
 export * from "./local.ts";
+export * from "./outside.ts";
 export * from "./project-settings.ts";
 export * from "./remote.ts";
 export * from "./render.ts";
@@ -221,6 +228,7 @@ export const ToolDetails = z.object({
 });
 export type ToolDetails = z.infer<typeof ToolDetails>;
 export const Approval = z.object({
+  desktopOnly: z.boolean().optional(),
   ...request,
   ...ToolDetails.shape,
   // The local gateway can show the entire 24 KiB request. Other tool details keep their own cap.
@@ -274,6 +282,7 @@ export const Entry = z.discriminatedUnion("kind", [
     messageId: id.optional(),
     background: z.boolean().optional(),
     scheduleRunId: id.optional(),
+    sentByApp: id.optional(),
     visual: Visual.optional(),
     appRef: z.uuid().optional(),
     attachments,
@@ -371,6 +380,7 @@ export type TurnMode = z.infer<typeof TurnMode>;
 // for size or time. Other errors still fail the turn.
 const BackupSkipped = z.enum(["user", "timeout", "too_large", "repeated"]);
 export const Turn = z.object({
+  outsideRequest: id.optional(),
   ...identity,
   mode: TurnMode.default("do"),
   // Which round of the task's goal this turn was. Absent for turns the user started.
@@ -484,6 +494,21 @@ export const ProjectAdvice = z.object({
   place: z.enum(["folder", "copy"]).optional(),
 });
 export type ProjectAdvice = z.infer<typeof ProjectAdvice>;
+export const RepositoryChoice = z.strictObject({ root: id, base: id.optional() });
+export const RepositorySet = z.strictObject({
+  selected: z.array(RepositoryChoice).max(128),
+  shared: z.boolean(),
+});
+export type RepositorySet = z.infer<typeof RepositorySet>;
+export const ProjectRepository = z.object({
+  root: id,
+  path: z.string(),
+  current: id.optional(),
+  branches: z.array(id),
+  unavailable: z.boolean().optional(),
+  external: z.boolean().optional(),
+});
+export type ProjectRepository = z.infer<typeof ProjectRepository>;
 export const Workspace = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("folder") }),
   z.object({
@@ -495,6 +520,9 @@ export const Workspace = z.discriminatedUnion("kind", [
     base: id.optional(),
     // Top-level names left out because Git ignores them, such as node_modules.
     leftOut: z.array(id).default([]),
+    // A cancelled repository attachment may have been edited during the interruption.
+    recoveredRepositories: z.array(id).optional(),
+    repositories: z.array(ProjectRepository).optional(),
     // Set after put_back, cleared when the copy changes again or the put back is undone.
     putBackAt: time.optional(),
     lastPutBack: PutBackRecord.optional(),
@@ -503,6 +531,7 @@ export const Workspace = z.discriminatedUnion("kind", [
 ]);
 export type Workspace = z.infer<typeof Workspace>;
 export const Task = z.object({
+  createdByApp: id.optional(),
   taskId: id,
   projectDir: id,
   title: z.string().default(""),
@@ -599,6 +628,20 @@ export const Task = z.object({
   // Started by a schedule.
   scheduleId: id.optional(),
   forkedFrom: id.optional(),
+  peerJobs: z
+    .array(
+      z.object({
+        hostId: z.uuid(),
+        deviceId: z.uuid(),
+        commandId: z.uuid(),
+        taskId: id,
+        turnId: id,
+      }),
+    )
+    .optional(),
+  moveProposal: z.object({ hostId: z.uuid(), deviceId: z.uuid(), name: id, turnId: id }).optional(),
+  transfer: Transfer.optional(),
+  peerDevice: z.uuid().optional(),
   // The last turn had nothing worth telling. No notification and no unread mark.
   nothingToReport: z.boolean().optional(),
 });
@@ -663,6 +706,7 @@ export const Command = z.discriminatedUnion("type", [
           .string()
           .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
           .optional(),
+        repositories: RepositorySet.optional(),
         fromTaskId: id.optional(),
         setupPlanId: z.uuid().optional(),
         draftId: z.uuid().optional(),
@@ -745,6 +789,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("ask_side"),
+    modelId: id.optional(),
     newTaskId: id,
     text,
     // The part of an answer the user selected.
@@ -772,6 +817,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("put_back"),
+    repository: id.optional(),
     pick: z.strictObject({ batchId: id, peers: z.array(PickPeer).min(1) }).optional(),
     paths: z.array(id).min(1).optional(),
     overwrite: z.array(id).optional(),
@@ -779,6 +825,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("undo_put_back"),
+    repository: id.optional(),
     putBackId: id.optional(),
     overwrite: z.array(id).optional(),
   }),
@@ -787,6 +834,12 @@ export const Command = z.discriminatedUnion("type", [
     type: z.literal("restore_copy"),
     version: id,
     fresh: z.boolean().optional(),
+  }),
+  z.strictObject({
+    ...taskCommand,
+    type: z.literal("attach_repo"),
+    projectDir: id,
+    base: id.optional(),
   }),
   z.strictObject({ ...taskCommand, type: z.literal("clean_copy_cache"), version: id }),
   z.strictObject({
@@ -882,6 +935,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...command,
     type: z.literal("save_project"),
+    repositories: RepositorySet.nullable().optional(),
     projectDir: id,
     displayName: text.max(150).nullable().optional(),
     expectedVersion: id.optional(),
@@ -948,9 +1002,14 @@ export const Query = z.discriminatedUnion("type", [
   // What put_back would do now, in the original folder.
   z.strictObject({ type: z.literal("restore_copy_preview"), taskId: id }),
   z.strictObject({ type: z.literal("project_advice"), projectDir: id }),
-  z.strictObject({ type: z.literal("put_back_preview"), taskId: id }),
+  z.strictObject({ type: z.literal("put_back_preview"), taskId: id, repository: id.optional() }),
   z.strictObject({ type: z.literal("copies") }),
   // Whether a folder can be copied, and the Git branches a copy can start from.
+  z.strictObject({
+    type: z.literal("project_repos"),
+    projectDir: id,
+    details: z.boolean().optional(),
+  }),
   z.strictObject({ type: z.literal("copy_options"), projectDir: id }),
   z.strictObject({
     type: z.literal("conversation"),
@@ -1060,6 +1119,7 @@ export type EngineQuery = z.infer<typeof EngineQuery>;
 export const EngineRequest = z.union([EngineCommand, EngineQuery, DraftExchange]);
 export type EngineRequest = z.infer<typeof EngineRequest>;
 export const Receipt = z.object({
+  turnId: id.optional(),
   type: z.literal("receipt"),
   commandId: id,
   status: z.enum(["accepted", "done", "conflict", "failed", "interrupted"]),
@@ -1160,6 +1220,7 @@ export const CopyInfo = z.object({
 export type CopyInfo = z.infer<typeof CopyInfo>;
 const agent = { status: AgentStatus, quota: Quota };
 const project = {
+  repositories: RepositorySet.optional(),
   projectDir: id,
   displayName: text.max(150).optional(),
   trusted: z.boolean(),
@@ -1310,6 +1371,12 @@ export const Response = z.discriminatedUnion("type", [
   z.object({ type: z.literal("restore_copy_preview"), ...CopyRestore.shape }),
   z.object({ type: z.literal("project_advice"), advice: ProjectAdvice.optional() }),
   z.object({ type: z.literal("copies"), copies: z.array(CopyInfo) }),
+  z.object({
+    type: z.literal("project_repos"),
+    repositories: z.array(ProjectRepository),
+    suggestions: z.array(id),
+    selection: RepositorySet.optional(),
+  }),
   z.object({
     type: z.literal("copy_options"),
     available: z.boolean(),

@@ -1,0 +1,37 @@
+.oc-widget {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  padding: 8px;
+  border-radius: 18px;
+  background: var(--raise);
+  color: var(--ink);
+  overflow: hidden;
+}
+.oc-widget > .f {
+  gap: 10px;
+  padding: 4px 8px 10px;
+}
+.oc-widget iframe {
+  display: block;
+  border: 0;
+  border-radius: 12px;
+  width: 100%;
+  height: 285px;
+}
+.oc-widget iframe[inert] {
+  pointer-events: none;
+}
+.oc-widget:popover-open {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  margin: 0;
+  padding: 40px 16px 16px;
+  border: 0;
+  border-radius: 0;
+  box-sizing: border-box;
+}
+.oc-widget:popover-open iframe {
+  height: calc(100% - 50px);
+}

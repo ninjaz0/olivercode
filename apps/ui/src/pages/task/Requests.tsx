@@ -197,7 +197,7 @@ export function ApprovalCard({ task, approval }: { task: Task; approval: Approva
   );
 }
 
-function QuestionField({
+export function QuestionField({
   field: f,
   value,
   invalid,

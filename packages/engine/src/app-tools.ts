@@ -23,6 +23,7 @@ import {
   appearanceAction,
   appPermission,
   available,
+  environmentAction,
   fingerprint,
   flowAction,
   issuesAction,
@@ -34,6 +35,7 @@ import {
   pullsAction,
   refuse,
   resolveApp,
+  searchActions,
   stale,
   TaskApprovals,
   timerAction,
@@ -41,6 +43,7 @@ import {
   waitBackground,
 } from "@olivercode/mcp";
 import { validPath } from "@olivercode/snapshots";
+import { computerAction } from "./app-computers.ts";
 import type { Notice } from "./delegates.ts";
 import { projectIdentity } from "./grants.ts";
 import { saveHistory } from "./history.ts";
@@ -129,6 +132,10 @@ export class AppTools {
   readonly approvals = new TaskApprovals();
   private readonly ledger: Ledger;
   private readonly hooks: Hooks;
+  private readonly prepared = new Map<
+    string,
+    { turn: string; files: Map<string, { file: string; stamp: string }> }
+  >();
   private readonly jobs = new Map<
     string,
     { turn: string; results: Map<string, Promise<unknown>> }
@@ -145,6 +152,7 @@ export class AppTools {
   forget(id: string) {
     this.approvals.forget(id);
     this.jobs.delete(id);
+    this.prepared.delete(id);
     for (const [key, { parent }] of this.waits) if (parent.taskId === id) this.waits.delete(key);
   }
   projectUntrusted(dir: string) {
@@ -170,6 +178,7 @@ export class AppTools {
     return this.db.get("turns", task.turnId)?.plan.noticeOrigin ?? task.turnId;
   }
   finished(task: Task) {
+    this.prepared.delete(task.taskId);
     this.jobs.delete(task.taskId);
     if (task.state !== "completed") this.approvals.forget(task.taskId);
     for (const [key, { parent, target, projectStamp }] of this.waits) {
@@ -350,6 +359,8 @@ export class AppTools {
             }
           }
         }
+        if (call.name === "tool_search")
+          return listPage(searchActions(ctx, call.args.query), call.args.offset);
         const result = await this.perform(call, scope, services, projectDir, projectStamp);
         guard(
           call.name === "configure_task" && call.args.taskId === taskId
@@ -416,6 +427,107 @@ export class AppTools {
       return r;
     };
     switch (call.name) {
+      case "list_computers":
+      case "computer_projects":
+      case "computer_progress":
+      case "dispatch_task":
+      case "propose_move":
+        return computerAction(call, scope, available(services.computers), this.ledger);
+      case "environment":
+      case "set_preferences":
+      case "mcp_servers":
+      case "mcp_server_update":
+        return environmentAction(services, call, scope);
+      case "feedback": {
+        const draft = `${call.args.title}\n\n${call.args.body}`;
+        await ask({ title: "在当前对话保存反馈草稿，不发送", detail: draft, external: true });
+        guard();
+        this.message(
+          task,
+          `反馈草稿 · 确认后可复制到「设置 → 关于 → 反馈问题」\n\n${draft
+            .split("\n")
+            .map((line) => `    ${line}`)
+            .join("\n")}`,
+        );
+        return { draft: true, submitted: false };
+      }
+      case "attachment_prepare_upload": {
+        const file = call.args.file.replaceAll("\\", "/");
+        const stamp = await checkFile(task.workDir, file);
+        guard();
+        let group = this.prepared.get(taskId);
+        if (group?.turn !== task.turnId) {
+          group = { turn: task.turnId, files: new Map() };
+          this.prepared.set(taskId, group);
+        }
+        for (const [attachmentId, item] of group.files)
+          if (item.file === file && item.stamp === stamp) return { attachmentId };
+        const attachmentId = randomUUID();
+        group.files.set(attachmentId, { file, stamp });
+        return { attachmentId };
+      }
+      case "attachment_discard": {
+        const group = this.prepared.get(taskId);
+        if (group?.turn === task.turnId) group.files.delete(call.args.attachmentId);
+        return { discarded: true };
+      }
+      case "send_attachments": {
+        const a = call.args;
+        const t = target(a.taskId);
+        if (t.taskId === taskId || t.workDir !== task.workDir)
+          refuse("请选择同一工作文件夹中的另一项任务。");
+        appPermission(task.permission, t.permission);
+        const group = this.prepared.get(taskId);
+        const lookup = () => {
+          if (a.files)
+            return a.files.map((file) => ({ file: file.replaceAll("\\", "/"), stamp: undefined }));
+          return (a.attachmentIds ?? []).map((id) => {
+            const item = group?.turn === task.turnId && group.files.get(id);
+            if (!item) refuse("附件已失效，请在本轮重新选择。");
+            return item;
+          });
+        };
+        const inspect = async () => {
+          const items = lookup();
+          const checked = [];
+          for (const { file, stamp } of items) {
+            const now = await checkFile(task.workDir, file);
+            if (stamp && now !== stamp) refuse("附件已变化，请重新选择。");
+            checked.push({ file, stamp: now });
+          }
+          check(t);
+          return checked;
+        };
+        const files = await inspect();
+        await ask({
+          title: "带附件发给另一任务",
+          external: true,
+          detail: [
+            `${t.title} · ${t.agentId}`,
+            t.workDir,
+            a.text,
+            ...files.map((f) => `附件 · ${f.file}`),
+            "接收任务会按文件路径读取当时的内容，可能使用额度",
+          ].join("\n"),
+        });
+        if (fingerprint(files) !== fingerprint(await inspect())) refuse(stale);
+        check(t);
+        lookup();
+        const queueId = randomUUID();
+        const sending = command({
+          type: "enqueue",
+          taskId: t.taskId,
+          targetTurnId: t.turnId,
+          queueId,
+          commandId: randomUUID(),
+          when: "next_turn",
+          text: appMessage + a.text,
+          attachments: files.map(({ file }) => ({ type: "file", path: file })),
+        });
+        for (const id of a.attachmentIds ?? []) group?.files.delete(id);
+        await sending;
+        return { queueId };
+      }
       case "list_tasks":
         return listPage(
           this.db

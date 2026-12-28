@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type {
+  AutomationScope,
   SecretReference,
   SecretRequest,
   SecretsApi,
@@ -7,6 +8,7 @@ import type {
   Task,
 } from "@olivercode/contracts";
 import { ServiceError } from "@olivercode/contracts";
+import { projectIdentity } from "./grants.ts";
 import type { Ledger } from "./ledger.ts";
 import { SecretFiles } from "./secret-files.ts";
 import { active } from "./state.ts";
@@ -15,7 +17,21 @@ export type SecretUse = Pick<SecretRequest, "taskId" | "turnId" | "service" | "p
   Pick<Task, "agentId" | "projectDir">;
 type Material = { bytes: Uint8Array; invalidated?: AbortSignal };
 export type ResolveSecret = (reference: SecretReference, signal: AbortSignal) => Promise<Material>;
+export interface SecretAutomation {
+  target(
+    task: Task,
+    commandId: string,
+  ): Promise<Pick<AutomationScope, "kind" | "title" | "id" | "version"> | undefined>;
+  automatic(scope: AutomationScope, signal: AbortSignal): Promise<Material | undefined>;
+  authorize(
+    scope: AutomationScope,
+    reference: SecretReference,
+    valid: () => boolean,
+  ): Promise<string>;
+  revoke(input: { grantId: string }): Promise<unknown>;
+}
 type Pending = {
+  scope?: AutomationScope;
   request: SecretRequest;
   valid: () => boolean;
   reading?: AbortController;
@@ -31,7 +47,9 @@ export class Secrets implements Service<typeof SecretsApi> {
   private readonly held = new Set<Held>();
   private readonly files = new SecretFiles();
   private readonly resolve?: ResolveSecret;
-  constructor(ledger: Ledger, resolve?: ResolveSecret) {
+  private readonly automation?: SecretAutomation;
+  constructor(ledger: Ledger, resolve?: ResolveSecret, automation?: SecretAutomation) {
+    this.automation = automation;
     this.resolve = resolve;
     this.ledger = ledger;
   }
@@ -56,16 +74,32 @@ export class Secrets implements Service<typeof SecretsApi> {
       const control = new AbortController();
       entry.reading = control;
       let material: Material | undefined;
+      let grantId: string | undefined;
       try {
         material = await this.resolve(input.reference, control.signal);
         // Unlock can outlive the card, its request, or even the entire task.
         if (this.ticket(input) !== entry || control.signal.aborted) throw expired();
         if (material.invalidated?.aborted) throw new ServiceError("vault_removed");
         if (!material.bytes.length) throw new ServiceError("vault_unavailable");
+        if (input.remember) {
+          if (!entry.scope || !this.automation) throw expired();
+          grantId = await this.automation.authorize(
+            entry.scope,
+            input.reference,
+            () => this.ticket(input) === entry && !control.signal.aborted,
+          );
+          if (
+            this.ticket(input) !== entry ||
+            control.signal.aborted ||
+            material.invalidated?.aborted
+          )
+            throw expired();
+        }
         entry.complete(material);
         material = undefined;
         return { ok: true };
       } catch (error) {
+        if (grantId) await this.automation?.revoke({ grantId }).catch(() => {});
         if (control.signal.aborted) throw expired();
         if (
           error instanceof ServiceError &&
@@ -103,6 +137,27 @@ export class Secrets implements Service<typeof SecretsApi> {
     }
     return pending;
   }
+  private async dispatch(task: Task, scope: SecretUse): Promise<AutomationScope | undefined> {
+    const { plan, turn } = this.ledger.turn(scope.taskId, scope.turnId);
+    if (turn.outsideRequest || !plan.commandId || !this.automation) return;
+    const target = await this.automation.target(task, plan.commandId);
+    if (!target) return;
+    const { agentId, projectDir, field, service, purpose } = scope;
+    return {
+      ...target,
+      version: JSON.stringify([
+        target.version,
+        projectIdentity(projectDir),
+        task.permission,
+        task.modelId,
+      ]),
+      agentId,
+      projectDir,
+      field,
+      service,
+      purpose,
+    };
+  }
   // `conceal` hears the value once, so later output of the program can be masked.
   request(
     scope: SecretUse,
@@ -123,6 +178,7 @@ export class Secrets implements Service<typeof SecretsApi> {
       expiresAt: Date.now() + 300000,
     };
     return new Promise<SecretFile>((resolve, reject) => {
+      let shown = false;
       const cancel = () => complete();
       const timer = setTimeout(cancel, 300000).unref();
       const complete = (source?: Material) => {
@@ -137,17 +193,28 @@ export class Secrets implements Service<typeof SecretsApi> {
         clearTimeout(timer);
         try {
           const current = this.ledger.task(taskId);
-          if (current.secret?.requestId !== request.requestId || !active(current.state))
+          if (
+            (shown && current.secret?.requestId !== request.requestId) ||
+            current.turnId !== turnId ||
+            !active(current.state)
+          )
             throw expired();
-          this.ledger.db.transaction(() => {
-            current.secret = undefined;
-            this.ledger.refreshWaiting(current);
-          });
+          if (shown)
+            this.ledger.db.transaction(() => {
+              current.secret = undefined;
+              this.ledger.refreshWaiting(current);
+            });
           if (!source) {
             reject(expired());
             return;
           }
-          if (!valid() || signal.aborted || Date.now() >= request.expiresAt) throw expired();
+          if (
+            !valid() ||
+            signal.aborted ||
+            source.invalidated?.aborted ||
+            Date.now() >= request.expiresAt
+          )
+            throw expired();
           const { bytes, invalidated } = source;
           const text = Buffer.from(bytes).toString("utf8");
           conceal?.(text);
@@ -180,16 +247,44 @@ export class Secrets implements Service<typeof SecretsApi> {
           if (source) throw expired();
         }
       };
-      this.pending.set(taskId, { request, complete, valid });
+      const pending: Pending = { request, complete, valid };
+      this.pending.set(taskId, pending);
       signal.addEventListener("abort", cancel, { once: true });
-      try {
+      const begin = async () => {
+        if (this.automation && (task.scheduleId || task.flowRunId)) {
+          const context = await this.dispatch(task, scope).catch(() => undefined);
+          if (context && valid() && this.pending.get(taskId) === pending) {
+            const control = new AbortController();
+            pending.reading = control;
+            const result = await this.automation
+              .automatic(context, control.signal)
+              .catch(() => undefined);
+            pending.reading = undefined;
+            if (result) {
+              const current = await this.dispatch(task, scope).catch(() => undefined);
+              if (
+                current &&
+                current.id === context.id &&
+                current.version === context.version &&
+                !result.invalidated?.aborted
+              )
+                return complete(result);
+              result.bytes.fill(0);
+            }
+            pending.scope = context;
+            request.automation = context.title;
+          }
+        }
+        if (this.pending.get(taskId) !== pending) return;
+        if (!valid() || signal.aborted) return cancel();
+        const current = this.ledger.task(taskId);
         this.ledger.db.transaction(() => {
-          task.secret = request;
-          this.ledger.refreshWaiting(task);
+          current.secret = request;
+          this.ledger.refreshWaiting(current);
         });
-      } catch {
-        cancel();
-      }
+        shown = true;
+      };
+      void begin().catch(cancel);
     });
   }
   revoke(taskId: string) {

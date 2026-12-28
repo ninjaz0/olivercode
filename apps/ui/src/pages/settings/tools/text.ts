@@ -1,4 +1,12 @@
 import type { ConnectServer, ConnectSwitch } from "@olivercode/contracts";
+export const appText = {
+  active: "可交互",
+  readOnly: "已结束 · 只读",
+  expand: "全屏",
+  collapse: "退出全屏",
+  allow: "允许本次",
+  approve: (tool: string) => `允许调用 ${tool}？`,
+};
 export const w = {
   title: "外接工具和技能",
   scope: "应用范围",
@@ -149,4 +157,49 @@ export const errors: Record<string, string> = {
   plan_expired: "内容有变化或已过期，请重新核对。",
   connect_review: w.changed,
   invalid_request: "请检查名称、网址和其他必填项。",
+};
+
+export const outsideText = {
+  title: "让别的 AI 用",
+  add: "连接应用",
+  create: "生成配置",
+  copy: "复制配置",
+  copied: "已复制配置",
+  config: "本机 MCP 配置",
+  private: "把这份配置粘到该应用的 MCP 设置里。它含有连接凭据，请勿发给 AI 或与别的应用共用。",
+  name: "应用名称",
+  hint: "例如 本机编辑器",
+  scope: "允许的操作",
+  read: "只看任务",
+  operate: "能操作任务",
+  days: "有效期",
+  duration: (n: number) => `${n} 天`,
+  allow: "允许连接",
+  all: "所有信任的项目",
+  change: "修改",
+  renew: "保存",
+  deny: "拒绝",
+  revoke: "撤销",
+  history: "查看使用记录",
+  disabled: "组织已停用",
+  expired: "已过期",
+  wait: "等你确认",
+  new: "等待连接",
+  until: (at: string) => `${at} 到期`,
+  request: (name: string) => `${name} 想连接 OliverCode`,
+  identity: (client: string) => `对方自报名称为「${client}」。请确认是你刚配置的应用。`,
+  readHint: "可以查看所选项目里的任务、对话和结果。",
+  operateHint:
+    "可以查看所选项目的对话、开任务、发消息和停止任务。会使用你的 AI 额度，每次操作仍需按任务权限确认。",
+  noProject: "请先打开并信任一个项目，再连接应用。",
+  failed: "无法连接，请检查应用名称、项目和有效期后再试。",
+  actions: {
+    list_tasks: "查看列表",
+    read_task: "读取对话",
+    start_task: "开任务",
+    send_message: "发消息",
+    stop_task: "停止任务",
+    get_result: "查结果",
+    wait_task: "等待任务",
+  } as Record<string, string>,
 };

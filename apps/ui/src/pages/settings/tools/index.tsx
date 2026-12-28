@@ -17,6 +17,7 @@ import { row, Select, toggle } from "../Controls.tsx";
 import { baseName } from "../operations.ts";
 import { Editor } from "./Editor.tsx";
 import { type Key, keyOf, type Manage, scopeFor, useManage } from "./model.ts";
+import { OutsideSettings } from "./Outside.tsx";
 import { ServerDetails, ServerRow } from "./Server.tsx";
 import { Switch } from "./Switch.tsx";
 import { builtinNames, w } from "./text.ts";
@@ -67,6 +68,7 @@ export function ConnectSettings() {
           />
         )}
       </div>
+      <OutsideSettings />
       <Content key={JSON.stringify([context, task?.workDir, task?.agentId])} context={context} />
     </>
   );

@@ -47,7 +47,8 @@ export async function household(t: TestContext, webDir?: string) {
     (route, port, ...args) => {
       assert.equal(route.address, network.address);
       assert.ok(!route.tls);
-      assert.ok(args.at(-1));
+      // The home channel key. A plain page on this route would have none.
+      assert.ok(args[3]);
       return listen({ ...route, origin, address: "127.0.0.1" }, port, ...args);
     },
   );

@@ -145,7 +145,13 @@ export function fixture() {
     githubAvailable: true,
     open(input) {
       const conn =
-        conns.get(input.tracker === "github" ? input.account : input.secret) ?? fail("not_found");
+        conns.get(
+          input.tracker === "github"
+            ? input.account
+            : "siteId" in input
+              ? input.siteId
+              : input.secret,
+        ) ?? fail("not_found");
       return {
         identify: async () => structuredClone(conn),
         async list(scope) {

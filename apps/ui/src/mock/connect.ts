@@ -225,8 +225,28 @@ export function connectMock(): AppClient["connect"] {
     async expand({ skillId }) {
       return { text: `使用「${skillId}」整理以下内容。` };
     },
-    async showApp() {
-      return {};
+    async appLive() {
+      return { live: !new URLSearchParams(location.search).has("ended") };
+    },
+    async appAction() {
+      return { text: "已预订", isError: false };
+    },
+    async showApp({ dark }) {
+      const html = `<html lang="zh"><meta charset="utf-8"><style>body{font:15px system-ui;color:CanvasText;background:Canvas;color-scheme:${dark ? "dark" : "light"};margin:24px}button{font:inherit;border-radius:16px;background:Highlight;color:HighlightText;border:0;padding:9px 22px}article{display:flex;align-items:center;justify-content:space-between}svg{width:100%;height:110px;border-radius:12px;background:ButtonFace}</style><svg viewBox="0 0 500 110"><path stroke="GrayText" d="M0 60L180 60L315 18L500 18M62 0V110M350 0L395 110M176 0L176 110" fill="none" stroke-width="8" opacity=".26"/><path stroke="Highlight" stroke-width="18" opacity=".35" fill="none" d="M0 87Q200 112 235 78T500 57"/><circle cx="242" cy="39" r="12" fill="Highlight"/></svg><article><div><h3>河畔咖啡</h3><p>靠窗双人座　今天 15:00</p></div><button disabled>订这个</button></article><script>
+      function send(id,method,params){parent.postMessage({jsonrpc:"2.0",id,method,params},"*")}
+      addEventListener("keydown",e=>{if(e.key==="Escape")send(undefined,"ui/notifications/escape")});
+      const btn=document.querySelector("button");
+      onmessage=e=>{if(e.data.id===1){btn.disabled=${new URLSearchParams(location.search).has("ended")};send(undefined,"ui/notifications/initialized")}if(e.data.id===2)btn.textContent=e.data.result?"已预订":"订这个"};
+      btn.onclick=()=>send(2,"tools/call",{name:"reserve",arguments:{店名:"河畔咖啡",人数:2,时间:"15:00"}});
+      send(1,"ui/initialize",{protocolVersion:"2026-01-26"})</script></html>`;
+      return {
+        live: !new URLSearchParams(location.search).has("ended"),
+        url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,
+        tool: "reserve",
+        server: "城市地图",
+        initial: "河畔咖啡",
+        input: "{}",
+      };
     },
   };
 }

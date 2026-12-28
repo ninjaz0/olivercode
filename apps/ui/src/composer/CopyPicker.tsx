@@ -7,8 +7,9 @@ import { useApp } from "../app/store.ts";
 import { Button, Icon, Spinner } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, hasLayer, Popover } from "../kit/overlay.tsx";
 import { Branches } from "../pages/git/Branch.tsx";
+import { RepoLabel, RepositoryPicker, useRepositories } from "../pages/git/Repositories.tsx";
 import { startOnline } from "../pages/git/start.ts";
-import { gitText as git } from "../pages/git/text.ts";
+import { gitText as git, repoText } from "../pages/git/text.ts";
 import { pathKey } from "../pages/settings/operations.ts";
 import { visible } from "../pages/task/schema.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
@@ -26,6 +27,8 @@ export function CopyPicker({
   suggested?: "folder" | "copy";
 }) {
   const client = useClient();
+  const repos = useRepositories(dir);
+  const [manage, setManage] = useState(false);
   const { settings } = useSettings();
   const draft = draftFor(client, undefined, false, groupId);
   const state = useSyncExternalStore(draft.subscribe, draft.get);
@@ -58,6 +61,7 @@ export function CopyPicker({
     (!prefs.naming || prefs.naming === "random") &&
     !state.editing &&
     settings.copies.prepareWhileTyping &&
+    !repos.some((r) => r.path) &&
     options?.available &&
     !!state.text.trim();
   useEffect(() => () => draft.leaveFolder(dir), [dir, draft]);
@@ -159,6 +163,16 @@ export function CopyPicker({
           {label}
           <Icon name="cd" size="xs" />
         </button>
+      )}
+      {repos.some((r) => r.path) && !shared && (
+        <RepoLabel count={repos.length} open={() => setManage(true)} />
+      )}
+      {manage && (
+        <RepositoryPicker
+          projectDir={dir}
+          close={() => setManage(false)}
+          onSave={() => choose("copy")}
+        />
       )}
       {early && prepared && (
         <span className="k3 t12 el" role="status">
@@ -316,6 +330,17 @@ export function CopyPicker({
                   </span>
                   <span className="sp" />
                   {!copy && !shared && <Icon name="check" />}
+                </button>
+                <button
+                  type="button"
+                  className="mi"
+                  onClick={() => {
+                    show(undefined);
+                    setManage(true);
+                  }}
+                >
+                  <Icon name="branch" />
+                  {repoText.title}
                 </button>
                 {!!available.size && (
                   <>

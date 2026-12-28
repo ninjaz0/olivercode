@@ -111,6 +111,29 @@ test("文案服务保存和刷新时只走密钥通道，不回显凭据，也�
   );
 });
 
+test("代码网站连接只走密钥通道，不能在普通调用重放", async () => {
+  const input = {
+    kind: "gitlab",
+    origin: "https://git.example.invalid",
+    owner: "team/sub",
+    name: "store",
+    secret: "fake-site-secret",
+    write: false,
+    issues: false,
+  };
+  const call = { service: "forge", method: "connectSite", input };
+  const m = { type: "secret", id: 1, call };
+  assert.ok(HostMessage.safeParse(m).success);
+  assert.ok(!HostMessage.safeParse({ ...m, type: "call", grants: {} }).success);
+  assert.ok(!HostMessage.safeParse({ ...m, call: { ...call, method: "list" } }).success);
+  assert.deepEqual(
+    await respond(call, async () => {
+      throw new Error(input.secret);
+    }),
+    { ok: false, code: "operation_failed" },
+  );
+});
+
 test("工单连接只走密钥通道，确认只能引用旧计划，事件和失败不带密钥", async () => {
   const input = { tracker: "linear", secret: "fake-issue-sentinel" };
   const call = { service: "issues", method: "connect", input };
@@ -151,6 +174,8 @@ test("the bridge only exposes the contract and checks both directions", async ()
   );
   assert.deepEqual(Object.keys(client).sort(), [
     "appearance",
+    "balances",
+    "computers",
     "connect",
     "delegates",
     "engine",
@@ -161,6 +186,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "health",
     "issues",
     "local",
+    "outside",
     "remote",
     "schedules",
     "secrets",
@@ -439,6 +465,7 @@ test("only subresources of a web preview may use WebSockets, data or blobs", () 
 });
 
 test("远程管理只走私密通道，配对信息不进入事件，不能代选启动程序", () => {
+  assert.ok(secretCall({ service: "computers", method: "connect" }));
   assert.ok(secretCall({ service: "remote", method: "invite" }));
   assert.throws(() =>
     parseEvent({ service: "remote", event: { type: "changed", code: "private" } }),

@@ -730,34 +730,73 @@ export class MockEngine implements EnginePort {
     );
     if (scene === "math")
       seed("math", cafe, "codex", "核对均价", "completed", 15, [], exampleAnswer());
+    if (scene === "toolapp")
+      seed(
+        "toolapp",
+        cafe,
+        "codex",
+        "找一家能订的咖啡店",
+        new URLSearchParams(location.search).has("ended") ? "completed" : "running",
+        3,
+        [],
+        [
+          note("帮我找家下午能订两人座的咖啡店。", "user"),
+          { ...note("河畔咖啡 · 今天下午三点有靠窗双人座"), appRef: crypto.randomUUID() },
+        ],
+      );
     if (scene === "html")
       seed("sales", cafe, "codex", "看看这个月哪些饮品卖得好", "completed", 48, [], sales());
-    const changes = allFiles(doneFiles);
+    const multiRepos =
+      typeof location !== "undefined" && new URLSearchParams(location.search).has("multiRepo");
+    const changes = allFiles(
+      multiRepos
+        ? {
+            "前台/商品卡片.tsx":
+              " const price = product.price;\n-<span>{price}</span>\n+<span>{member ? product.memberPrice : price}</span>",
+            "前台/价格.css": "+.member-price { font-weight: 600; }",
+            "后台/商品.ts": " return {\n   price,\n+  memberPrice: prices.member,\n };",
+            "后台/商品.test.ts": "+expect(product.memberPrice).toBe(18);",
+          }
+        : doneFiles,
+    );
     const done = seed(
       "done",
       cafe,
       "codex",
-      "把价目表换成新版",
+      multiRepos ? "前台和后台都加上会员价" : "把价目表换成新版",
       "completed",
       312,
-      [
-        ["认出图片里的价格", 24],
-        ["把价目写进网页", 110],
-        ["改成手机也能看", 126],
-        ["打开网页检查一遍", 52],
-      ],
-      [
-        {
-          ...note("把价目表换成新版，图在附件里", "user"),
-          attachments: [{ type: "file", path: "图片/价目表.png" }],
-        },
-        operation("image", "图片/价目表.png", 1800, ["图片/价目表.png"]),
-        ...changes.map((f, i) => edit(f, [7400, 5100, 4700, 900][i])),
-        operation("web", "电脑和手机大小都正常", 3200),
-        note(
-          "新版价目表已经放上首页了：\n\n- 5 种饮品的名字和价格都按图片更新了\n- 手机上改成一列显示，不用左右滑\n- 「手冲」图片里没写价格，先写了「请询问」",
-        ),
-      ],
+      multiRepos
+        ? [
+            ["核对商品价格", 24],
+            ["返回会员价", 110],
+            ["更新前台", 126],
+            ["检查两种价格", 52],
+          ]
+        : [
+            ["认出图片里的价格", 24],
+            ["把价目写进网页", 110],
+            ["改成手机也能看", 126],
+            ["打开网页检查一遍", 52],
+          ],
+      multiRepos
+        ? [
+            note("给前台和后台都加上会员价，普通用户还是看原价。", "user"),
+            ...changes.map((f) => edit(f, 900)),
+            note("后台现在会返回会员价。前台识别到会员时显示专享价格，其他人仍然看到原价。"),
+          ]
+        : [
+            {
+              ...note("把价目表换成新版，图在附件里", "user"),
+              attachments: [{ type: "file", path: "图片/价目表.png" }],
+            },
+            operation("image", "图片/价目表.png", 1800, ["图片/价目表.png"]),
+            ...changes.map((f, i) => edit(f, [7400, 5100, 4700, 900][i])),
+            operation("web", "电脑和手机大小都正常", 3200),
+            note(
+              "新版价目表已经放上首页了：\n\n- 5 种饮品的名字和价格都按图片更新了\n- 手机上改成一列显示，不用左右滑\n- 「手冲」图片里没写价格，先写了「请询问」",
+            ),
+          ],
       changes,
       {},
       24,
@@ -893,6 +932,19 @@ export class MockEngine implements EnginePort {
             ...this.copy(cafe, {}, "seed"),
             box: "settled",
           });
+      }
+    }
+    if (multiRepos) {
+      Object.assign(done.task, this.copy(cafe, {}, "seed"));
+      if (done.task.workspace.kind === "copy") {
+        done.task.workspace.method = "files";
+        done.task.workspace.branch = undefined;
+        done.task.workspace.repositories = ["前台", "后台"].map((path) => ({
+          root: `${cafe}/${path}`,
+          path,
+          current: "main",
+          branches: ["main"],
+        }));
       }
     }
     if (scene === "no-backup") {
@@ -1611,6 +1663,25 @@ export class MockEngine implements EnginePort {
           skipped: [],
         };
       }
+      case "project_repos":
+        return {
+          type,
+          repositories:
+            typeof location !== "undefined" && new URLSearchParams(location.search).has("multiRepo")
+              ? [
+                  "前台",
+                  "后台",
+                  ...(this.scene === "diff" || this.scene === "cpdone" ? ["库存"] : []),
+                ].map((path) => ({
+                  path,
+                  root: `${q.projectDir}/${path}`,
+                  current: "main",
+                  branches: ["main", "开发"],
+                }))
+              : [],
+          suggestions: [],
+          selection: this.project(q.projectDir).repositories,
+        };
       case "copy_options":
         return this.options(q.projectDir);
       case "put_back_preview":
@@ -2634,6 +2705,21 @@ export class MockEngine implements EnginePort {
       case "cancel_prepare_copy":
       case "prepare_copy":
         return this.receipt(cmd);
+      case "attach_repo": {
+        const { task } = this.conversation(cmd.taskId);
+        if (task.workspace.kind !== "copy") throw new Error("invalid_copy");
+        task.workspace.repositories = [
+          ...(task.workspace.repositories ?? []),
+          {
+            root: cmd.projectDir,
+            path: cmd.projectDir.split(/[\\/]/).at(-1) ?? "",
+            branches: [],
+            current: cmd.base,
+          },
+        ];
+        this.publish({ type: "task", task });
+        return this.receipt(cmd);
+      }
       case "restore_copy": {
         const c = this.conversation(cmd.taskId);
         if (
@@ -2670,6 +2756,7 @@ export class MockEngine implements EnginePort {
           this.saveProject({ ...p, recoveryPending: false });
           return receipt;
         } else if (cmd.type === "save_project") {
+          if (cmd.repositories !== undefined) p.repositories = cmd.repositories ?? undefined;
           p.pinned = cmd.pinned ?? p.pinned;
           if (cmd.displayName !== undefined) p.displayName = cmd.displayName ?? undefined;
           p.actions = cmd.actions ?? p.actions;

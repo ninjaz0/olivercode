@@ -8,6 +8,8 @@ import type {
   UsageSettings,
 } from "@olivercode/contracts";
 
+export { createBalances } from "./balances.ts";
+
 // Descriptions, never expanded into paths. There is deliberately no permission or scan method.
 export function historyPreviews(): HistoryPreview[] {
   return [

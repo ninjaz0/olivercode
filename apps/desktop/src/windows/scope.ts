@@ -227,7 +227,8 @@ export class Scope {
       }
     }
     if (service === "connect") {
-      if (method === "showApp" && taskId === this.taskId) return dispatch(call);
+      if (["showApp", "appAction", "appLive"].includes(method) && taskId === this.taskId)
+        return dispatch(call);
       const ctx = ["change", "expand"].includes(method)
         ? (input as { context: ConnectContext }).context
         : (input as ConnectContext);

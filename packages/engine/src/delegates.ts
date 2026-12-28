@@ -38,6 +38,7 @@ interface Hooks {
   changing: Set<string>;
   bridge?: Bridge;
   resolveSecret?: ResolveSecret;
+  secretAutomation?: import("./secrets.ts").SecretAutomation;
   start: (
     command: Extract<Command, { type: "create" | "send" }>,
     options: { root?: string; delegate?: ChildLink; notices?: Notice[]; readNotice?: boolean },
@@ -107,7 +108,7 @@ export class Delegates {
       this.grants.forgetServer(id);
       this.grants.remove((g) => g.tool === "external" && g.serverId === id);
     });
-    this.secrets = new Secrets(ledger, hooks.resolveSecret);
+    this.secrets = new Secrets(ledger, hooks.resolveSecret, hooks.secretAutomation);
     this.db.transaction(() => this.db.helpers.clearMail());
     ledger.notifyParent = (task, entry) => {
       if (!entry) this.apps.finished(task);
@@ -280,8 +281,10 @@ export class Delegates {
   }
   binding(task: Task, mode: AgentMode, current: () => boolean, abort: AbortSignal): ToolBinding {
     return async () => {
-      if (!this.hooks.bridge || this.closed || abort.aborted) return;
+      if (!this.hooks.bridge || this.closed || abort.aborted || task.peerDevice) return;
       this.revoke(task.taskId);
+      // A local client's turn has no internal task, secret or gateway capabilities.
+      if (this.ledger.turn(task.taskId, task.turnId).turn.outsideRequest) return;
       const identity = projectIdentity(task.projectDir);
       const lease = new AbortController();
       this.sessions.set(task.taskId, lease);
@@ -376,9 +379,10 @@ export class Delegates {
                 }
                 return valid;
               },
-              publish: (appRef) => {
+              publish: (appRef, page) => {
                 this.db.transaction(() => {
                   if (!live()) deny();
+                  if (page) this.db.put("appPages", appRef, page, task.taskId);
                   this.ledger.saveEntry({
                     entryId: randomUUID(),
                     messageId: randomUUID(),
@@ -387,7 +391,11 @@ export class Delegates {
                     kind: "message",
                     role: "assistant",
                     at: Date.now(),
-                    text: "外接工具的界面",
+                    text: page
+                      ? [page.server, page.tool, page.initial.slice(0, 1024)]
+                          .filter(Boolean)
+                          .join(" · ")
+                      : "外接工具的界面",
                     appRef,
                   });
                 });

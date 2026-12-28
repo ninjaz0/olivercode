@@ -8,7 +8,7 @@ import {
   type Task,
 } from "@olivercode/contracts";
 import { z } from "zod";
-import type { GitHub } from "./github.ts";
+import type { SiteDriver } from "./driver.ts";
 import { type Host, taskFor } from "./local.ts";
 import { type Event, fail, type Input, key, type Records, redact, sensitive } from "./safety.ts";
 
@@ -36,7 +36,12 @@ export function change(old: z.output<typeof mark> | undefined, now: z.output<typ
   if (now.checks === "approval" && old.checks !== now.checks) return "approval";
 }
 const allowed = (t: Task) => !["archived", "settled"].includes(t.box) && !t.sideOf;
-export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) => void) {
+export function links(
+  host: Host,
+  site: (s: ForgeScope) => SiteDriver,
+  store: Records,
+  emit: (e: Event) => void,
+) {
   const { engine } = host;
   let closed = false;
   const get = (s: Target) => store.get("link", linkKey(s), ForgeLink);
@@ -80,7 +85,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
       return;
     }
     await taskFor(host, s.taskId);
-    const d = known ?? (await gh.read(s, s.number)).detail;
+    const d = known ?? (await site(s).read(s, s.number)).detail;
     const { repo, account, number, taskId } = s;
     if (automatic && (get(s) || store.get("unlinked", linkKey(s), z.boolean()))) return;
     store.put("unlinked", linkKey(s), null);
@@ -104,6 +109,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
     kind: Input<"assist">["kind"],
     question?: string,
     valid = () => true,
+    modelId?: string,
   ) {
     if (!allowed(task) || task.state === "quota_exhausted" || task.state === "login_required")
       return;
@@ -113,6 +119,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
       !agents.agents.some(
         (a) =>
           a.status.agentId === task.agentId &&
+          (!modelId || a.status.models.some((m) => m.id === modelId)) &&
           a.status.capabilities.readOnly &&
           a.status.installed !== false,
       )
@@ -164,6 +171,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
     if (!valid() || closed) return;
     const r = await engine.request({
       type: "ask_side",
+      modelId,
       taskId: task.taskId,
       newTaskId,
       text,
@@ -173,7 +181,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
   }
   async function assist(input: Input<"assist">) {
     const task = await taskFor(host, input.taskId);
-    const d = await gh.selected(input);
+    const d = await site(input).selected(input);
     const fallback = {
       source: "files" as const,
       head: d.head,
@@ -183,7 +191,9 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
         .slice(0, 8000),
     };
     if (!get(input)) return fallback;
-    const id = await side(task, d, input.kind, input.question).catch(() => undefined);
+    const id = await side(task, d, input.kind, input.question, undefined, input.modelId).catch(
+      () => undefined,
+    );
     if (!id) return fallback;
     for (let i = 0; i < 120 && !closed; i++) {
       const r = await engine.request({ type: "conversation", taskId: id });
@@ -249,7 +259,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
         const task = await taskFor(host, s.taskId);
         if (!valid()) return;
         if (!allowed(task)) return end("paused");
-        const now = await gh.observe(s, s.number, job.controller.signal);
+        const now = await site(s).observe(s, s.number, job.controller.signal);
         if (!valid()) return;
         if (before.watch.until <= Date.now()) return end("expired");
         const reason = change(store.get("mark", k, mark), now);
@@ -296,7 +306,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
               current.state !== "quota_exhausted" &&
               current.state !== "login_required"
             ) {
-              const { detail: d } = await gh.read(s, s.number, job.controller.signal);
+              const { detail: d } = await site(s).read(s, s.number, job.controller.signal);
               if (d.state === "open" && d.head === now.head)
                 await side(
                   current,
@@ -330,7 +340,7 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
     if (s.watch.until <= Date.now() || s.watch.until > Date.now() + 7 * 86400000) fail();
     const task = await taskFor(host, s.taskId);
     if (!allowed(task)) fail("task_missing");
-    const d = await gh.observe(s, s.number);
+    const d = await site(s).observe(s, s.number);
     if (!get(s) || d.state !== "open") fail("stale_plan");
     store.put("mark", linkKey(s), d);
     save(s, {

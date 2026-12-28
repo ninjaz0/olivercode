@@ -213,10 +213,10 @@ export function Confirm({
             ? t.reopenThread
             : t.resolve
         : actions[action.kind];
-  const danger =
-    action.kind === "replay" ||
-    action.kind === "deleteBranch" ||
-    (action.kind === "publish" && action.public);
+  const publicHistory =
+    (action.kind === "publish" && action.public) ||
+    (action.kind === "upload" && !!p?.repo.site && !p.private);
+  const danger = action.kind === "replay" || action.kind === "deleteBranch" || publicHistory;
   return (
     <Dialog label={receipt ? t.result : label} close={close} busy={busy} error={error}>
       {receipt ? (
@@ -268,7 +268,7 @@ export function Confirm({
                   我确认改写以上分支的历史
                 </label>
               )}
-              {action.kind === "publish" && action.public && (
+              {publicHistory && (
                 <label>
                   <input type="checkbox" checked={pub} onChange={(e) => setPub(e.target.checked)} />{" "}
                   {t.publicCheck}
@@ -300,7 +300,7 @@ export function Confirm({
                   busy ||
                   (!!p.sensitive.length && !checked) ||
                   !!required(p.hooks, choice) ||
-                  (action.kind === "publish" && action.public && !pub)
+                  (publicHistory && !pub)
                 }
                 onClick={submit}
               >

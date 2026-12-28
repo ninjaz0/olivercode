@@ -58,10 +58,17 @@ function Logs({ ctx, run, close }: { ctx: Context; run: Run; close: () => void }
 function Guide({ ctx, initial }: { ctx: Context; initial?: string }) {
   const { forge } = useClient();
   const { d, scope, taskId } = ctx;
-  const [answer, setAnswer] = useState(initial),
+  const agentId = useApp((s) => (taskId ? s.tasks.get(taskId)?.agentId : undefined));
+  const models = useApp((s) => (agentId ? s.agents.get(agentId)?.status.models : undefined));
+  const [modelId, setModel] = useState("");
+  const saved = useResource(
+    useCallback(() => forge.guide({ ...scope, ...rev(d) }), [forge, scope, d]),
+  );
+  const [response, setAnswer] = useState(initial),
     [fallback, setFallback] = useState(false),
     [question, setQuestion] = useState("");
   const { busy, error, run } = useAction();
+  const answer = response ?? saved.data?.text;
   function ask(kind: "guide" | "question" | "feedback" | "conflict") {
     if (!taskId) return;
     void run(async () => {
@@ -70,6 +77,7 @@ function Guide({ ctx, initial }: { ctx: Context; initial?: string }) {
         ...rev(d),
         taskId,
         kind,
+        modelId: modelId || undefined,
         question: kind === "question" ? question : undefined,
       });
       if (r.head !== d.head) return;
@@ -81,6 +89,21 @@ function Guide({ ctx, initial }: { ctx: Context; initial?: string }) {
     <div className="pr-pad">
       <div className="pr-row">
         <b className="sp">{t.order}</b>
+        {models && models.length > 0 && (
+          <select
+            aria-label={t.guideModel}
+            disabled={busy}
+            value={modelId}
+            onChange={(e) => setModel(e.target.value)}
+          >
+            <option value="">{t.taskModel}</option>
+            {models.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        )}
         <Button size="sm" disabled={!taskId || busy} onClick={() => ask("guide")}>
           <Icon name="spark" size="s" />
           {answer ? t.again : t.getGuide}
@@ -183,7 +206,9 @@ export function Details({
   const client = useClient();
   const { shell } = client;
   const task = useApp((s) => link && s.tasks.get(link.taskId));
-  const url = `https://${scope.repo.host}/${scope.repo.owner}/${scope.repo.name}/pull/${d.number}`;
+  const url =
+    d.webUrl ??
+    `https://${scope.repo.host}/${scope.repo.owner}/${scope.repo.name}/pull/${d.number}`;
   const copy = (value: string) =>
     void navigator.clipboard.writeText(value).then(
       () => toast(t.copied),
@@ -231,7 +256,7 @@ export function Details({
               {t.askFeedback}
             </Button>
           )}
-          {(tab === "checks" || r.state === "failed") && (
+          {!scope.repo.site && (tab === "checks" || r.state === "failed") && (
             <Button size="sm" onClick={() => setRun(r)}>
               {t.log}
             </Button>
@@ -296,9 +321,11 @@ export function Details({
             {t.task}
           </Button>
         ) : (
-          <Button size="sm" kind="outline" onClick={() => show("copy")}>
-            {t.copy}
-          </Button>
+          !scope.repo.site && (
+            <Button size="sm" kind="outline" onClick={() => show("copy")}>
+              {t.copy}
+            </Button>
+          )
         )}
         <Cleanup task={task} d={d} />
         {isOpen && can("review") && (
@@ -322,20 +349,22 @@ export function Details({
       </div>
       <div className="tl">
         <div className="tabs">
-          {(["summary", "files", "checks", "commits", "timeline", "guide"] as const).map((x) => (
-            <button
-              type="button"
-              key={x}
-              aria-pressed={tab === x}
-              onClick={() => {
-                setTab(x);
-                setCommit(undefined);
-              }}
-            >
-              {t[x]}
-              {x === "files" && <span className="k2 n">{d.files.length}</span>}
-            </button>
-          ))}
+          {(["summary", "files", "checks", "commits", "timeline", "guide"] as const)
+            .filter((x) => !scope.repo.site || x !== "commits")
+            .map((x) => (
+              <button
+                type="button"
+                key={x}
+                aria-pressed={tab === x}
+                onClick={() => {
+                  setTab(x);
+                  setCommit(undefined);
+                }}
+              >
+                {t[x]}
+                {x === "files" && <span className="k2 n">{d.files.length}</span>}
+              </button>
+            ))}
         </div>
         <span className="sp" />
         <span className="k2 m t12 el" title={`${d.headBranch} → ${d.baseBranch}`}>
@@ -520,21 +549,25 @@ export function Details({
         {tab === "checks" && (
           <div className="pr-pad">
             {runs}
-            <div className="gh">{t.artifacts}</div>
-            {d.artifacts.length ? (
-              <div className="gp">
-                {d.artifacts.map((x) => (
-                  <div key={x.id} className="fr">
-                    <Icon name="box" size="s" />
-                    <span className="el sp">{x.name}</span>
-                    <span className="k2 t12">
-                      {x.expired ? t.expired : `${Math.ceil(x.bytes / 1024)} KB`}
-                    </span>
+            {!scope.repo.site && (
+              <>
+                <div className="gh">{t.artifacts}</div>
+                {d.artifacts.length ? (
+                  <div className="gp">
+                    {d.artifacts.map((x) => (
+                      <div key={x.id} className="fr">
+                        <Icon name="box" size="s" />
+                        <span className="el sp">{x.name}</span>
+                        <span className="k2 t12">
+                          {x.expired ? t.expired : `${Math.ceil(x.bytes / 1024)} KB`}
+                        </span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            ) : (
-              <PendingOrEmpty />
+                ) : (
+                  <PendingOrEmpty />
+                )}
+              </>
             )}
           </div>
         )}
@@ -602,7 +635,7 @@ export function Details({
           {entry(t.copyUrl, "copy", () => copy(url))}
           {entry(t.copyNumber, "copy", () => copy(String(d.number)))}
           <div className="sep" />
-          {entry(t.copy, "fork", () => show("copy"))}
+          {!scope.repo.site && entry(t.copy, "fork", () => show("copy"))}
           {isOpen && d.source && entry(t.fix, "pen", () => show("fix"))}
           {entry(t.link, "pin", () => show("link"))}
           {isOpen && can("request") && entry(t.request, "msg", () => show("request"))}
@@ -628,7 +661,9 @@ export function Details({
             can("deleteBranch") &&
             d.canPushBack === "allowed" &&
             extra("deleteBranch", "trash")}
-          {isOpen && <small className="k2 pr-menu-note">{pushBack[d.canPushBack]}</small>}
+          {!scope.repo.site && isOpen && (
+            <small className="k2 pr-menu-note">{pushBack[d.canPushBack]}</small>
+          )}
         </Popover>
       )}
       {(modal === "comment" || modal === "review" || modal === "request" || modal === "edit") && (

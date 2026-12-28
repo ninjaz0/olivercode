@@ -142,7 +142,11 @@ export async function openClient(
       "initialize",
       {
         protocolVersion: auth.version,
-        capabilities: {},
+        capabilities: {
+          extensions: {
+            "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] },
+          },
+        },
         clientInfo: { name: "OliverCode", version: "1" },
       },
       start,

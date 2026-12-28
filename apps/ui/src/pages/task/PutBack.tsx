@@ -93,10 +93,20 @@ export function PutBack({
                 {choice(path)}
               </div>
             ))
-          : files.map(({ change: c, conflict, same }) => {
+          : files.map(({ change: c, conflict, same }, i) => {
+              const group = (p?: string) =>
+                task.workspace.kind === "copy"
+                  ? task.workspace.repositories?.find((r) => p?.startsWith(`${r.path}/`))
+                  : undefined;
+              const repo = group(c.path);
               const on = !excluded.has(c.path);
               return (
                 <div key={c.path}>
+                  {repo && group(files[i - 1]?.change.path) !== repo && (
+                    <b className="t12 k2">
+                      <bdi>{repo.path}</bdi> · <bdi>{repo.root}</bdi>
+                    </b>
+                  )}
                   <label className="pk">
                     <input
                       type="checkbox"

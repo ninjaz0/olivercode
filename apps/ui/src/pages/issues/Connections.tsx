@@ -10,6 +10,7 @@ import type { Group } from "../settings/catalog.ts";
 import { Buttons, Field, Folder, Loading, Modal, useAction, useStatus } from "./shared.tsx";
 import { platform, storageLabel, issueText as t } from "./text.ts";
 
+type Direct = Extract<IssueTracker, "linear" | "jira" | "github">;
 export function issueGroups(): Group[] {
   return [
     {
@@ -22,7 +23,7 @@ function Connect({ status, close }: { status: IssueStatus; close: () => void }) 
   const { issues } = useClient();
   const { busy, run } = useAction();
   const toast = useToast();
-  const [tracker, setTracker] = useState<IssueTracker>("linear");
+  const [tracker, setTracker] = useState<Direct>("linear");
   const secret = useRef<HTMLInputElement>(null);
   const [site, setSite] = useState("");
   const [email, setEmail] = useState("");
@@ -44,7 +45,7 @@ function Connect({ status, close }: { status: IssueStatus; close: () => void }) 
       close();
     });
   }
-  const trackers: IssueTracker[] = status.githubAvailable
+  const trackers: Direct[] = status.githubAvailable
     ? ["linear", "jira", "github"]
     : ["linear", "jira"];
   return (

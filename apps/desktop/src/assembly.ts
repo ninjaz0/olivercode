@@ -9,6 +9,7 @@ import { createConnect } from "@olivercode/connect";
 import {
   type AgentStatus,
   AppSettings,
+  BalanceFile,
   downloadFolders,
   type EngineRequest,
   effectiveSettings,
@@ -29,7 +30,7 @@ import { createForge } from "@olivercode/forge";
 import { createGit, desktopMachine } from "@olivercode/git";
 import { capacity, createBackup, createHealth } from "@olivercode/health";
 import { createIssues, emptyData, IssueData, issueTools } from "@olivercode/issues";
-import { createRemote } from "@olivercode/remote";
+import { createComputers, createRemote } from "@olivercode/remote";
 import {
   conditions,
   createFlows,
@@ -44,17 +45,19 @@ import { createTerminals, loginShell } from "@olivercode/terminal";
 import { type Script, type Step, testingModes } from "@olivercode/testing-agent";
 import { createText, TextStore } from "@olivercode/text";
 import { createTools } from "@olivercode/tools";
-import { createUsage } from "@olivercode/usage";
-import { createVaults, desktopCLI } from "@olivercode/vaults";
+import { createBalances, createUsage } from "@olivercode/usage";
+import { connectDriver, createVaults, desktopCLI } from "@olivercode/vaults";
 import { z } from "zod";
 import { observe } from "../../host/src/diagnostics.ts";
-import { allowAgent, checkAccess } from "../../host/src/limits.ts";
+import { allowAgent, allowRemote, checkAccess } from "../../host/src/limits.ts";
+import { outsideService } from "../../host/src/outside.ts";
 import { allowsNotice } from "./activity.ts";
 import type { BrowserBridge } from "./browser/transport.ts";
 import { adapterEnvironment, childEnvironment, modePaths, type Runtime } from "./config.ts";
 import { authorizeEnginePaths } from "./engine-consent.ts";
 import { fileTarget, inside, localPath, relativeFile, safePart, selectedFolder } from "./policy.ts";
 import { agentProvider, setupOptions } from "./programs.ts";
+import { dispatchedSecret } from "./secret-scope.ts";
 import { modeSeeds } from "./seeds.ts";
 import { atomic, createSettings, readJson } from "./storage.ts";
 import type { Grants } from "./transport.ts";
@@ -170,9 +173,48 @@ export async function assemble(
   const settings = await createSettings(root, applySettings, signal, policy).catch(cancelledRead);
   if (!settings) return;
   current = AppSettings.parse(await settings.handlers.get({}));
-  const tools = createTools({ dataDir: join(root, "tools"), builtinDir: config.builtinDir });
   const demo = config.ai.mode === "simulation";
   const paths = modePaths(root, config.ai.mode);
+  const modeFile = join(root, "controller.json");
+  const peerOptions = {
+    allowed: () => allowRemote(policy),
+    dataDir: paths.engine,
+    vault: demo ? undefined : vault,
+    setController: (enabled: boolean) => atomic(modeFile, JSON.stringify(enabled)),
+  };
+  if (
+    allowRemote(policy) &&
+    (await readJson(modeFile, z.boolean(), false, signal).catch(cancelledRead))
+  ) {
+    const computers = createComputers({ ...peerOptions, controller: true });
+    const appearance = createAppearance(root, () => current, atomic);
+    const off = computers.subscribe((event) => emit({ service: "computers", event }));
+    return {
+      start: async () => {},
+      current,
+      tasks: [] as Task[],
+      seq: 0,
+      power: () => {},
+      async dispatch(call: Call, _grants: Grants = {}) {
+        if (call.service === "computers") return invoke(computers.handlers, call);
+        if (call.service === "settings" && call.method === "get") return current;
+        if (call.service === "appearance" && call.method === "read")
+          return invoke(appearance.handlers, call);
+        if (call.service === "engine" && (call.input as EngineRequest).type === "events")
+          return { type: "events", events: [], latestSeq: 0, resetRequired: true };
+        throw new ServiceError("controller_only");
+      },
+      async close() {
+        off();
+        await Promise.all([computers.close(), settings.close(), appearance.close()]);
+      },
+    };
+  }
+  if (signal.aborted) {
+    await settings.close();
+    return;
+  }
+  const tools = createTools({ dataDir: join(root, "tools"), builtinDir: config.builtinDir });
   const scheduleDir = join(root, demo ? "schedules" : "schedules-real");
   const seeds = await modeSeeds(root, !demo, tools);
   if (signal.aborted) {
@@ -196,6 +238,14 @@ export async function assemble(
     },
     config.ai.mode === "external"
       ? {
+          connect: vault
+            ? connectDriver(
+                vault,
+                () =>
+                  !policy?.disabled?.includes("network") &&
+                  (!policy?.expiresAt || policy.expiresAt > Date.now()),
+              )
+            : undefined,
           onepassword: desktopCLI(baseSetup.system, root, {
             ...childEnvironment(root),
             ...config.ai.env,
@@ -204,6 +254,7 @@ export async function assemble(
       : {},
   );
   const connect = await createConnect({
+    archive: (ref) => engine.readApp(ref),
     system: baseSetup.system,
     dir: join(root, demo ? "connect-demo" : "connect"),
     variables: config.ai.mode === "external" ? config.ai.terminalEnv : {},
@@ -244,10 +295,21 @@ export async function assemble(
     initial: demo ? [] : await readJson(textFile, TextStore, []),
     save: (records) => atomic(textFile, JSON.stringify(records)),
   });
+  let outside: ReturnType<typeof outsideService> | undefined;
   engine = await openEngine({
+    outsideCommand: (id, dir, task) => outside?.guard(id, dir, task),
     textGenerator: text.generate,
     appTools: () => appTools(),
     resolveSecret: vaults.take,
+    secretAutomation: demo
+      ? undefined
+      : {
+          target: (task, command) =>
+            dispatchedSecret(task, command, schedules.handlers, flows.handlers),
+          automatic: vaults.automatic,
+          authorize: vaults.authorize,
+          revoke: vaults.revoke,
+        },
     gateway: demo || disabledMcp ? undefined : connect.gateway,
     settlementPolicy,
     dataDir: paths.engine,
@@ -472,8 +534,14 @@ export async function assemble(
         ? desktopMachine(config.ai.homeDir, config.ai.terminalEnv)
         : undefined,
     gitPath: config.gitPath,
-    isTrusted,
-    copyOwner: engine.copyOwner,
+    async isTrusted(dir) {
+      if (await isTrusted(dir)) return true;
+      const grant = await engine.git.checkout(dir).catch(() => undefined);
+      return !!grant && (await isTrusted(grant.trusted));
+    },
+    async copyOwner(dir) {
+      return (await engine.copyOwner(dir)) ?? (await engine.git.checkout(dir))?.owner;
+    },
     ...engine.git,
     async tasks() {
       const result = await engine.request({ type: "tasks" });
@@ -482,6 +550,7 @@ export async function assemble(
     },
   });
   const forge = await createForge({
+    sites: demo ? undefined : { vault },
     dir: join(root, demo ? "forge" : "forge-real"),
     home: config.ai.mode === "external" ? config.ai.homeDir : root,
     env: config.ai.mode === "external" ? config.ai.env : {},
@@ -499,6 +568,7 @@ export async function assemble(
   const issueService = createIssues({
     vault: demo ? undefined : vault,
     github: demo ? undefined : forge.request,
+    openSite: demo ? undefined : forge.openIssues,
     engine: {
       subscribe: (fn) => engine.subscribe(fn),
       request: (input) => request(input, {}),
@@ -529,28 +599,116 @@ export async function assemble(
     issues: issueService.handlers,
     vault: demo ? undefined : vault,
   });
-  const services = {
-    remote: createRemote({
-      dataDir: paths.engine,
-      webDir: join(dirname(config.adapter.script), "remote-web"),
-      available: (dir, id) => known.has(dir) && available.get(id) === true,
-      review: (task) => current.taskSettings?.[task.taskId]?.reviewUrl,
-      reviews: async () => (await forge.handlers.links({})).links,
-      picture: browser?.picture,
-      noticeOptions: demo ? undefined : { vault, allow: (task) => allowsNotice(task, current) },
-      engine,
-      version: "0.1.0",
-      terminal: terminal.handlers,
-      async beforeFiles(task, path) {
-        if (path !== undefined) relativeFile(path);
-        if (!(await isTrusted(task.workDir))) throw new ServiceError("untrusted_project");
+  outside = outsideService({
+    file: join(paths.engine, "outside.sqlite"),
+    launch: {
+      command: config.adapter.executable,
+      args: [
+        join(dirname(config.adapter.script), "cli.mjs"),
+        ...(config.installed ? ["--olivercode-installed"] : []),
+      ],
+      env: {
+        ELECTRON_RUN_AS_NODE: "1",
+        ...(!config.installed
+          ? { OLIVERCODE_DEV_PROFILE: root.split("olivercode-dev-").at(-1) ?? "" }
+          : {}),
       },
-      async beforeWrite(task) {
-        beforeTurn(task.agentId);
-        if (!(await isTrusted(task.projectDir)) || !(await isTrusted(task.workDir)))
-          throw new ServiceError("untrusted_project");
+    },
+    enabled: () =>
+      !disabledMcp &&
+      (!policy?.clients || policy.clients.includes("cli")) &&
+      (!policy?.expiresAt || policy.expiresAt > Date.now()),
+    projects: () => [...known],
+    trusted: async (dir) => known.has(dir) && (await isTrusted(dir)),
+    agent: (dir) =>
+      effectiveSettings(current, dir).agentId ?? [...available].find(([, ok]) => ok === true)?.[0],
+    readReceipt: (id) => engine.readReceipt(id),
+    request: (input) => request(input, {}),
+  });
+  const balanceFile = join(paths.engine, "balances.json");
+  const balances = createBalances({
+    initial: await readJson(balanceFile, BalanceFile, []),
+    vault: demo ? undefined : vault,
+    save: (items) => atomic(balanceFile, JSON.stringify(items)),
+    allowNetwork: () =>
+      !demo &&
+      !policy?.disabled?.includes("network") &&
+      (!policy?.expiresAt || policy.expiresAt > Date.now()),
+    async official(agentId, refresh) {
+      if (refresh) await request({ type: "refresh_quota", agentId, commandId: randomUUID() }, {});
+      const result = await engine.request({ type: "agents" });
+      return (
+        (result.type === "agents"
+          ? result.agents.find((a) => a.status.agentId === agentId)?.quota
+          : undefined) ?? { kind: "unknown" }
+      );
+    },
+  });
+  const remote = createRemote({
+    resources: async () => {
+      const info = await capacity(current.health.protectLinux);
+      return { ...info, parallel: current.health.parallel || info.recommended };
+    },
+    preferences: async (change, signal) => {
+      if (change) {
+        if (current.theme !== change.expected) throw new ServiceError("stale");
+        checkAccess(policy, "settings", "set", { theme: change.theme });
+        signal.throwIfAborted();
+        await settings.handlers.set({ theme: change.theme });
+      }
+      return current.theme;
+    },
+    incoming: {
+      engine,
+      store: join(paths.engine, "incoming"),
+      projects: join(root, "received"),
+      gitPath: config.gitPath,
+      allow: (id) => allowed(id) && available.get(id) === true,
+      before: async () => {
         await health.beforeWrite();
       },
+      async adopt(dir) {
+        known.add(dir);
+        saveIndex = saveIndex.catch(() => {}).then(() => atomic(index, JSON.stringify([...known])));
+        await saveIndex;
+      },
+    },
+    dataDir: paths.engine,
+    webDir: join(dirname(config.adapter.script), "remote-web"),
+    available: (dir, id) => known.has(dir) && available.get(id) === true,
+    review: (task) => current.taskSettings?.[task.taskId]?.reviewUrl,
+    reviews: async () => (await forge.handlers.links({})).links,
+    picture: browser?.picture,
+    noticeOptions: demo ? undefined : { vault, allow: (task) => allowsNotice(task, current) },
+    engine,
+    version: "0.1.0",
+    terminal: terminal.handlers,
+    async beforeFiles(task, path) {
+      if (path !== undefined) relativeFile(path);
+      if (!(await isTrusted(task.workDir))) throw new ServiceError("untrusted_project");
+    },
+    async beforeWrite(task) {
+      beforeTurn(task.agentId);
+      if (!(await isTrusted(task.projectDir)) || !(await isTrusted(task.workDir)))
+        throw new ServiceError("untrusted_project");
+      await health.beforeWrite();
+    },
+  });
+  const services = {
+    balances,
+    outside,
+    remote,
+    computers: createComputers({
+      ...peerOptions,
+      controller: false,
+      source: {
+        engine,
+        async before(task) {
+          if (!(await isTrusted(task.workDir))) throw new ServiceError("untrusted_project");
+          await health.beforeWrite();
+        },
+      },
+      self: async () => (await remote.handlers.status({})).hostId,
     }),
     text,
     connect,
@@ -591,6 +749,20 @@ export async function assemble(
   }
   const issues = issueTools(services.issues.handlers, engine);
   appTools = () => ({
+    connect:
+      demo || disabledMcp
+        ? undefined
+        : {
+            status: (input) => {
+              checkAccess(policy, "connect", "status", input);
+              return connect.handlers.status(input);
+            },
+            change: (input) => {
+              checkAccess(policy, "connect", "change", input);
+              return connect.handlers.change(input);
+            },
+          },
+    computers: allowRemote(policy) ? services.computers.handlers : undefined,
     schedules: schedules.handlers,
     flows: flows.handlers,
     terminal,
@@ -599,10 +771,12 @@ export async function assemble(
     settings: {
       current: () => current,
       presets: presets.map((p) => p.id),
-      save: (patch) =>
-        settings.handlers.set(
+      save: (patch) => {
+        checkAccess(policy, "settings", "set", patch);
+        return settings.handlers.set(
           z.record(z.string(), z.json()).parse(JSON.parse(JSON.stringify(patch))),
-        ),
+        );
+      },
     },
     async project({ parent, name, git: useGit, url }, signal) {
       if (demo && url) throw new ServiceError("simulation_only");
@@ -768,6 +942,7 @@ export async function assemble(
     // can then interrupt a pending probe and join its child at shutdown.
     async start() {
       services.speech.warm();
+      balances.start();
       await refreshAgents();
       // A storage failure is surfaced on the page. Keep the engine usable.
       if (!signal.aborted) await schedules.start().catch(() => {});
@@ -977,6 +1152,9 @@ export async function assemble(
       diagnostics.close();
       const results = await Promise.allSettled([
         saveIndex,
+        services.outside.close(),
+        balances.close(),
+        services.computers.close(),
         services.remote.close(),
         health.close(),
         usage.close(),
