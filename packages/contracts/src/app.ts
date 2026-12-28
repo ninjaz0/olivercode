@@ -4,11 +4,13 @@ import { ConnectApi } from "./connect.ts";
 
 import { DelegatesApi } from "./delegates.ts";
 import { FilesApi } from "./files.ts";
+import { FlowsApi } from "./flow-service.ts";
 import { ForgeApi } from "./forge.ts";
 import { GitApi } from "./git.ts";
 import { HealthApi } from "./health.ts";
 import type { EnginePort } from "./index.ts";
 import { IssuesApi } from "./issues.ts";
+import { RemoteApi } from "./remote.ts";
 import { SchedulesApi } from "./schedules.ts";
 import { SecretsApi } from "./secrets.ts";
 import type { Client } from "./service.ts";
@@ -34,11 +36,13 @@ export const services = {
   issues: IssuesApi,
   usage: UsageApi,
   health: HealthApi,
+  remote: RemoteApi,
   terminal: TerminalApi,
   text: TextApi,
   tools: ToolsApi,
   setup: SetupApi,
   schedules: SchedulesApi,
+  flows: FlowsApi,
   speech: SpeechApi,
   settings: SettingsApi,
   shell: ShellApi,

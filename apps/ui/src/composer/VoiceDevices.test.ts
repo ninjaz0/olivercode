@@ -86,3 +86,37 @@ test("只向小活队列发送当前口述，关闭、超长和队列本地回�
   assert.equal(await format("绿色重来蓝色"), "蓝色");
   assert.equal(count, 2);
 });
+test("本机语音只交识别文字给英语翻译小活，原生翻译不重复，失败保留原文", async () => {
+  const settings = AppSettings.parse({ voice: { translate: true, destination: "local" } });
+  const engine: NativeEnginePort = {
+    subscribe: () => () => {},
+    async request(q) {
+      assert.equal(q.type, "generate_text");
+      assert.equal(q.purpose, "speech");
+      if (settings.voice.destination === "local") {
+        assert.equal(q.input, "把预约时间改到明天");
+        assert.equal(q.translateToEnglish, true);
+      } else assert.equal(q.translateToEnglish, undefined);
+      return {
+        type: "generate_text",
+        requestId: q.requestId,
+        source: "model",
+        text: "Move the reservation to tomorrow.",
+      };
+    },
+  };
+  assert.equal(organize(engine, settings), undefined);
+  settings.textModels.speech = { mode: "cheap" };
+  const translate = organize(engine, settings);
+  assert.ok(translate);
+  assert.equal(await translate("把预约时间改到明天"), "Move the reservation to tomorrow.");
+  settings.voice.destination = "openai";
+  await organize(engine, settings)?.("Already translated.");
+  engine.request = async () => ({
+    type: "generate_text",
+    source: "local",
+    text: "原文",
+    requestId: "missing",
+  });
+  assert.equal(await translate("把预约时间改到明天"), undefined);
+});

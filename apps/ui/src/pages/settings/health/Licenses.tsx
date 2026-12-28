@@ -17,6 +17,7 @@ import diff from "../../../../node_modules/diff/LICENSE?raw";
 import highlight from "../../../../node_modules/highlight.js/LICENSE?raw";
 import katex from "../../../../node_modules/katex/LICENSE?raw";
 import pdf from "../../../../node_modules/pdfjs-dist/LICENSE?raw";
+import qr from "../../../../node_modules/qrcode.react/LICENSE?raw";
 import react from "../../../../node_modules/react/LICENSE?raw";
 import dom from "../../../../node_modules/react-dom/LICENSE?raw";
 import markdown from "../../../../node_modules/react-markdown/license?raw";
@@ -33,6 +34,13 @@ import "./health.css";
 
 const licenses = [
   ["react", "MIT", react],
+  // The package points to src/third-party/qrcodegen, omitted from the distribution.
+  // Its shipped module credits Project Nayuki under the standard MIT terms.
+  [
+    "qrcode.react",
+    "ISC + MIT",
+    `${qr}\nMIT License\n\nCopyright (c) Project Nayuki.\n\n${react.slice(react.indexOf("Permission is hereby granted"))}`,
+  ],
   ["react-dom", "MIT", dom],
   ["react-markdown", "MIT", markdown],
   ["rehype-sanitize", "MIT", sanitize],

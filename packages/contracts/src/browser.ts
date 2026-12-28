@@ -12,7 +12,7 @@ export const BrowserPrompt = z.strictObject({
   taskId: id,
   turnId: id,
   origin: z.url(),
-  kind: z.enum(["site", "effect"]),
+  kind: z.enum(["site", "effect", "record"]),
   purpose: id.max(300),
   fields: z.array(z.string().max(320)).max(32),
 });
@@ -87,6 +87,7 @@ export const PreviewState = z.object({
   find: z.object({ current: time, total: time }).optional(),
   shortcut: z.enum(["find", "address", "record", "stopRecord", "show"]).optional(),
   recording: z.boolean().optional(),
+  recordKeys: z.boolean().optional(),
   testing: z.boolean().optional(),
   blockedPopup: z.string().max(300).optional(),
   notice: z.string().max(180).optional(),
@@ -205,7 +206,10 @@ export const BrowserApi = {
       input: z.strictObject({ ...preview, change: z.strictObject({ ref: id, styles }).nullable() }),
       output: done,
     },
-    previewRecordStart: { input: page, output: z.strictObject({ clipId: z.uuid() }) },
+    previewRecordStart: {
+      input: page.extend({ keys: z.boolean().optional() }),
+      output: z.strictObject({ clipId: z.uuid() }),
+    },
     previewFrame: {
       input: clip,
       output: shot.extend({
@@ -245,7 +249,11 @@ export const BrowserApi = {
 // These are the ONLY model inputs. Scope is supplied by the engine, never the model.
 export const BrowserAction = z.discriminatedUnion("action", [
   z.strictObject({
-    action: z.enum(["status", "list", "shot", "close", "record", "stopRecord"]),
+    action: z.enum(["status", "list", "shot", "close", "stopRecord"]),
+  }),
+  z.strictObject({
+    action: z.literal("record"),
+    keys: z.boolean().optional(),
   }),
   z.strictObject({
     action: z.enum(["snapshot", "console", "requests"]),

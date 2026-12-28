@@ -11,6 +11,14 @@ import { dictionaryRequest } from "../src/desktop.ts";
 // The Git client talks to the remote chosen by the user, not a fixed URL.
 // Its network() call sites are registered separately from JavaScript fetch.
 const urls: Record<string, string[]> = {
+  "packages/remote/src/routes.ts": [
+    `http://127.0.0.1:\${port}`,
+    `https://\${name}`,
+    `https://\${domain}:\${port}`,
+  ],
+  "packages/schedules/src/flows/hooks.ts": [
+    `http://127.0.0.1:\${this.port}/hook/\${route.address}`,
+  ],
   "packages/contracts/src/text-services.ts": [
     "https://api.openai.com/v1",
     "https://api.anthropic.com/v1",
@@ -231,6 +239,9 @@ const urls: Record<string, string[]> = {
   ],
 };
 const calls: Record<string, string[]> = {
+  "packages/remote/web/client.ts": ["fetch"],
+  "packages/remote/src/listener.ts": ["node:http", "node:https", "node:net"],
+  "packages/schedules/src/flows/hooks.ts": ["node:http"],
   "apps/desktop/src/network/relay.ts": ["node:http", "node:net"],
   "apps/desktop/src/network/dial.ts": [
     "node:dns",
@@ -261,6 +272,7 @@ const calls: Record<string, string[]> = {
   "apps/desktop/src/windows/index.ts": ["loadURL("],
   "apps/ui/src/pages/git/RepoLinks.tsx": ["openUrl("],
   "apps/ui/src/pages/pr/Details.tsx": ["openUrl("],
+  "apps/ui/src/pages/auto/flows/History.tsx": ["openUrl("],
   "apps/ui/src/pages/pr/Settings.tsx": ["openUrl("],
   "packages/forge/src/install.ts": ["fetch"],
   "apps/ui/src/pages/issues/Detail.tsx": ["openUrl("],
@@ -293,6 +305,7 @@ test("登记运行时代码的联网地址和调用点，变更时同步核对�
       "apps/*/src/**/*.{ts,tsx,mjs,js}",
       "packages/*/src/**/*.{ts,tsx,mjs,js}",
       "packages/launcher/*.ts",
+      "packages/remote/web/*.ts",
     ],
     { cwd },
   );

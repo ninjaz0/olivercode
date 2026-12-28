@@ -37,6 +37,8 @@ export function useVoiceGroups(
   active: boolean,
 ): Group[] {
   const { voice } = settings;
+  const speech = settings.textModels.speech;
+  const enabled = speech && speech.mode !== "off" && settings.textLimits.speech > 0;
   const model = useSpeechModel(active && voice.destination === "local", voice.model);
   const speaker = useSpeechModel(active && voice.narration === "melo", "melo");
   const remote = voice.destination !== "local" && voice.input ? voice.destination : undefined;
@@ -142,6 +144,16 @@ export function useVoiceGroups(
     ),
     group(
       w.organize,
+      ...(voice.input && remote !== "openai"
+        ? [
+            toggle(
+              w.translate,
+              voice.translate,
+              (translate) => void change({ translate }),
+              enabled ? w.translateHint : w.translateNeedsModel,
+            ),
+          ]
+        : []),
       toggle(w.pauses, voice.filterPauses, (filterPauses) => void change({ filterPauses })),
       ...(!remote
         ? [toggle(w.drop, voice.dropFillers, (dropFillers) => void change({ dropFillers }))]

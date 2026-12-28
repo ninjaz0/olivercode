@@ -440,6 +440,15 @@ export async function assist(
     "后台视口",
     await contents(desktop, url, "[innerWidth,innerHeight,document.visibilityState]"),
   );
+  const pages = await call({ action: "list" });
+  const tabs = JSON.parse(pages?.untrusted ?? "{}").items as {
+    id: string;
+    site: string;
+    active: boolean;
+  }[];
+  expect(tabs.some((t) => t.id === previewId && !t.active)).toBe(true);
+  expect(tabs.filter((t) => t.active)).toHaveLength(1);
+  expect(tabs.every((t) => t.site === new URL(url).origin)).toBe(true);
   const background = await call({ action: "snapshot" });
   expect(background?.error).toBeUndefined();
   expect(background?.untrusted).toContain("展开");
@@ -447,6 +456,14 @@ export async function assist(
   const hiddenShot = await call({ action: "shot" });
   expect(hiddenShot?.error).toBeUndefined();
   expect(hiddenShot?.jpeg).toBeTruthy();
+  const recording = call({ action: "record", keys: true });
+  await expect(page.getByText("允许 AI 录制这个网页？")).toBeVisible();
+  await button("允许这次").click();
+  expect((await recording)?.untrusted).toContain('"recording":true');
+  await expect(page.getByText("1s", { exact: true })).toBeVisible();
+  expect((await call({ action: "stopRecord" }))?.untrusted).toContain('"recording":false');
+  await expect(page.getByRole("dialog", { name: "回放网页录屏" })).toBeVisible();
+  await button("丢弃").click();
   await button("查看网页").click();
   await expect(button("我来操作")).toBeVisible();
   await expect

@@ -34,7 +34,7 @@ export function cursor(cadence: Cadence, nextAt?: number) {
 }
 
 export function dueTimes(
-  schedule: Schedule,
+  schedule: Pick<Schedule, "cadence" | "nextAt" | "enabled">,
   day: number | undefined,
   now: number,
   lastDueAt?: number,

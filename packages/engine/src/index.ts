@@ -41,7 +41,7 @@ import {
   type Snapshot,
   Snapshots,
 } from "@olivercode/snapshots";
-import { AppTools, appMessage } from "./app-tools.ts";
+import { AppTools, appMessage, projectVersion } from "./app-tools.ts";
 import { Backups } from "./backups.ts";
 import { branch, moveTask } from "./branch.ts";
 import { changeContext, historyPrompt, resetSession } from "./context.ts";
@@ -90,6 +90,7 @@ export interface EngineSettings
       | "snoozePresets"
       | "autoSettleDays"
       | "keepBackupsDays"
+      | "keepPreviewDays"
       | "keepStepsDays"
       | "maxFileMegabytes"
       | "copies"
@@ -136,6 +137,7 @@ export interface EngineOptions extends EngineSettings, SeedHooks {
   compactQueueOnRestart?: () => boolean;
 }
 export interface Engine extends NativeEnginePort {
+  readReceipt(commandId: string): Receipt | undefined;
   activeProcesses(): ReturnType<Scheduler["activeProcesses"]>;
   activeChecks(): ReturnType<Scheduler["activeChecks"]>;
   cancelQuotaForAccount(agentId: string): void;
@@ -164,6 +166,7 @@ function limits(patch: EngineSettings, current = { bytes: 16 * 1024 * 1024, days
   const bytes = mb !== undefined ? mb * 1024 * 1024 : (patch.maxFileBytes ?? current.bytes);
   if (
     !AppSettings.shape.autoSettleDays.safeParse(patch.autoSettleDays).success ||
+    !AppSettings.shape.keepPreviewDays.safeParse(patch.keepPreviewDays).success ||
     (patch.keepStepsDays !== undefined && ![0, 30, 90].includes(patch.keepStepsDays)) ||
     !Number.isSafeInteger(bytes) ||
     bytes < 1 ||
@@ -232,7 +235,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     eventLimit,
   );
   const ledger = new Ledger(db, options);
-  const steps = new StepRetention(ledger, options.keepStepsDays);
+  const steps = new StepRetention(ledger, options.keepStepsDays, options.keepPreviewDays);
   const drafts = draftStorage(db, data);
   const stores = new Map<string, Promise<Snapshots>>();
   function snapshots(root: string): Promise<Snapshots> {
@@ -305,6 +308,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
   });
   const apps: AppTools = new AppTools(ledger, {
     services: options.appTools,
+    agentEnabled: (t) => scheduler.agents.has(t.agentId) && allowedAgent(t.projectDir, t.agentId),
     request: (input) => track(send(input)),
     trusted: (dir) => scheduler.trusted(dir),
     launch: enqueue,
@@ -581,6 +585,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
               : undefined,
           id: `manual/${q.requestId}`,
           purpose: q.purpose,
+          translateToEnglish: q.purpose === "speech" && q.translateToEnglish,
           input: q.input,
           paths: q.paths,
         });
@@ -778,6 +783,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         recover ? "ask" : (requested ?? "ask"),
         options.permissionCeiling,
       );
+      if (old?.flowRunId && limitPermission(permission, old.permission) !== permission)
+        throw new Error("permission_restricted");
       if (old?.delegate && permission !== "ask") throw new Error("unsupported");
       if (permission === "auto" && !db.get("agents", agentId)?.status.capabilities.autoReview)
         throw new Error("unsupported");
@@ -1035,6 +1042,7 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         delegate: fresh ? delegate : old?.delegate,
         sideOf: input.type === "ask_side" ? input.taskId : old?.sideOf,
         batchId: c.type === "create" ? c.batchId : fresh ? undefined : old?.batchId,
+        flowRunId: c.type === "create" ? c.flowRunId : fresh ? undefined : old?.flowRunId,
         scheduleId:
           c.type === "create"
             ? c.scheduleId
@@ -1650,6 +1658,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
             throw new Error("project_busy");
           project.trusted = false;
         } else {
+          if (c.expectedVersion && c.expectedVersion !== projectVersion(project))
+            throw new Error("changed");
+          if (c.displayName !== undefined) project.displayName = c.displayName ?? undefined;
           if (c.pinned !== undefined) project.pinned = c.pinned;
           if (c.actions) {
             if (new Set(c.actions.map((a) => a.actionId)).size !== c.actions.length)
@@ -1672,6 +1683,8 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
         if (limitPermission(c.permission, options.permissionCeiling) !== c.permission)
           throw new Error("permission_restricted");
         const task = ledger.task(c.taskId);
+        if (task.flowRunId && limitPermission(c.permission, task.permission) !== c.permission)
+          throw new Error("permission_restricted");
         if (
           c.permission === "auto" &&
           !db.get("agents", task.agentId)?.status.capabilities.autoReview
@@ -2093,7 +2106,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     if (next.bytes !== backups.bytes) stores.clear();
     backups = next;
     const trimming =
-      patch.keepStepsDays !== undefined ? steps.configure(patch.keepStepsDays) : undefined;
+      patch.keepStepsDays !== undefined || patch.keepPreviewDays !== undefined
+        ? steps.configure(patch.keepStepsDays, patch.keepPreviewDays)
+        : undefined;
     await Promise.all([replacing, trimming]);
     if (replacing && !closed) {
       reminders.schedule();
@@ -2108,6 +2123,9 @@ export async function openEngine(options: EngineOptions): Promise<Engine> {
     return result;
   }
   return {
+    readReceipt(id) {
+      return db.get("commands", id)?.receipt ?? db.get("retired", id)?.receipt;
+    },
     activeProcesses: () => scheduler.activeProcesses(),
     activeChecks: () => scheduler.activeChecks(),
     releaseMemory: () => db.releaseMemory(),

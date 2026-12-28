@@ -9,6 +9,7 @@ const id = z.int().positive();
 const Grants = z.strictObject({
   folder: z.string().optional(),
   condition: z.strictObject({ projectDir: z.string(), command: z.string() }).optional(),
+  remember: z.literal(true).optional(),
   login: SetupApi.methods.loginImpact.output.optional(),
   argumentsConfirmed: z.literal(true).optional(),
   files: z.array(z.string()).optional(),

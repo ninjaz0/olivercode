@@ -29,6 +29,7 @@ import { loadRecords, type RecordData, saveRecord } from "./storage.ts";
 import { cursor, dueTimes, historyLimit } from "./timing.ts";
 
 export { conditions } from "./condition.ts";
+export { createFlows, type Flows } from "./flows/index.ts";
 export { scratchFolders } from "./scratch.ts";
 export { pendingSeeds } from "./storage.ts";
 export { type Clock, systemClock } from "./timing.ts";

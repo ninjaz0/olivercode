@@ -51,6 +51,7 @@ export function useRecording({
   const { speech, shell, engine } = useClient();
   const { settings } = useSettings();
   const { voice } = settings;
+  const translate = voice.translate && voice.destination !== "openai" && !trial;
   const route = useRoute();
   const task = route.page === "task" ? route.taskId : route.page;
   const toast = useToast();
@@ -135,7 +136,7 @@ export function useRecording({
       const after = draft.get();
       const at = after.start - result.text.length;
       toast({
-        text: w.organized,
+        text: translate ? w.translated : w.organized,
         action: {
           label: w.restore,
           run() {
@@ -155,7 +156,7 @@ export function useRecording({
     }
     if (submit && result.background !== undefined)
       setSend({ scope, background: result.background });
-  }, [scope, result, composing, submit, onText, blocked, draft, toast, stack]);
+  }, [scope, result, composing, submit, onText, blocked, draft, toast, stack, translate]);
   useLayoutEffect(() => {
     if (!send) return;
     setSend(undefined);
@@ -198,7 +199,7 @@ export function useRecording({
       preview,
       trial,
       taskId: route.page === "task" ? route.taskId : undefined,
-      format: !trial && draft ? organize(engine, settings) : undefined,
+      format: !trial && (draft || translate) ? organize(engine, settings, projectDir) : undefined,
       open: demo ? demoCapture : (input) => capture(shell, input),
       update: setState,
       failed,
@@ -208,8 +209,16 @@ export function useRecording({
         if (recording && draft) setClip({ scope, stack, value: recording });
         if (notSaved) toast(w.notSaved);
         if (meterOnly) toast(heard ? w.working : w.silence);
-        else if (text) setResult({ text, scope, original, background });
-        else toast(w.noSpeech);
+        else if (text) {
+          const fallback = translate && !original;
+          if (fallback)
+            toast(
+              !settings.textModels.speech || settings.textModels.speech.mode === "off"
+                ? w.translateNeedsModel
+                : w.translationFailed,
+            );
+          setResult({ text, scope, original, background: fallback ? undefined : background });
+        } else toast(w.noSpeech);
       },
     });
   }
@@ -317,7 +326,13 @@ export function useRecording({
       )}
       <div className="f oc-listen">
         {state.phase === "listening" ? <span className="live" /> : <Spinner />}
-        <b role="status">{demo && state.phase === "listening" ? w.mock : w[state.phase]}</b>
+        <b role="status">
+          {demo && state.phase === "listening"
+            ? w.mock
+            : translate && state.phase === "formatting"
+              ? w.translating
+              : w[state.phase]}
+        </b>
         <span className="wave" aria-hidden="true">
           {bars.map((i) => (
             <i

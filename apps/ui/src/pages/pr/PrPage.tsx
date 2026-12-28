@@ -214,6 +214,7 @@ function Page({
   );
   const detail = useResource(number ? load : null);
   const batch = useCloseRange(list, scope, refresh);
+  const [jump, setJump] = useState<{ number: number; id: string }>();
   function refresh() {
     batch.clear();
     append([]);
@@ -357,8 +358,19 @@ function Page({
           scope={scope}
           taskId={location.taskId}
           select={select}
-          refresh={refresh}
-          initial={number === location.number ? location.tab : undefined}
+          refresh={(id) => {
+            setJump(id ? { number, id } : undefined);
+            select(number);
+            refresh();
+          }}
+          threadId={jump?.number === number ? jump.id : undefined}
+          initial={
+            jump?.number === number
+              ? "files"
+              : number === location.number
+                ? location.tab
+                : undefined
+          }
           merge={number === location.number && location.merge}
         />
       ) : (

@@ -133,6 +133,16 @@ export function links(host: Host, gh: GitHub, store: Records, emit: (e: Event) =
       checks: d.checks,
       mergeable: d.mergeable,
       review: d.review,
+      threads: d.threads
+        .filter((t) => !t.resolved)
+        .map((t) => ({
+          path: t.path,
+          line: t.line,
+          side: t.side,
+          outdated: t.outdated,
+          context: sensitive(t.path) ? undefined : t.context,
+          comments: t.comments.map((c) => [c.author, c.body.slice(0, 500)]),
+        })),
       feedback: d.timeline
         .filter((x) => x.body)
         .slice(-6)

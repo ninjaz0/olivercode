@@ -204,3 +204,56 @@ test("同一轮操作超过两分钟仍有效，停止后不接受旧结果", as
   c.stop();
   await assert.rejects(run());
 });
+
+import { createContext, runInContext } from "node:vm";
+import { isolatedRead } from "../src/browser/inspect.ts";
+
+test("录屏按键在事件目标处过滤密码框、输入文字与合成事件，停止后清空", async () => {
+  class Field {
+    localName = "input";
+    password = false;
+    matches(selector: string) {
+      return this.password && selector.includes('input[type="password"]');
+    }
+  }
+  const target = new Field();
+  let keydown: (event: object) => void = () => assert.fail("没有监听按键");
+  const context = createContext({
+    HTMLElement: Field,
+    innerWidth: 500,
+    innerHeight: 300,
+    scrollX: 0,
+    scrollY: 0,
+    document: {
+      querySelectorAll: () => [],
+      addEventListener: (name: string, handler: typeof keydown) => {
+        if (name === "keydown") keydown = handler;
+      },
+    },
+  });
+  const wc = {
+    executeJavaScriptInIsolatedWorld: async (_: number, [script]: [{ code: string }]) =>
+      runInContext(script.code, context),
+  } as unknown as Parameters<typeof isolatedRead>[0];
+  const press = (key: string, options: object = {}) =>
+    keydown({ isTrusted: true, key, composedPath: () => [target], ...options });
+  const hint = async () => ((await isolatedRead(wc, { kind: "guard" })) as { key?: string }).key;
+  await isolatedRead(wc, { kind: "watch" });
+  press("Tab");
+  assert.equal(await hint(), undefined);
+  await isolatedRead(wc, { kind: "keys", enabled: true });
+  press("v", { ctrlKey: true });
+  assert.equal(await hint(), "Ctrl + V");
+  press("a");
+  press("Enter", { isTrusted: false });
+  assert.equal(await hint(), undefined);
+  target.password = true;
+  press("v", { metaKey: true });
+  target.password = false;
+  assert.equal(await hint(), undefined);
+  press("Enter");
+  assert.equal(await hint(), "Enter");
+  press("Tab");
+  await isolatedRead(wc, { kind: "keys", enabled: false });
+  assert.equal(await hint(), undefined);
+});

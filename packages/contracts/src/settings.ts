@@ -271,6 +271,7 @@ export const AppSettings = z.object({
     .prefault({}),
   // Choosing a delay still requires a preview and confirmation in each engine.
   autoSettleDays: z.int().min(0).max(3650).default(0),
+  keepPreviewDays: z.union([z.literal(7), z.literal(30), z.literal(90), z.literal(0)]).default(30),
   keepStepsDays: z.union([z.literal(0), z.literal(30), z.literal(90)]).default(0),
   keepBackupsDays: z.union([z.literal(7), z.literal(30), z.literal(0)]).default(30),
   maxFileMegabytes: z.union([z.literal(16), z.literal(100), z.literal(500)]).default(100),

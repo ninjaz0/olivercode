@@ -7,6 +7,7 @@ import {
   ConnectApi,
   type ConnectPreview,
   type EngineRequest,
+  FlowsApi,
   type Handlers,
   type Response,
   SchedulesApi,
@@ -40,6 +41,7 @@ import { type promptInbox, windowsPrompts } from "./prompt-links.ts";
 import { speechMain } from "./speechMain.ts";
 import { atomic, type LocalLog } from "./storage.ts";
 import type { createSystem } from "./system.ts";
+import { userCommand } from "./terminal-command.ts";
 import { text } from "./text.ts";
 import type { Grants } from "./transport.ts";
 import { createVault } from "./vault.ts";
@@ -204,13 +206,24 @@ export function attachBridge(options: Options) {
     return chosen;
   }
 
+  const cli = app.isPackaged ? userCommand(app.getPath("home"), dataDir) : undefined;
   const links = windowsPrompts(app, process.platform, app.isPackaged, process.execPath);
   const { showApp, ...visuals } = visualHandlers(win, save);
   const handlers: Handlers<typeof ShellApi> = {
     ...options.network,
     ...capture.handlers,
     async prompt({ ack }) {
-      return options.prompts.read(ack);
+      const result = options.prompts.read(ack);
+      if (result.item && "folder" in result.item) folders.add(result.item.folder);
+      return result;
+    },
+    async terminalCommand() {
+      return cli ? cli.status() : null;
+    },
+    async setTerminalCommand({ enabled }) {
+      if (!cli) throw new ServiceError("unsupported");
+      await cli.change(enabled);
+      return ok;
     },
     async setPromptLinks({ enabled }) {
       if (!links) throw new ServiceError("unsupported");
@@ -611,6 +624,32 @@ export function attachBridge(options: Options) {
     if (call.service === "setup") return setup(call);
     if (call.service === "speech") return voice.dispatch(call);
     const grants: Grants = {};
+    if (call.service === "flows" && call.method === "answer") {
+      const { command } = FlowsApi.methods.answer.input.parse(call.input);
+      if (command) {
+        if (/[\p{Cc}\p{Bidi_Control}]/u.test(command.projectDir))
+          throw new ServiceError("invalid_project");
+        const page = navigation;
+        const answer = await dialog.showMessageBox(win, {
+          type: "warning",
+          message: "允许工作流运行这条命令？",
+          detail: [
+            "命令可以改动文件或联网。选「以后都允许」后，这个工作流到这一步不再问，改了命令、换了文件夹或停用工作流会重新问。",
+            "所在文件夹",
+            command.projectDir,
+            "完整命令",
+            command.command,
+          ].join("\n\n"),
+          buttons: [text.cancel, "只这一次", "以后都允许"],
+          cancelId: 0,
+          defaultId: 0,
+          noLink: true,
+        });
+        if (answer.response < 1 || page !== navigation) throw new ServiceError("cancelled");
+        grants.condition = { projectDir: command.projectDir, command: command.command };
+        if (answer.response === 2) grants.remember = true;
+      }
+    }
     if (call.service === "schedules" && call.method === "save") {
       const {
         schedule: { condition, projectDir },

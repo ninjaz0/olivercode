@@ -33,7 +33,15 @@ export type Route =
   | { page: "board"; notice?: string }
   | { page: "tools"; toolId?: string }
   // `editId` opens the editor of one schedule. `toolId` starts a new one from a tool.
-  | { page: "auto"; editId?: string; toolId?: string }
+  | {
+      page: "auto";
+      editId?: string;
+      toolId?: string;
+      flows?: boolean;
+      runId?: string;
+      stepId?: string;
+      hook?: boolean;
+    }
   | { page: "issues"; ref?: IssueRef; focus?: "state" | "comment" }
   | { page: "usage"; review?: boolean; tab?: "cost" | "tokens" | "quota" }
   | { page: "settings"; section?: string };

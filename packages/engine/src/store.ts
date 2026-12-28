@@ -112,7 +112,8 @@ interface Records {
 type WithoutEnvelope<T> = T extends unknown ? Omit<T, "seq" | "at"> : never;
 type NewEvent = WithoutEnvelope<EngineEvent>;
 export type StoredStep =
-  Extract<Entry, { kind: "tool" }> | (Extract<Entry, { kind: "message" }> & { role: "thought" });
+  | Extract<Entry, { kind: "tool" }>
+  | (Extract<Entry, { kind: "message" }> & { role: "thought" | "assistant" });
 export interface Store {
   reply(taskId: string, entryId: string): string;
   pages: ReturnType<typeof pages>;
@@ -123,7 +124,10 @@ export interface Store {
     source: "entries" | "events",
     after: number,
     limit: number,
+    steps?: boolean,
+    previews?: boolean,
   ): { position: number; step?: StoredStep }[];
+  removePreview(entry: Extract<StoredStep, { kind: "message" }>): void;
   replaceStepEvent(seq: number, step: StoredStep): void;
   get<K extends keyof Records>(bucket: K, id: string): Records[K] | undefined;
   all<K extends keyof Records>(bucket: K, owner?: string): Records[K][];
@@ -354,10 +358,12 @@ export function sqlite(
   // an unbounded number of messages in one turn of the event loop.
   const stepPages = {
     entries: db.prepare(`SELECT rowid AS position,
-      CASE WHEN json_extract(body, '$.kind')='tool' OR json_extract(body,'$.role')='thought' THEN body END AS step
+      CASE WHEN (? AND (json_extract(body, '$.kind')='tool' OR json_extract(body,'$.role')='thought')) OR
+        (? AND json_extract(body,'$.role')='assistant' AND json_type(body,'$.visual')='object') THEN body END AS step
       FROM records WHERE bucket='entries' AND rowid>? ORDER BY rowid LIMIT ?`),
     events: db.prepare(`SELECT seq AS position,
-      CASE WHEN json_extract(body, '$.entry.kind')='tool' OR json_extract(body,'$.entry.role')='thought' THEN json_extract(body, '$.entry') END AS step
+      CASE WHEN (? AND (json_extract(body, '$.entry.kind')='tool' OR json_extract(body,'$.entry.role')='thought')) OR
+        (? AND json_extract(body,'$.entry.role')='assistant' AND json_type(body,'$.entry.visual')='object') THEN json_extract(body, '$.entry') END AS step
       FROM events WHERE seq>? ORDER BY seq LIMIT ?`),
   };
   const replaceStep = db.prepare(
@@ -376,8 +382,16 @@ export function sqlite(
     releaseMemory() {
       db.exec("PRAGMA shrink_memory");
     },
-    stepPage(source, after, limit) {
-      return stepPages[source].all(after, limit).map((row) => ({
+    removePreview(entry) {
+      if (!outgoing || entry.role !== "assistant" || !entry.visual)
+        throw new Error("invalid_preview");
+      // Only the visual changes. Re-indexing a stream would append the same text again.
+      const updated = { ...entry, visual: undefined };
+      save.run("entries", entry.entryId, JSON.stringify(updated), entry.taskId);
+      this.publish({ type: "entry", entry: updated });
+    },
+    stepPage(source, after, limit, steps = true, previews = false) {
+      return stepPages[source].all(Number(steps), Number(previews), after, limit).map((row) => ({
         position: Number(row.position),
         step: row.step ? JSON.parse(String(row.step)) : undefined,
       }));

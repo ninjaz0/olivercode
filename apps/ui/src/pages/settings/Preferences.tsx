@@ -13,9 +13,10 @@ import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { flow } from "../../app/workflows.ts";
 import { captureGroup } from "../../capture/preferences.tsx";
-import { Icon } from "../../kit/basic.tsx";
+import { Button, Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { writingGroup } from "../../writing/Preferences.tsx";
+import { useFlowPreferences } from "../auto/flows/Preferences.tsx";
 import { HelperGrants } from "../task/Helpers/Grants.tsx";
 import { h } from "../task/Helpers/text.ts";
 import type { Confirmation } from "./Confirm.tsx";
@@ -85,6 +86,7 @@ export function usePreferenceGroups(
   | "web"
   | "issues"
   | "vaults"
+  | "remote"
   | "project"
   | "proj"
   | "ai"
@@ -97,12 +99,49 @@ export function usePreferenceGroups(
   | "about"
 > {
   const { settings: s, save, agents, ask, space, trusted } = props;
+  const flowPreferences = useFlowPreferences();
   const toast = useToast();
   const { permissionCeiling } = useSettings();
   const { shell } = useClient();
   const { result: info, retry: refresh } = useRead(useCallback(() => shell.info({}), [shell]));
   const protocol = useAction(shell, w.linkFailed);
   const links = info?.promptLinks;
+  const { result: cli, retry: refreshCli } = useRead(
+    useCallback(() => shell.terminalCommand({}), [shell]),
+  );
+  const terminal = useAction(shell, "没能更改终端命令，请检查文件夹和终端配置能否写入。");
+  const installed = cli?.state === "installed";
+  const changeCommand = () => {
+    if (!cli) return;
+    const apply = () =>
+      terminal.run(async () => {
+        try {
+          await shell.setTerminalCommand({ enabled: !installed });
+          await refreshCli();
+          toast(installed ? "已移除 olivercode" : "已安装，打开新终端后输入 olivercode 文件夹");
+        } catch (error) {
+          if (error instanceof Error && error.message === "command_conflict") {
+            toast("已有同名命令，请先移走或改名。现有命令已保留。");
+            await refreshCli();
+            return;
+          }
+          throw error;
+        }
+      });
+    if (!cli.profile) return void apply();
+    const where = cli.profile === "PATH" ? "当前用户的 PATH" : `终端配置文件 ${cli.profile}`;
+    ask(
+      {
+        title: installed ? "移除 olivercode 命令？" : "安装 olivercode 命令？",
+        body: installed
+          ? `会移除命令，并从${where}撤回安装时添加的路径。其他设置会保留。`
+          : `会在${where}中添加命令所在的文件夹。新开终端后生效，随时可以在这里移除。`,
+        detail: cli.path,
+        confirm: installed ? "移除" : "安装",
+      },
+      apply,
+    );
+  };
   const steps = useStepRetention(props, props.showSteps);
   const previous = taskBeforeSettings();
   const previousAgent = useApp((s) => (previous ? s.tasks.get(previous)?.agentId : undefined));
@@ -208,6 +247,24 @@ export function usePreferenceGroups(
                 w.protocolHint,
               ),
             ]),
+        ...(cli
+          ? [
+              row(
+                "终端命令 olivercode",
+                cli.state === "conflict" ? (
+                  <span>已有同名命令</span>
+                ) : (
+                  <Button size="sm" disabled={terminal.busy} onClick={changeCommand}>
+                    {installed ? "移除" : "安装"}
+                  </Button>
+                ),
+                cli.state === "conflict"
+                  ? "现有文件已保留，移走或改名后再试。"
+                  : "输入 olivercode 文件夹，在新任务里打开它。",
+                "命令行 CLI PATH 安装 移除",
+              ),
+            ]
+          : []),
         toggle(w.last, s.openAtLastPrompt, (v) => void save({ openAtLastPrompt: v })),
       ),
       group(
@@ -365,6 +422,7 @@ export function usePreferenceGroups(
     threads: [
       group("", modelRow(props)),
       ...taskPreferences(),
+      flowPreferences,
       captureGroup(s.capture, save, capture),
       writingGroup(),
       group(
@@ -413,6 +471,31 @@ export function usePreferenceGroups(
             [0, w.forever],
           ],
           retain,
+        ),
+        choice<AppSettings["keepPreviewDays"]>(
+          w.keepPreview,
+          s.keepPreviewDays,
+          [
+            [7, w.days(7)],
+            [30, w.days(30)],
+            [90, w.days(90)],
+            [0, w.forever],
+          ],
+          (days) => {
+            const apply = () => save({ keepPreviewDays: days });
+            if (shorter(s.keepPreviewDays, days))
+              ask(
+                {
+                  title: w.shorterPreview(days),
+                  body: w.shorterPreviewBody,
+                  confirm: w.confirmShorter,
+                  danger: true,
+                },
+                apply,
+              );
+            else void apply();
+          },
+          w.previewHint,
         ),
         ...steps,
         space,

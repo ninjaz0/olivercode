@@ -296,3 +296,25 @@
   padding: 6px 10px 4px;
   font-size: calc(12px * var(--scale));
 }
+
+.pr-thread {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  margin: 10px 16px 12px;
+  padding: 12px 14px;
+  font-size: calc(13px * var(--scale));
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.pr-lines .pr-thread {
+  margin-left: clamp(16px, 9%, 80px);
+}
+.pr-thread .pr-note {
+  margin-top: 0;
+}
+.pr-page .pr-thread .pr-row .el {
+  min-width: 0;
+  max-width: 70%;
+}

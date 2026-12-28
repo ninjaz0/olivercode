@@ -115,7 +115,7 @@ export function forgeMock(
       [
         form ? "脚本/预约表单.js" : "脚本/价目.js",
         form
-          ? '@@ -0,0 +1,3 @@\n+const today = new Date();\n+const date = document.querySelector("[type=date]");\n+date.min = today.toISOString().slice(0, 10);'
+          ? '@@ -36,0 +36,3 @@\n+const today = new Date();\n+const date = document.querySelector("[type=date]");\n+date.min = today.toISOString().slice(0, 10);'
           : '@@ -0,0 +1,8 @@\n+const items = [\n+  ["美式", 22], ["拿铁", 28], ["手冲", 36]\n+];\n+for (const [name, price] of items) {\n+  const row = document.createElement("li");\n+  row.textContent = name + "  ¥" + price;\n+  document.getElementById("价目表").append(row);\n+}',
       ],
       [
@@ -154,6 +154,49 @@ export function forgeMock(
         source: "olive-studio/coffee",
       })),
       artifacts: [{ id: 1, name: "网站预览.zip", bytes: 1256200, expired: false }],
+      threads: form
+        ? [
+            {
+              id: "T1",
+              version: "v1",
+              path: files[1][0],
+              side: "RIGHT",
+              line: 38,
+              context: files[1][1],
+              resolved: false,
+              outdated: false,
+              canResolve: true,
+              canReopen: false,
+              canReply: true,
+              incomplete: false,
+              comments: [
+                {
+                  id: "C1",
+                  author: "zhou",
+                  at: Date.now() - 1000000,
+                  body: "这里要防止空值，找不到日期输入框时先返回。",
+                },
+              ],
+            },
+            {
+              id: "T2",
+              version: "v2",
+              path: files[0][0],
+              side: "LEFT",
+              line: 16,
+              context: "-  <input type=number>",
+              resolved: false,
+              outdated: true,
+              canResolve: true,
+              canReopen: false,
+              canReply: true,
+              incomplete: false,
+              comments: [
+                { id: "C2", author: "lin", at: Date.now() - 86400000, body: "人数最少是 1 位。" },
+              ],
+            },
+          ]
+        : [],
       timeline: form
         ? []
         : [
@@ -176,7 +219,7 @@ export function forgeMock(
   const scope = (s: { repo: ForgeRepo; account: string; number: number }) =>
     [s.repo.host, s.repo.owner, s.repo.name, s.account, s.number].join("/");
   const draftKey = (s: Parameters<AppClient["forge"]["draft"]>[0]) =>
-    [scope(s), s.kind, s.head, s.base].join("/");
+    [scope(s), s.kind, s.head, s.base, s.threadId].join("/");
   const id = () => ({
     planId: crypto.randomUUID(),
     expiresAt: Date.now() + 300000,
@@ -272,6 +315,15 @@ export function forgeMock(
         ...k,
         ...s,
         action: a.kind === "publish" ? { ...a, public: !!a.public } : a,
+        threadTargets:
+          a.kind === "threads"
+            ? a.edits.map((e) => {
+                const t =
+                  d.threads.find((t) => t.id === e.threadId && t.version === e.version) ??
+                  invalid();
+                return { ...t, excerpt: t.comments[0]?.body ?? "" };
+              })
+            : undefined,
         private: a.kind !== "publish" || !a.public,
         copyConnection:
           a.kind === "copy" && params.has("gitAuth")
@@ -353,6 +405,24 @@ export function forgeMock(
           break;
         case "request":
           d.reviewers.push(...a.reviewers);
+          break;
+        case "threads":
+          for (const edit of a.edits) {
+            const t =
+              d.threads.find((t) => t.id === edit.threadId && t.version === edit.version) ??
+              invalid();
+            if (edit.body)
+              t.comments.push({
+                id: crypto.randomUUID(),
+                author: account,
+                body: edit.body,
+                at: Date.now(),
+              });
+            t.resolved = edit.resolved ?? t.resolved;
+            t.canResolve = !t.resolved;
+            t.canReopen = t.resolved;
+            t.version = crypto.randomUUID();
+          }
           break;
         case "comment":
         case "review":

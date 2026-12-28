@@ -148,6 +148,7 @@ export function Details({
   d,
   taskId,
   initial = "summary",
+  threadId,
   merge,
   select,
   refresh,
@@ -156,14 +157,17 @@ export function Details({
   d: ForgeDetail;
   taskId?: string;
   initial?: Tab;
+  threadId?: string;
   merge?: boolean;
   select: (n: number) => void;
-  refresh: () => void;
+  refresh: (id?: string) => void;
 }) {
   const links = useLinks().filter((l) => same(l, scope) && l.number === d.number);
   const link = links.find((l) => l.taskId === taskId) ?? links[0];
   const ctx = { scope, d, taskId: link?.taskId ?? taskId };
   const toast = useToast();
+  const openThreads = d.threads.filter((t) => !t.resolved);
+  const [focusThread, focus] = useState(threadId);
   const [tab, setTab] = useState<Tab>(initial),
     [modal, show] = useState<Window | undefined>(merge ? "merge" : undefined),
     [menu, setMenu] = useState<Anchor>(),
@@ -347,6 +351,7 @@ export function Details({
               .map(
                 (x) =>
                   ({
+                    threads: t.codeThreads,
                     files: t.files,
                     commits: t.commits,
                     timeline: t.timeline,
@@ -361,6 +366,26 @@ export function Details({
         )}
         {tab === "summary" && (
           <div className="pr-pad">
+            {!!openThreads.length && (
+              <div className="pr-row">
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    focus(openThreads[0]?.id);
+                    setCommit(undefined);
+                    setTab("files");
+                  }}
+                >
+                  <Icon name="msg" size="s" />
+                  {openThreads.length} {t.awaiting}
+                </Button>
+                {isOpen && d.source && (
+                  <Button size="sm" kind="outline" onClick={() => show("fix")}>
+                    {t.fix}
+                  </Button>
+                )}
+              </div>
+            )}
             <div className="say pr-prose">{d.body || d.title}</div>
             {d.mergeable === "conflict" && (
               <div className="pr-row rd">
@@ -482,6 +507,8 @@ export function Details({
             <Code
               ctx={ctx}
               commit={commit}
+              focusThread={focusThread}
+              refresh={refresh}
               plan={plan}
               note={(l) => {
                 review.update({ lines: [...review.draft.lines, l] });
@@ -576,7 +603,7 @@ export function Details({
           {entry(t.copyNumber, "copy", () => copy(String(d.number)))}
           <div className="sep" />
           {entry(t.copy, "fork", () => show("copy"))}
-          {isOpen && d.source && entry("按审查意见改", "pen", () => show("fix"))}
+          {isOpen && d.source && entry(t.fix, "pen", () => show("fix"))}
           {entry(t.link, "pin", () => show("link"))}
           {isOpen && can("request") && entry(t.request, "msg", () => show("request"))}
           {can("edit") && (isOpen || d.state === "closed") && <div className="sep" />}

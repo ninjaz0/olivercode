@@ -19,6 +19,7 @@ import { hasLayer, ToastHost, useToast } from "../kit/overlay.tsx";
 import { useScheduleNotices } from "../pages/auto/notices.ts";
 import { ImportDialog } from "../pages/settings/ai/ImportDialog.tsx";
 import { HealthNotices } from "../pages/settings/health/Notices.tsx";
+import { errors as remoteErrors, w as remoteWords } from "../pages/settings/remote/text.ts";
 import { Activity } from "../pages/task/Activity.tsx";
 import { SecretPasteGuard } from "../pages/task/Secret.tsx";
 import { resolveBindings } from "../shortcuts/bindings.ts";
@@ -273,6 +274,12 @@ function Workspace({
     page === "pr" ||
     page === "issues";
   const toast = useToast();
+  useEffect(() => {
+    if (owner) return;
+    return client.remote.subscribe(({ stopped }) => {
+      if (stopped) toast(remoteErrors[stopped] ?? remoteWords.stopped);
+    });
+  }, [client, toast]);
   useEffect(() => {
     if (!owner || !ready) return;
     const failed = () => toast(o.draftError);

@@ -299,7 +299,12 @@ export function browserGroups({ settings, save }: ReturnType<typeof usePreferenc
         ],
         (fps) => set({ fps }),
       ),
-      toggle("显示快捷键", b.keys, (keys) => set({ keys })),
+      toggle(
+        "录屏时显示按键",
+        b.keys,
+        (keys) => set({ keys }),
+        "显示快捷键、回车和方向键等，略过输入的文字和密码框里的按键。",
+      ),
       toggle("标记鼠标点击", b.clicks, (clicks) => set({ clicks })),
     ),
     group(

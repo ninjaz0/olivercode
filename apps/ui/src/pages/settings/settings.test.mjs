@@ -7,8 +7,8 @@ import { baseName, operationFor, pathKey } from "./operations.ts";
 import { sections } from "./text.ts";
 
 test("保留期缩短需要确认，一直留着是最长期限", () => {
-  for (const old of [0, 7, 30]) {
-    for (const next of [0, 7, 30]) {
+  for (const old of [0, 7, 30, 90]) {
+    for (const next of [0, 7, 30, 90]) {
       assert.equal(shorter(old, next), (next || Infinity) < (old || Infinity));
     }
   }
@@ -17,7 +17,9 @@ test("保留期缩短需要确认，一直留着是最长期限", () => {
 test("列出已实现的分区，原型入口和未知入口都能定位", () => {
   const keys = navigation.flatMap((g) => g.items.map(([key]) => key));
   assert.deepEqual(keys, Object.keys(sections));
-  assert.equal(keys.length, 23);
+  assert.equal(keys.length, 24);
+  assert.equal(sectionOf("pair"), "remote");
+  assert.equal(sectionOf("s_env"), "remote");
   assert.equal(sectionOf("s_vaults"), "vaults");
   assert.equal(sectionOf("s_sec"), "vaults");
   assert.equal(sectionOf("s_mcp"), "mcp");

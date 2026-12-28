@@ -12,6 +12,7 @@ import {
   downloadFolders,
   type EngineRequest,
   effectiveSettings,
+  FlowsApi,
   gitPreferences,
   type Project,
   type Response,
@@ -27,8 +28,10 @@ import { createForge } from "@olivercode/forge";
 import { createGit, desktopMachine } from "@olivercode/git";
 import { capacity, createHealth } from "@olivercode/health";
 import { createIssues, emptyData, IssueData, issueTools } from "@olivercode/issues";
+import { createRemote } from "@olivercode/remote";
 import {
   conditions,
+  createFlows,
   createSchedules,
   pendingSeeds,
   scratchFolders,
@@ -46,7 +49,7 @@ import { z } from "zod";
 import type { BrowserBridge } from "./browser/transport.ts";
 import { adapterEnvironment, childEnvironment, modePaths, type Runtime } from "./config.ts";
 import { authorizeEnginePaths } from "./engine-consent.ts";
-import { fileTarget, inside, localPath, safePart, selectedFolder } from "./policy.ts";
+import { fileTarget, inside, localPath, relativeFile, safePart, selectedFolder } from "./policy.ts";
 import { agentProvider, setupOptions } from "./programs.ts";
 import { modeSeeds } from "./seeds.ts";
 import { atomic, createSettings, readJson } from "./storage.ts";
@@ -119,6 +122,7 @@ export async function assemble(
       next.health.protectLinux !== current.health.protectLinux ||
       next.maxFileMegabytes !== current.maxFileMegabytes ||
       next.keepBackupsDays !== current.keepBackupsDays ||
+      next.keepPreviewDays !== current.keepPreviewDays ||
       next.keepStepsDays !== current.keepStepsDays ||
       next.autoSettleDays !== current.autoSettleDays ||
       !isDeepStrictEqual(next.textLimits, current.textLimits) ||
@@ -131,6 +135,7 @@ export async function assemble(
         taskLimit: next.health.parallel || (await capacity(next.health.protectLinux)).recommended,
         maxFileMegabytes: next.maxFileMegabytes,
         keepBackupsDays: next.keepBackupsDays,
+        keepPreviewDays: next.keepPreviewDays,
         keepStepsDays: next.keepStepsDays,
         autoSettleDays: next.autoSettleDays,
         textModels: next.textModels,
@@ -247,6 +252,7 @@ export async function assemble(
     agents: demo ? new Map([["test", await simulation(config)]]) : new Map(),
     maxFileMegabytes: current.maxFileMegabytes,
     keepBackupsDays: current.keepBackupsDays,
+    keepPreviewDays: current.keepPreviewDays,
     keepStepsDays: current.keepStepsDays,
     autoSettleDays: current.autoSettleDays,
     textModels: current.textModels,
@@ -474,7 +480,56 @@ export async function assemble(
     exclusive: engine.git.exclusive,
   });
   const issuesFile = join(root, demo ? "issues-demo.json" : "issues.json");
+  const issueService = createIssues({
+    vault: demo ? undefined : vault,
+    github: demo ? undefined : forge.request,
+    engine: {
+      subscribe: (fn) => engine.subscribe(fn),
+      request: (input) => request(input, {}),
+    },
+    storage: {
+      load: () => readJson(issuesFile, IssueData, emptyData(), signal),
+      save: (data) => atomic(issuesFile, JSON.stringify(data)),
+    },
+    send: async (url, init) => {
+      if (demo) throw new ServiceError("simulation_only");
+      return fetch(url, {
+        ...init,
+        signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]),
+      });
+    },
+  });
+  const flows = createFlows({
+    file: join(paths.engine, "flows.sqlite"),
+    engine: {
+      subscribe: (listener) => engine.subscribe(listener),
+      request: (input) => request(input, {}),
+    },
+    clock: systemClock,
+    trusted: async (dir) => known.has(dir) && (await isTrusted(dir)),
+    exclusive: engine.git.exclusive,
+    forge: forge.handlers,
+    issues: issueService.handlers,
+    vault: demo ? undefined : vault,
+  });
   const services = {
+    remote: createRemote({
+      dataDir: paths.engine,
+      webDir: join(dirname(config.adapter.script), "remote-web"),
+      engine,
+      version: "0.1.0",
+      terminal: terminal.handlers,
+      async beforeFiles(task, path) {
+        if (path !== undefined) relativeFile(path);
+        if (!(await isTrusted(task.workDir))) throw new ServiceError("untrusted_project");
+      },
+      async beforeWrite(task) {
+        beforeTurn(task.agentId);
+        if (!(await isTrusted(task.projectDir)) || !(await isTrusted(task.workDir)))
+          throw new ServiceError("untrusted_project");
+        await health.beforeWrite();
+      },
+    }),
     text,
     connect,
     usage,
@@ -482,25 +537,8 @@ export async function assemble(
     appearance: createAppearance(root, () => current, atomic),
     git,
     forge,
-    issues: createIssues({
-      vault: demo ? undefined : vault,
-      github: demo ? undefined : forge.request,
-      engine: {
-        subscribe: (fn) => engine.subscribe(fn),
-        request: (input) => request(input, {}),
-      },
-      storage: {
-        load: () => readJson(issuesFile, IssueData, emptyData(), signal),
-        save: (data) => atomic(issuesFile, JSON.stringify(data)),
-      },
-      send: async (url, init) => {
-        if (demo) throw new ServiceError("simulation_only");
-        return fetch(url, {
-          ...init,
-          signal: AbortSignal.any([signal, ...(init.signal ? [init.signal] : [])]),
-        });
-      },
-    }),
+    issues: issueService,
+    flows,
     delegates: engine.delegates,
     secrets: engine.secrets,
     vaults,
@@ -532,6 +570,7 @@ export async function assemble(
   const issues = issueTools(services.issues.handlers, engine);
   appTools = () => ({
     schedules: schedules.handlers,
+    flows: flows.handlers,
     terminal,
     forge: forge.handlers,
     issues: issues.invoke,
@@ -707,12 +746,14 @@ export async function assemble(
       await refreshAgents();
       // A storage failure is surfaced on the page. Keep the engine usable.
       if (!signal.aborted) await schedules.start().catch(() => {});
+      if (!signal.aborted) await flows.start();
       if (!signal.aborted && current.scratchCleanupDays && initial.type === "tasks") {
         const catalog = await schedules.handlers.list({}).catch(() => undefined);
         if (catalog && !catalog.damaged) {
           const used = new Set([
             ...tasks.flatMap((t) => [t.projectDir, t.workDir]),
             ...catalog.schedules.map((j) => j.projectDir),
+            ...(await flows.handlers.list({})).flows.map((f) => f.projectDir),
             current.newTask.projectDir ?? "",
             ...Object.keys(current.projectSettings ?? {}),
             ...Object.keys(current.copies.projects ?? {}),
@@ -754,6 +795,18 @@ export async function assemble(
           if (grants.folder !== folder || (await selectedFolder(folder, root)) !== folder)
             throw new ServiceError("folder_not_selected");
         }
+      }
+      if (call.service === "flows" && call.method === "answer") {
+        const input = FlowsApi.methods.answer.input.parse(call.input);
+        const { command } = input;
+        if (
+          command &&
+          (grants.condition?.projectDir !== command.projectDir ||
+            grants.condition.command !== command.command)
+        )
+          throw new ServiceError("access_denied");
+        if (command) command.remember = !!grants.remember;
+        return invoke(flows.handlers, { ...call, input });
       }
       if (call.service === "schedules" && call.method === "save") {
         const {
@@ -878,9 +931,11 @@ export async function assemble(
     async close() {
       const results = await Promise.allSettled([
         saveIndex,
+        services.remote.close(),
         health.close(),
         usage.close(),
         schedules.close(),
+        flows.close(),
         services.issues.close(),
         services.text.close(),
         vaults.close(),

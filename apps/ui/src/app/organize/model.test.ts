@@ -217,3 +217,14 @@ test("保存视图只带筛选和顺序，不覆盖任务卡、图标和窗口",
   for (const value of ['["time"]', '["title","title"]', '["title","extra"]', "[abc]"])
     assert.equal(suggestion(`{"sidebarRow":${value}}`), undefined);
 });
+
+test("项目显示名字只改标题，原路径保留", () => {
+  const data = lists([make("a")]);
+  data.projects.set("D:/project", {
+    projectDir: "D:/project",
+    displayName: "我的项目",
+    pinned: false,
+  });
+  const rows = taskList(data, { ...sidebar, group: "folder" }, false, new Set());
+  assert.ok(rows.some((r) => "path" in r && r.path === "D:/project" && r.title === "我的项目"));
+});

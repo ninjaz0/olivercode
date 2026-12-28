@@ -113,6 +113,7 @@ export function taskList(
   const sections = new Map<string, Task[]>();
   const rows: ListItem[] = [];
   const paths = new Map<string, string>();
+  const label = (path: string) => lists.projects.get(path)?.displayName ?? folderName(path);
   const members = new Map<string, Set<string>>();
   function project(path: string) {
     const root = projectKey(path),
@@ -227,7 +228,7 @@ export function taskList(
             section: options.fold,
           });
         else
-          add(sub, folderName(paths.get(id) ?? id), {
+          add(sub, label(paths.get(id) ?? id), {
             icon: "folder",
             path: paths.get(id),
             paths: [...(members.get(id) ?? [])],
@@ -284,7 +285,7 @@ export function taskList(
     const dirs = [...paths];
     if (manual) dirs.sort(([a], [b]) => (rank.get(a) ?? Infinity) - (rank.get(b) ?? Infinity));
     for (const [key, path] of dirs)
-      add(`folder-${key}`, folderName(path), {
+      add(`folder-${key}`, label(path), {
         icon: "folder",
         path,
         paths: [...(members.get(key) ?? [])],

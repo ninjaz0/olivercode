@@ -65,6 +65,16 @@ await cp(join(pty, native), join(target, native), {
 });
 if (process.platform === "darwin") await chmod(join(target, native, "spawn-helper"), 0o755);
 await copySpeech(out);
+const phone = join(root, "../remote-web/dist");
+if (existsSync(join(phone, "index.html"))) {
+  await cp(phone, join(out, "remote-web"), { recursive: true, dereference: false });
+} else {
+  await build({
+    root: join(root, "../../packages/remote/web"),
+    configFile: false,
+    build: { outDir: join(out, "remote-web"), target: "es2022", emptyOutDir: true },
+  });
+}
 await cp(join(root, "../ui/dist"), join(out, "ui"), { recursive: true });
 await cp(join(root, "../../tools"), join(out, "tools"), { recursive: true });
 await cp(join(root, "adapters"), join(out, "adapters"), {

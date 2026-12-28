@@ -69,13 +69,15 @@ function trim(step: StoredStep): StoredStep {
 export class StepRetention {
   private readonly ledger: Ledger;
   private days: Days;
+  private previews: AppSettings["keepPreviewDays"];
   private timer?: NodeJS.Timeout;
   private running?: Promise<void>;
   private generation = 0;
   private closed = false;
   private readonly estimates = new Map<string, symbol>();
 
-  constructor(ledger: Ledger, days: Days = 0) {
+  constructor(ledger: Ledger, days: Days = 0, previews: AppSettings["keepPreviewDays"] = 30) {
+    this.previews = previews;
     this.ledger = ledger;
     this.days = days;
   }
@@ -93,18 +95,19 @@ export class StepRetention {
     this.generation++;
     clearInterval(this.timer);
   }
-  configure(days: Days) {
-    if (this.days === days) return this.running;
+  configure(days = this.days, previews = this.previews) {
+    if (this.days === days && previews === this.previews) return this.running;
+    this.previews = previews;
     this.days = days;
     this.generation++;
     this.running = undefined;
     return this.clean();
   }
   async clean() {
-    if (!this.days || this.closed) return;
+    if ((!this.days && !this.previews) || this.closed) return;
     if (this.running) return this.running;
     const generation = this.generation;
-    this.running = this.sweep(generation, Date.now() - this.days * day).finally(() => {
+    this.running = this.sweep(generation, Date.now()).finally(() => {
       if (generation === this.generation) this.running = undefined;
     });
     return this.running;
@@ -180,19 +183,27 @@ export class StepRetention {
       if (this.estimates.get(requestId) === run) this.estimates.delete(requestId);
     }
   }
-  private async sweep(generation: number, cutoff: number) {
+  private async sweep(generation: number, now: number) {
     const db = this.ledger.db;
     for (const source of ["entries", "events"] as const) {
       let cursor = 0;
       for (;;) {
         await setImmediate();
         if (generation !== this.generation) return;
-        const page = db.stepPage(source, cursor, batch);
+        const page = db.stepPage(source, cursor, batch, !!this.days, !!this.previews);
         const candidates = page.filter(({ step }) => step && !trimmed(step));
         if (candidates.length)
           db.transaction(() => {
             for (const { position, step } of candidates) {
               if (!step) continue;
+              if (step.kind === "message" && step.role === "assistant") {
+                if (source === "events") {
+                  const saved = db.get("entries", step.entryId);
+                  if (saved?.kind === "message" && !saved.visual)
+                    db.replaceStepEvent(position, { ...step, visual: undefined });
+                } else if (this.eligible(step, now - this.previews * day)) db.removePreview(step);
+                continue;
+              }
               if (source === "events") {
                 // A crash between passes can leave earlier versions in replay.
                 // Scrub only versions whose canonical step was already trimmed.
@@ -207,7 +218,7 @@ export class StepRetention {
                   db.replaceStepEvent(position, trim(step));
                 continue;
               }
-              if (this.eligible(step, cutoff)) this.ledger.saveEntry(trim(step));
+              if (this.eligible(step, now - this.days * day)) this.ledger.saveEntry(trim(step));
             }
           });
         const last = page.at(-1);

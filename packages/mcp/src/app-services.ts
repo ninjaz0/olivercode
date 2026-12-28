@@ -2,6 +2,7 @@ import { basename } from "node:path";
 import {
   type AppSettings,
   type Cadence,
+  type FlowsApi,
   type ForgeApi,
   type Handlers,
   type IssuePlan,
@@ -25,6 +26,7 @@ import {
 } from "./app-policy.ts";
 
 export interface AppServices {
+  flows?: Handlers<typeof FlowsApi>;
   schedules?: Handlers<typeof SchedulesApi> & {
     save(
       input: Parameters<Handlers<typeof SchedulesApi>["save"]>[0],
@@ -74,7 +76,7 @@ export function available<T>(value: T | undefined): T {
   return value;
 }
 
-function cadenceLabel(value: Cadence) {
+export function cadenceLabel(value: Cadence) {
   switch (value.kind) {
     case "daily":
       return `每天 ${value.time}`;

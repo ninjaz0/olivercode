@@ -17,11 +17,14 @@ export * from "./appearance.ts";
 export * from "./delegates.ts";
 export * from "./drafts.ts";
 export * from "./files.ts";
+export * from "./flow-service.ts";
+export * from "./flows.ts";
 export * from "./forge.ts";
 export * from "./git.ts";
 export * from "./health.ts";
 export * from "./issues.ts";
 export * from "./project-settings.ts";
+export * from "./remote.ts";
 export * from "./render.ts";
 export * from "./schedules.ts";
 export * from "./secrets.ts";
@@ -591,6 +594,7 @@ export const Task = z.object({
   secret: SecretRequest.optional(),
   // The same words given to several AIs at once.
   batchId: id.optional(),
+  flowRunId: z.uuid().optional(),
   // Started by a schedule.
   scheduleId: id.optional(),
   forkedFrom: id.optional(),
@@ -672,6 +676,7 @@ export const Command = z.discriminatedUnion("type", [
       .optional(),
     batchId: id.optional(),
     scheduleId: id.optional(),
+    flowRunId: z.uuid().optional(),
     report: Report.optional(),
   }),
   z.strictObject({
@@ -877,6 +882,8 @@ export const Command = z.discriminatedUnion("type", [
     ...command,
     type: z.literal("save_project"),
     projectDir: id,
+    displayName: text.max(150).nullable().optional(),
+    expectedVersion: id.optional(),
     pinned: z.boolean().optional(),
     actions: z.array(ProjectAction.refine(canSaveAction)).max(50).optional(),
   }),
@@ -1035,6 +1042,7 @@ export const WorkflowQuery = z.discriminatedUnion("type", [
     type: z.literal("generate_text"),
     requestId: id,
     purpose: TextPurpose.exclude(["suggestion"]),
+    translateToEnglish: z.boolean().optional(),
     // Desktop requires a trusted project for the relative names in paths.
     projectDir: id.optional(),
     input: text,
@@ -1152,6 +1160,7 @@ export type CopyInfo = z.infer<typeof CopyInfo>;
 const agent = { status: AgentStatus, quota: Quota };
 const project = {
   projectDir: id,
+  displayName: text.max(150).optional(),
   trusted: z.boolean(),
   recoveryPending: z.boolean(),
   pinned: z.boolean().default(false),

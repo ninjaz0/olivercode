@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { AppSettings } from "@olivercode/contracts";
 import { projectNumber } from "../../engine/src/app-tools.ts";
 import { fixture, temporary } from "../../engine/test/fixture.ts";
-import { createSchedules, systemClock } from "../../schedules/src/index.ts";
+import { createFlows, createSchedules, systemClock } from "../../schedules/src/index.ts";
 import { type Script, trace } from "../../testing-agent/src/index.ts";
 import type { AppServices } from "../src/index.ts";
 
@@ -18,7 +18,11 @@ const mcp = {
 function app(name: string, args: Record<string, unknown> = {}, count = 1) {
   return { op: "mcp", name: "app", args: { name, args }, count } as const;
 }
-async function setup(t: TestContext, turns: Script["turns"] | ((root: string) => Script["turns"])) {
+async function setup(
+  t: TestContext,
+  turns: Script["turns"] | ((root: string) => Script["turns"]),
+  appSettings?: () => AppSettings,
+) {
   const temp = temporary(t);
   const services: AppServices = {};
   const f = await fixture(
@@ -29,7 +33,7 @@ async function setup(t: TestContext, turns: Script["turns"] | ((root: string) =>
     },
     3,
     temp,
-    { mcp, appTools: () => services },
+    { mcp, appTools: () => services, appSettings },
   );
   await f.trust();
   async function create(text: string, id = "t", permission: "ask" | "all" = "ask") {
@@ -633,4 +637,167 @@ test("交接已就绪的副本沿用发起任务权限，保留原任务，重�
   assert.equal((await f.conversation("first")).task.permission, "ask");
   await f.wait("completed", child.taskId);
   assert.deepEqual(f.calls(), ["mcp app ok", "mcp app ok"]);
+});
+
+test("全部不问也要完整核对项目命令，同意只保存，保留未改项和原信任", async (t) => {
+  const command = `printf '%s' ${"很长".repeat(2100)} 尾行`;
+  const f = await setup(t, [
+    [
+      app("update_project", {
+        displayName: "小林的商店",
+        pinned: true,
+        defaultActionId: "b",
+        actions: [
+          { actionId: "b", name: "检查", command },
+          { name: "预览", command: "pnpm dev" },
+        ],
+      }),
+      app("read_project"),
+      app("update_project", { trusted: true }),
+    ],
+  ]);
+  await f.send({
+    type: "save_project",
+    commandId: randomUUID(),
+    projectDir: f.projectDir,
+    actions: [
+      { actionId: "a", name: "旧", command: "echo ok", openPreview: false },
+      { actionId: "b", name: "测试", command: "pnpm test", openPreview: true },
+    ],
+  });
+  await f.create("改常用操作", "t", "all");
+  const card = await f.approve();
+  assert.ok(card.command?.includes(command) && card.command.includes("pnpm dev"));
+  assert.deepEqual(
+    card.options.map((o) => o.optionId),
+    ["once", "deny"],
+  );
+  await f.wait("completed");
+  const p = await f.send({ type: "project", projectDir: f.projectDir });
+  assert.ok(p.type === "project" && p.trusted && p.pinned);
+  assert.equal(p.displayName, "小林的商店");
+  assert.deepEqual(
+    p.actions.map((a) => a.name),
+    ["检查", "旧", "预览"],
+  );
+  assert.equal(p.actions[0]?.openPreview, true);
+  assert.deepEqual(f.calls(), ["mcp app ok", "mcp app ok", "mcp app denied"]);
+});
+test("用户在核对期间另存项目操作，旧卡不覆盖", async (t) => {
+  const f = await setup(t, [
+    [app("update_project", { actions: [{ name: "检查", command: "pnpm test" }] })],
+  ]);
+  await f.create("保存操作");
+  await f.wait("awaiting_approval");
+  await f.send({
+    type: "save_project",
+    commandId: randomUUID(),
+    projectDir: f.projectDir,
+    actions: [{ actionId: "a", name: "用户", command: "pnpm run local", openPreview: false }],
+  });
+  await f.approve();
+  await f.wait("completed");
+  const p = await f.send({ type: "project", projectDir: f.projectDir });
+  assert.ok(p.type === "project");
+  assert.deepEqual(
+    p.actions.map((a) => a.name),
+    ["用户"],
+  );
+  assert.deepEqual(f.calls(), ["mcp app denied"]);
+});
+
+test("本轮只选已启用 AI 声明的模型和推理强度，收紧权限后不能改回去", async (t) => {
+  const taskId = "t";
+  const f = await setup(t, [
+    [
+      app("read_task", { taskId }),
+      app("configure_task", { taskId, model: "other", permission: "ask" }),
+      app("configure_task", {
+        taskId,
+        model: "default",
+        reasoning: "high",
+        permission: "ask",
+        autoSettle: false,
+      }),
+      app("configure_task", { taskId, permission: "all" }),
+      app("configure_task", { taskId, reasoning: "arbitrary" }),
+      app("configure_task", { taskId, agentId: "unknown", model: "default" }),
+    ],
+  ]);
+  await f.create("改设置", taskId, "all");
+  const { task } = await f.wait("completed");
+  assert.equal(task.permission, "ask");
+  assert.equal(task.settings.model, "default");
+  assert.equal(task.settings.effort, "high");
+  assert.equal(task.neverSettle, true);
+  assert.deepEqual(f.calls(), [
+    "mcp app ok",
+    "mcp app denied",
+    "mcp app ok",
+    ...Array(3).fill("mcp app denied"),
+  ]);
+});
+test("改推理强度先问，拒绝后保留原设置", async (t) => {
+  const f = await setup(t, [[app("configure_task", { taskId: "t", reasoning: "high" })]]);
+  await f.create("试试高强度");
+  const card = await f.approve("deny");
+  assert.match(card.command ?? "", /推理强度.*high/);
+  const { task } = await f.wait("completed");
+  assert.equal(task.settings.effort, undefined);
+  assert.deepEqual(f.calls(), ["mcp app denied"]);
+});
+
+test("项目核对中停用 AI 后不能继续改模型", async (t) => {
+  const settings = AppSettings.parse({});
+  const f = await setup(
+    t,
+    [[app("configure_task", { taskId: "t", model: "default", reasoning: "high" })]],
+    () => settings,
+  );
+  await f.create("切换到高强度");
+  await f.wait("awaiting_approval");
+  settings.projectAllowedAgents = { [realpathSync(f.projectDir)]: [] };
+  await f.approve();
+  const { task } = await f.wait("completed");
+  assert.equal(task.settings.effort, undefined);
+  assert.deepEqual(f.calls(), ["mcp app denied"]);
+});
+
+test("即使当前任务允许所有操作，写工作流也要看完整中文步骤卡，重复调用只保存一次", async (t) => {
+  const definition = {
+    version: 1,
+    agentId: "current",
+    title: "订单早报",
+    trigger: { kind: "schedule", cadence: { kind: "daily", time: "09:00" } },
+    steps: [
+      { id: "check", kind: "ai", title: "汇总", prompt: "核对昨天的订单" },
+      { id: "ask", kind: "ask", title: "等我确认", question: "可以交付吗？" },
+      { id: "print", kind: "command", title: "输出", command: "echo done" },
+    ],
+  };
+  const f = await setup(t, [[app("write_flow", { definition }, 2), app("list_flows")]]);
+  const flows = createFlows({
+    file: join(f.root, "flows.sqlite"),
+    engine: f.engine,
+    clock: systemClock,
+    trusted: async (dir) => dir === realpathSync.native(f.projectDir),
+    exclusive: f.engine.git.exclusive,
+  });
+  f.cleanup.defer(() => flows.close());
+  f.services.flows = flows.handlers;
+  await f.create("每天早上汇总订单", "t", "all");
+  await f.wait("awaiting_approval");
+  assert.equal((await flows.handlers.list({})).flows.length, 0);
+  const card = await f.approve();
+  assert.match(
+    card.command ?? "",
+    /每天 09:00.*每次都问.*1\. 汇总.*核对昨天的订单.*2\. 等我确认.*3\. 输出.*echo done/s,
+  );
+  assert.doesNotMatch(card.command ?? "", /"steps"|"kind"/);
+  await f.wait("completed");
+  const list = await flows.handlers.list({});
+  assert.equal(list.flows.length, 1);
+  assert.equal(list.flows[0]?.definition.agentId, "test");
+  assert.equal(list.flows[0]?.definition.permission, "ask");
+  assert.deepEqual(f.calls(), Array(3).fill("mcp app ok"));
 });

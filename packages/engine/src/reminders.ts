@@ -116,6 +116,7 @@ export class Reminders {
   }
   private enabled(task: Task) {
     if (
+      task.flowRunId ||
       task.sideOf ||
       task.delegate ||
       task.goal ||

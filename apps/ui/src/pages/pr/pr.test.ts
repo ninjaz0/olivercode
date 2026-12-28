@@ -4,6 +4,7 @@ import type { NativeEnginePort } from "@olivercode/contracts";
 import { forgeBranch } from "../../mock/forge.ts";
 import { gitMock } from "../../mock/git.ts";
 import { githubKeys } from "./fingerprints.ts";
+import { feedbackPrompt } from "./selection.ts";
 import { t } from "./text.ts";
 import { generate, pullFiles } from "./writing.ts";
 
@@ -103,4 +104,44 @@ test("只把勾选的相对路径与行数交给只读写作接口，按用途�
       local: true,
     });
   }
+});
+
+test("修改草稿带齐未解决的行评和代码，保留旧行提示，不带凭据或已解决意见", () => {
+  const thread = {
+    id: "t",
+    version: "1",
+    path: "a.ts",
+    line: 38,
+    side: "RIGHT" as const,
+    outdated: true,
+    resolved: false,
+    canResolve: true,
+    canReply: true,
+    canReopen: false,
+    incomplete: false,
+    context: "const count = item.count;",
+    comments: [
+      { id: "c", author: "lin", at: 1, body: "防止空值" },
+      { id: "d", author: "zhou", at: 2, body: "ghp_example" },
+    ],
+  };
+  const draft = feedbackPrompt({
+    number: 42,
+    head: "v",
+    timeline: [],
+    runs: [],
+    threads: [thread, { ...thread, id: "skip", resolved: true }],
+  });
+  for (const s of [
+    "防止空值",
+    "item.count",
+    "lin",
+    "a.ts",
+    "38",
+    "代码已变",
+    "reply_pull",
+    "replies",
+  ])
+    assert.ok(draft.includes(s));
+  assert.doesNotMatch(draft, /skip|ghp_example/);
 });

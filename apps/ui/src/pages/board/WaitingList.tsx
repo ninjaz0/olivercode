@@ -7,6 +7,7 @@ import { isWaiting } from "../../app/status.ts";
 import { text } from "../../app/text.ts";
 import { Button, Empty, IconButton, LineCount } from "../../kit/basic.tsx";
 import { RecoveryBanner, useRestoreStatus } from "../../panels/ChangesPanel.tsx";
+import { FlowWaiting, usePending } from "../auto/flows/Waiting.tsx";
 import { shared } from "../settings/text.ts";
 import { h } from "../task/Helpers/text.ts";
 import { MarkdownText } from "../task/MarkdownText.tsx";
@@ -107,6 +108,8 @@ export function WaitingList({
   saving: boolean;
 }) {
   const { waiting, hidden, next, done, selected } = groups;
+  const pending = usePending();
+  const waitCount = waiting.length + pending.length;
   const route = useRoute();
   const notice = route.page === "board" ? route.notice : undefined;
   const others = hidden.filter(
@@ -147,7 +150,7 @@ export function WaitingList({
     <aside className="pn board-waiting" aria-label={t.waiting}>
       <div className="ph">
         <b>{t.waiting}</b>
-        {waiting.length > 0 && <span className="num n">{waiting.length}</span>}
+        {waitCount > 0 && <span className="num n">{waitCount}</span>}
       </div>
       {notice && (
         <div className="ln w board-notice" role="alert">
@@ -161,6 +164,7 @@ export function WaitingList({
         </div>
       )}
       <div className="pb">
+        <FlowWaiting items={pending} />
         {groups.cards.map((task) =>
           "members" in task ? (
             <BatchRow key={task.id} batch={task} />
@@ -173,7 +177,7 @@ export function WaitingList({
             />
           ),
         )}
-        {!waiting.length && <Empty>{t.nothing}</Empty>}
+        {!waitCount && <Empty>{t.nothing}</Empty>}
       </div>
       <div className="board-lists">
         {others.length > 0 && (

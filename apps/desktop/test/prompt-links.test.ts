@@ -41,7 +41,7 @@ test("主进程处理冷启动、open-url 和 second-instance，窗口确认前�
     prevented = 0;
   queue.listen(app, ["--test", make("冷启动")], () => notifications++);
   const head = queue.read().item;
-  assert.equal(head?.prompt.text, "冷启动");
+  assert.equal(head && "prompt" in head && head.prompt.text, "冷启动");
   app.emit(
     "open-url",
     {
@@ -57,10 +57,10 @@ test("主进程处理冷启动、open-url 和 second-instance，窗口确认前�
   assert.equal(prevented, 1);
   assert.equal(queue.read("过期回执").item?.id, head?.id);
   const next = queue.read(head?.id).item;
-  assert.equal(next?.prompt.text, "Mac");
+  assert.equal(next && "prompt" in next && next.prompt.text, "Mac");
   assert.equal(queue.read(head?.id).item?.id, next?.id);
   const last = queue.read(next?.id).item;
-  assert.equal(last?.prompt.text, "Windows");
+  assert.equal(last && "prompt" in last && last.prompt.text, "Windows");
   assert.equal(queue.read(last?.id).item, null);
 });
 test("Windows 登记仅限打包版主动启用，关闭时不删除已改由另一份应用打开的协议", () => {

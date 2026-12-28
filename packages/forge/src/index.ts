@@ -16,7 +16,7 @@ import {
   type Service,
 } from "@olivercode/contracts";
 import { z } from "zod";
-import { check, type Edit, edits, stamp } from "./actions.ts";
+import { check, type Edit, edits, respond, stamp } from "./actions.ts";
 import { createCli } from "./cli.ts";
 import { mergeMessage } from "./credits.ts";
 import { github } from "./github.ts";
@@ -45,7 +45,10 @@ const version = (x: { number: number; head: string; base: string }) => ({
   head: x.head,
   base: x.base,
 });
-const draftKey = (s: Input<"draft">) => key(s, s.kind, s.number, s.head, s.base);
+const draftKey = (s: Input<"draft">) =>
+  s.kind === "reply"
+    ? key(s, s.kind, s.number, s.head, s.base, s.threadId ?? fail())
+    : key(s, s.kind, s.number, s.head, s.base);
 const views = ForgeApi.methods.views.output.shape.views;
 function layers(a: Edit): Edit[] {
   if (a.kind !== "stack") return [a];
@@ -168,6 +171,22 @@ export async function createForge(options: Host) {
       repo,
       account,
       action: a,
+      threadTargets:
+        a.kind === "threads"
+          ? a.edits.map((x) => {
+              const { id, path, side, line, startLine, outdated, comments } =
+                d.threads.find((t) => t.id === x.threadId) ?? fail("stale_plan");
+              return {
+                id,
+                path,
+                side,
+                line,
+                startLine,
+                outdated,
+                excerpt: comments[0]?.body.slice(0, 160) ?? "",
+              };
+            })
+          : undefined,
       branch: d.headBranch,
       baseBranch: d.baseBranch,
       base: d.base,
@@ -198,6 +217,8 @@ export async function createForge(options: Host) {
     let result: ForgeReceipt;
     if (!("number" in a) && current.local)
       result = await projects.execute(s, a, current.local, input, signal);
+    else if (a.kind === "threads" && current.items?.[0])
+      return respond(cli, store, s, a, current.items[0].value.detail, signal);
     else if (a.kind === "copy")
       result = await (copy ?? fail("stale_plan")).apply(input.copyAccess, signal);
     else if (a.kind === "replay") {

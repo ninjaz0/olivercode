@@ -187,7 +187,7 @@ export function useProjectGroups(
   );
   const folders = projects.map((project) => {
     const { projectDir, pinned, actions } = project;
-    const name = baseName(projectDir);
+    const name = project.displayName ?? baseName(projectDir);
     const expanded =
       opened === projectDir ||
       (opened === undefined &&
@@ -222,7 +222,26 @@ export function useProjectGroups(
         </button>
         {expanded && (
           <div className="settings-project">
-            <div className="gp">{toggle(w.pin, pinned, pin).content}</div>
+            <div className="gp">
+              {toggle(w.pin, pinned, pin).content}
+              {project.displayName && (
+                <div className="sr">
+                  <span>显示名字</span>
+                  <span className="v">
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        void run(() =>
+                          issue(engine, { type: "save_project", projectDir, displayName: null }),
+                        )
+                      }
+                    >
+                      恢复文件夹名
+                    </Button>
+                  </span>
+                </div>
+              )}
+            </div>
             <div className="gh">{w.actions}</div>
             <div className="gp">
               {actions.map((action) => (
@@ -277,6 +296,8 @@ export function useProjectGroups(
           </div>
         )}
       </>,
+      name,
+      "显示名字",
       w.pin,
       w.actions,
       w.add,

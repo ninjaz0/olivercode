@@ -243,3 +243,54 @@ test("项目文案模型覆盖全局，保留项目助手限制和本地回退",
   assert.ok(other.type === "generate_text" && other.source === "local");
   assert.equal(trace(f.agentDir).filter((x) => x === "prompt").length, 1);
 });
+
+test("英语翻译沿用口述授权、每日次数和禁用工具的会话", async (t) => {
+  const f = await fixture(t, { turns: [], readTurn: [{ op: "text", text: "Hello!" }] });
+  const q = { ...request, purpose: "speech" as const, translateToEnglish: true, input: "你好" };
+  const off = await f.send(q);
+  assert.ok(off.type === "generate_text" && off.source === "local" && off.text === "你好");
+  await f.engine.updateSettings({
+    textModels: { speech: model },
+    textLimits: AppSettings.parse({ textLimits: { speech: 1 } }).textLimits,
+  });
+  const translated = await f.send({ ...q, requestId: "en" });
+  assert.ok(
+    translated.type === "generate_text" &&
+      translated.source === "model" &&
+      translated.text === "Hello!",
+  );
+  const limit = await f.send({ ...q, requestId: "normal", translateToEnglish: false });
+  assert.ok(limit.type === "generate_text" && limit.source === "local");
+  assert.equal(trace(f.agentDir).filter((e) => e === "prompt").length, 1);
+});
+
+test("独立文案服务沿用口述翻译要求，项目停用后不发出请求", async (t) => {
+  const prompts: string[] = [];
+  const settings = AppSettings.parse({});
+  const f = await fixture(t, { turns: [] }, 2, undefined, {
+    appSettings: () => settings,
+    textModels: { speech: { mode: "service", serviceId: crypto.randomUUID(), modelId: "sample" } },
+    textGenerator: async (_choice, prompt, _signal, claim) => {
+      if (!claim()) return;
+      prompts.push(prompt);
+      return { text: "Please open the file." };
+    },
+  });
+  const q = {
+    ...request,
+    projectDir: f.projectDir,
+    purpose: "speech" as const,
+    translateToEnglish: true,
+    input: "请打开文件。",
+  };
+  const result = await f.send(q);
+  assert.ok(result.type === "generate_text" && result.source === "model");
+  assert.match(prompts[0] ?? "", /只返回英文译文/);
+  assert.doesNotMatch(prompts[0] ?? "", /保留原意和语言/);
+  settings.projectAllowedAgents = { [f.projectDir]: [] };
+  const denied = await f.send({ ...q, requestId: "2" });
+  assert.ok(
+    denied.type === "generate_text" && denied.source === "local" && denied.text === q.input,
+  );
+  assert.equal(prompts.length, 1);
+});

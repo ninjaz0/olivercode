@@ -2,11 +2,12 @@ import {
   type ForgeAction,
   type ForgeDetail,
   type ForgeDraft,
+  type ForgeThread,
   forgeLayers,
   forgeLines,
   gitPreferences,
 } from "@olivercode/contracts";
-import { useCallback, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import { useClient } from "../../app/client.tsx";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
@@ -14,6 +15,7 @@ import { useResource } from "../../diff/queries.ts";
 import { Button, Icon, IconButton, LineCount } from "../../kit/basic.tsx";
 import type { useDraft } from "./Draft.tsx";
 import { type Context, Dialog, Pending, rev, short } from "./shared.tsx";
+import { ThreadCard } from "./Threads.tsx";
 import { actions, methods, t } from "./text.ts";
 
 type Line = ForgeDraft["lines"][number];
@@ -23,11 +25,15 @@ export function Code({
   commit,
   plan,
   note,
+  focusThread,
+  refresh,
 }: {
   ctx: Context;
   commit?: string;
   plan: Plan;
   note: (line: Line) => void;
+  focusThread?: string;
+  refresh: (id: string) => void;
 }) {
   const { forge } = useClient(),
     { scope, d } = ctx;
@@ -40,11 +46,40 @@ export function Code({
   const q = useResource(commit ? load : null);
   if (commit && !q.data) return <Pending {...q} />;
   const files = q.data?.files ?? d.files;
+  const threads = commit ? [] : d.threads;
+  const missing = new Set(threads);
+  const renderThread = (thread: ForgeThread, detached = false) => (
+    <ThreadCard
+      key={thread.id}
+      thread={thread}
+      ctx={ctx}
+      refresh={refresh}
+      focus={focusThread === thread.id}
+      detached={detached}
+    />
+  );
+
   return (
     <>
       {q.data?.incomplete && <p className="am">{t.partial}</p>}
-      {!files.length && <PendingOrEmpty />}
+      {!files.length && !threads.length && <PendingOrEmpty />}
       {files.map((f) => {
+        const rows = f.patch ? forgeLines(f.patch) : [];
+        const byLine = new Map<number, ForgeThread[]>();
+        for (const thread of threads) {
+          if (
+            thread.outdated ||
+            !thread.line ||
+            (thread.path !== f.path && !(thread.side === "LEFT" && thread.path === f.oldPath))
+          )
+            continue;
+          const row = rows.find(
+            (r) => (thread.side === "LEFT" ? r.before : r.after) === thread.line,
+          );
+          if (!row) continue;
+          byLine.set(row.offset, [...(byLine.get(row.offset) ?? []), thread]);
+          missing.delete(thread);
+        }
         const open = !closed.has(f.path),
           seen = f.viewed === "viewed" || f.viewed === "local";
         return (
@@ -93,8 +128,8 @@ export function Code({
             </div>
             {open &&
               (f.patch ? (
-                <div className="pr-lines m">
-                  {forgeLines(f.patch).map(({ text, before, after, offset }) => {
+                <div className="pr-lines">
+                  {rows.map(({ text, before, after, offset }) => {
                     const kind = text.startsWith("+")
                       ? "add"
                       : text.startsWith("-")
@@ -104,35 +139,38 @@ export function Code({
                           : "";
                     const row = after ?? before;
                     return (
-                      <div className={`pr-line ${kind}`} key={offset}>
-                        {!commit &&
-                        row &&
-                        d.state === "open" &&
-                        d.access.abilities.includes("review") ? (
-                          <button
-                            type="button"
-                            title={t.selectLine}
-                            aria-label={`${t.selectLine} ${row}`}
-                            onClick={() =>
-                              setLine({
-                                path: f.path,
-                                side: after ? "RIGHT" : "LEFT",
-                                line: row,
-                                body: "",
-                              })
-                            }
-                          >
-                            <span>{before}</span>
-                            <span>{after}</span>
-                          </button>
-                        ) : (
-                          <span>
-                            <span>{before}</span>
-                            <span>{after}</span>
-                          </span>
-                        )}
-                        <code>{text}</code>
-                      </div>
+                      <Fragment key={offset}>
+                        <div className={`pr-line m ${kind}`}>
+                          {!commit &&
+                          row &&
+                          d.state === "open" &&
+                          d.access.abilities.includes("review") ? (
+                            <button
+                              type="button"
+                              title={t.selectLine}
+                              aria-label={`${t.selectLine} ${row}`}
+                              onClick={() =>
+                                setLine({
+                                  path: f.path,
+                                  side: after ? "RIGHT" : "LEFT",
+                                  line: row,
+                                  body: "",
+                                })
+                              }
+                            >
+                              <span>{before}</span>
+                              <span>{after}</span>
+                            </button>
+                          ) : (
+                            <span>
+                              <span>{before}</span>
+                              <span>{after}</span>
+                            </span>
+                          )}
+                          <code>{text}</code>
+                        </div>
+                        {byLine.get(offset)?.map((t) => renderThread(t))}
+                      </Fragment>
                     );
                   })}
                 </div>
@@ -142,6 +180,7 @@ export function Code({
           </div>
         );
       })}
+      {[...missing].map((t) => renderThread(t, true))}
       {line && (
         <Dialog label={t.lineNote} close={() => setLine(undefined)}>
           <p>

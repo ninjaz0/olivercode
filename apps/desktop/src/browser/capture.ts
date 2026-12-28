@@ -4,6 +4,7 @@ import { isolatedRead } from "./inspect.ts";
 
 const dimension = z.number().positive();
 const shape = z.object({
+  key: z.string().max(64).optional(),
   width: dimension,
   height: dimension,
   scrollX: z.number().default(0),

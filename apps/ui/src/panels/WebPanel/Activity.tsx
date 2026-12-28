@@ -48,6 +48,8 @@ export function BrowserActivity({
     if (!prompt || busy) return;
     wait(true);
     try {
+      if (prompt.kind === "record" && decision === "once" && page)
+        show(`preview:${page.previewId}`);
       await shell.previewAnswer({ id: prompt.id, taskId, turnId: prompt.turnId, decision });
       set(await shell.previewPending({ taskId }));
     } catch {
@@ -62,7 +64,11 @@ export function BrowserActivity({
       {prompt && (
         <>
           <strong>
-            {prompt.kind === "site" ? "允许 AI 访问这个网站？" : "允许 AI 执行这一次操作？"}
+            {prompt.kind === "site"
+              ? "允许 AI 访问这个网站？"
+              : prompt.kind === "record"
+                ? "允许 AI 录制这个网页？"
+                : "允许 AI 执行这一次操作？"}
           </strong>
           <bdi className="web-origin">{prompt.origin}</bdi>
           <p>{prompt.purpose}</p>

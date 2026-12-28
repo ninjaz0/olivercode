@@ -226,3 +226,46 @@ test("新图形通过本机工具写入对话，重开保留；不支持的网�
   assert.ok(saved.type === "conversation");
   assert.deepEqual(saved.entries.filter(visual), rows);
 });
+
+test("网页预览默认保留 30 天，永久保留可切换，清理不重复索引、不删除对话文字", async (t) => {
+  const f = await fixture(
+    t,
+    {
+      mcp: true,
+      turns: [
+        [
+          chart,
+          { ...chart, args: html },
+          { ...chart, args: { ...html, kind: "page", html: "<h1>临时简报</h1>" } },
+        ],
+      ],
+    },
+    2,
+    undefined,
+    { mcp },
+  );
+  await f.trust();
+  await f.create();
+  const before = await f.wait("completed");
+  const x = before.entries.find(visual);
+  assert.ok(x?.kind === "message" && x.visual);
+  const query = { type: "reply", taskId: "t", entryId: x.entryId } as const;
+  const text = await f.send(query);
+  const now = Date.now();
+  let days = 29;
+  t.mock.method(Date, "now", () => now + days * 86400000);
+  await f.send({ type: "cleanup", commandId: "recent" });
+  assert.equal((await f.conversation()).entries.filter(visual).length, 3);
+  await f.engine.updateSettings({ keepPreviewDays: 0, keepStepsDays: 30 });
+  days = 35;
+  await f.send({ type: "cleanup", commandId: "forever" });
+  assert.equal((await f.conversation()).entries.filter(visual).length, 3);
+  await f.engine.updateSettings({ keepPreviewDays: 30, keepStepsDays: 0 });
+  await f.send({ type: "cleanup", commandId: "repeat" });
+  assert.equal((await f.conversation()).entries.filter(visual).length, 0);
+  assert.deepEqual(await f.send(query), text);
+  const events = await f.send({ type: "events", after: 0, limit: 1000 });
+  assert.ok(
+    events.type === "events" && !events.events.some((e) => e.type === "entry" && visual(e.entry)),
+  );
+});

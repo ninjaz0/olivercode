@@ -13,6 +13,7 @@ import { missing } from "./missing.ts";
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
 export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["shell"] => {
   let proxy: ProxyState = { mode: "system", inherited: false };
+  let installed = false;
   let links = false,
     consumed = false;
   return missing<AppClient["shell"]>("shell", {
@@ -37,6 +38,20 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
         typeof location === "undefined" ? null : new URLSearchParams(location.search).get("prompt");
       const prompt = url && !consumed ? parsePrompt(url) : undefined;
       return { item: prompt ? { id: "sample", prompt } : null };
+    },
+    terminalCommand: async () => {
+      const mac = new URLSearchParams(location.search).get("os") === "mac";
+      return {
+        state: installed ? "installed" : "ready",
+        path: mac
+          ? "/Users/demo/.local/bin/olivercode"
+          : "C:\\Users\\demo\\AppData\\Roaming\\OliverCode\\bin\\olivercode.cmd",
+        profile: mac ? ".zshrc" : "PATH",
+      };
+    },
+    setTerminalCommand: async ({ enabled }) => {
+      installed = enabled;
+      return { ok: true };
     },
     setPromptLinks: async ({ enabled }) => {
       links = enabled;

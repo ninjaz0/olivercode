@@ -1,0 +1,9 @@
+{
+  "name": "@olivercode/remote",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "@olivercode/contracts": "workspace:*"
+  }
+}

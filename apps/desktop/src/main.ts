@@ -30,12 +30,14 @@ import { Host } from "./host.ts";
 import { createModeSwitch, readRealAI, rememberMode } from "./modes.ts";
 import { networkService } from "./network/index.ts";
 import { declareScheme, home, isolated, lockContents, serveUI } from "./pages.ts";
+import { selectedFolder } from "./policy.ts";
 import { createPreview } from "./preview.ts";
 import { promptInbox } from "./prompt-links.ts";
 import { createQuitFlow } from "./quit.ts";
 import { createRecovery } from "./recovery.ts";
 import { atomic, LocalLog, readJson } from "./storage.ts";
 import { createSystem } from "./system.ts";
+import { folderArgument } from "./terminal-command.ts";
 import { text } from "./text.ts";
 import { createVault } from "./vault.ts";
 import { applyVisualTheme } from "./visual.ts";
@@ -733,7 +735,8 @@ async function start() {
   void log.write("window_open");
 }
 
-if (!app.requestSingleInstanceLock()) app.quit();
+const launchFolder = folderArgument(process.argv.slice(1), process.cwd());
+if (!app.requestSingleInstanceLock({ folder: launchFolder ?? "" })) app.quit();
 else {
   void log.write("start");
   app.on("before-quit", (event) => {
@@ -755,8 +758,33 @@ else {
         if (!detached?.focus(taskId)) show({ type: "go", to: "task", taskId });
       }),
   );
+  async function openFolder(path: string) {
+    try {
+      const folder = await selectedFolder(path, dataDir);
+      prompts.folder(folder);
+      const show = await mainWindow.promise;
+      show({ type: "prompt_available" });
+    } catch {
+      await mainWindow.promise;
+      if (!closing)
+        void dialog.showMessageBox({
+          type: "warning",
+          message: "打不开这个文件夹，请检查它是否存在，或在新建任务里重新选择。",
+          detail: path,
+        });
+    }
+  }
+  if (launchFolder) void openFolder(launchFolder);
   app.on("activate", activate);
-  app.on("second-instance", () => {
+  app.on("second-instance", (_event, _args, _cwd, data) => {
+    if (
+      data &&
+      typeof data === "object" &&
+      "folder" in data &&
+      typeof data.folder === "string" &&
+      data.folder
+    )
+      void openFolder(data.folder);
     void log.write("second_instance");
     activate();
   });

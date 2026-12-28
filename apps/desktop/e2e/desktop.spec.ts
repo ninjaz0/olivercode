@@ -83,12 +83,13 @@ test.beforeEach(async () => {
     JSON.stringify({ notify: { system: false, inApp: false } }),
   );
 });
-async function boot(kind?: Fixture, scale?: number) {
+async function boot(kind?: Fixture, scale?: number, folder?: string) {
   app = await _electron.launch({
     args: [
       kind ? await fixture(dir, data, kind) : join(dir, "dist"),
       `--user-data-dir=${data}`,
       ...(scale ? [`--force-device-scale-factor=${scale}`] : []),
+      ...(folder ? [`--olivercode-folder=${folder}`] : []),
       "--use-mock-keychain",
       "--password-store=basic",
     ],
@@ -115,8 +116,8 @@ async function boot(kind?: Fixture, scale?: number) {
   }, project);
   return desktop;
 }
-async function launch(kind?: Fixture, scale?: number) {
-  const desktop = await boot(kind, scale);
+async function launch(kind?: Fixture, scale?: number, folder?: string) {
+  const desktop = await boot(kind, scale, folder);
   page = await desktop.firstWindow();
   page.setDefaultTimeout(5000);
   page.on("pageerror", (e) => errors.push(e.message));
@@ -368,6 +369,11 @@ test("设置按用途显示小活次数，单独修改一项后重开保留", as
 });
 
 test("设置即时生效，清理只删过期副本，重开保留主题、天数和指挥台列数", async () => {
+  // Web previews made by the AI have a retention choice of their own.
+  const week = () =>
+    page
+      .getByRole("group", { name: "保留多久", exact: true })
+      .getByRole("button", { name: "7 天", exact: true });
   const desktop = await launch();
   await create();
   await approve();
@@ -381,9 +387,9 @@ test("设置即时生效，清理只删过期副本，重开保留主题、天�
   await button("深色").click();
   await expect(page.locator(".win")).toHaveAttribute("data-theme", "dark");
   await button("备份和撤回").click();
-  await button("7 天").click();
+  await week().click();
   await button("缩短保留时间").click();
-  await expect(button("7 天")).toHaveAttribute("aria-pressed", "true");
+  await expect(week()).toHaveAttribute("aria-pressed", "true");
   // Two unreferenced manifests, both newer than the previous 30-day limit.
   const snapshots = join(data, "engine/snapshots");
   const source = (await readdir(snapshots, { recursive: true })).find((file) =>
@@ -414,7 +420,7 @@ test("设置即时生效，清理只删过期副本，重开保留主题、天�
   await navigation("任务").click();
   await button("设置").first().click();
   await button("备份和撤回").click();
-  await expect(button("7 天")).toHaveAttribute("aria-pressed", "true");
+  await expect(week()).toHaveAttribute("aria-pressed", "true");
 });
 async function closeWindow(desktop: ElectronApplication) {
   await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.close());
@@ -1173,6 +1179,41 @@ test("网页在独立会话中，没有桌面能力，弹窗遮挡时不可见",
   }
 });
 
+test("终端打开文件夹，冷启动和已有窗口都要由用户确认信任", async () => {
+  const other = join(project, "小林的 项目");
+  await mkdir(other);
+  const desktop = await launch(undefined, undefined, other);
+  await button("开始").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText(other);
+  await button("信任").click();
+  await expect(button("小林的 项目")).toBeVisible();
+  const child = spawn(
+    await desktop.evaluate(() => process.execPath),
+    [join(dir, "dist"), `--user-data-dir=${data}`, "--olivercode-folder=."],
+    {
+      cwd: project,
+      env: { ...childEnvironment(data), OLIVERCODE_DEV_PROFILE: profile },
+      stdio: "ignore",
+      windowsHide: true,
+    },
+  );
+  try {
+    const [code] = await once(child, "exit");
+    expect(code).toBe(0);
+    await expect(dialog).toContainText(project);
+    expect(
+      await page.evaluate(async () => {
+        const r = await window.olivercode.engine.request({ type: "projects" });
+        return r.type === "projects"
+          ? r.projects.filter((p) => p.trusted).map((p) => p.projectDir)
+          : [];
+      }),
+    ).toEqual([other]);
+  } finally {
+    if (child.exitCode === null && !child.signalCode) child.kill();
+  }
+});
 test("同一开发资料只打开一次，第二次启动唤回原窗口", async () => {
   const desktop = await launch();
   await closeWindow(desktop);
@@ -1932,6 +1973,8 @@ test("后台测试等待、插话、同意修复并撤回", async () => {
 
 test("后台网站存档和删除前提醒，撤回可先停服务", async () => {
   const commands = await serviceTask(true);
+  // The send button is also there for a moment before the turn begins. Wait for the server.
+  await expect(commands.getByRole("button", { name: "打开网页" })).toBeVisible({ timeout: 12000 });
   await expect(button("发送")).toBeVisible({ timeout: 12000 });
   await page.evaluate(() =>
     window.olivercode.settings.set({ confirmArchive: false, confirmDelete: false }),
@@ -1965,4 +2008,165 @@ test("后台测试不等了以后只能手动继续", async () => {
   await expect(page.getByRole("region", { name: "操作详情" })).toHaveCount(0);
   await commands.getByRole("button", { name: "继续" }).click();
   await expect(page.getByRole("region", { name: "对话记录" })).toContainText("收到补充。");
+});
+
+test("连接底座：真窗口回环配对、同意模拟写入、查回执、断开和停听", async () => {
+  const { REMOTE_PATH, remoteClient, remoteKey } = await import("@olivercode/contracts");
+  const desktop = await launch();
+  await create();
+  await showSidebar();
+  await button("设置").first().click();
+  await page.locator(".settings-side").getByRole("button", { name: "手机和其他电脑" }).click();
+  const enable = page.getByRole("switch", { name: "允许设备连接" });
+  await expect(enable).toHaveAttribute("aria-checked", "false");
+  const probe = createServer();
+  probe.listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const address = probe.address();
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+  if (!address || typeof address === "string") throw new Error("no_loopback");
+  await enable.click();
+  await button("仅本机测试").click();
+  await page.getByLabel("本机端口").fill(String(address.port));
+  await button("开启连接").click();
+  await expect(enable).toHaveAttribute("aria-checked", "true");
+  const invite = await page.evaluate(() => window.olivercode.remote.invite({}));
+  const { origin, hash } = new URL(invite.url);
+  expect(origin).toBe(`http://127.0.0.1:${address.port}`);
+  const [hostId, code] = hash.slice(6).split(".");
+  if (!hostId || !code) throw new Error("missing_invitation");
+  const client = remoteClient(
+    async (message) => {
+      const res = await fetch(origin + REMOTE_PATH, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin },
+        body: JSON.stringify(message),
+      });
+      return res.json();
+    },
+    await remoteKey(),
+    hostId,
+  );
+  const pair = await client.request({ type: "pair", name: "测试手机", kind: "phone", code });
+  if (pair.type !== "pair") throw new Error("missing_pair");
+  await expect(page.getByText("测试手机 想连接")).toBeVisible();
+  const digits = await page.locator(".remote-verify b").textContent();
+  expect(digits?.replaceAll(" ", "") === pair.request.digits).toBeTruthy();
+  expect(await client.request({ type: "tasks" })).toEqual({ type: "error", code: "pending" });
+  await page.getByRole("switch", { name: "回答和同意" }).click();
+  await button("允许").click();
+  await expect(button("断开这部手机")).toBeVisible();
+  const tasks = await client.request({ type: "tasks" });
+  if (tasks.type !== "tasks" || !tasks.tasks[0]) throw new Error("missing_task");
+  const { taskId, turnId } = tasks.tasks[0];
+  const view = await client.request({ type: "conversation", taskId });
+  if (view.type !== "conversation") throw new Error("missing_conversation");
+  const card = view.entries.find((e) => e.kind === "approval");
+  const option = card?.options.find((o) => o.kind === "allow_once");
+  if (!card || !option) throw new Error("missing_approval");
+  const commandId = randomUUID();
+  await client.request({
+    type: "approve",
+    taskId,
+    turnId,
+    commandId,
+    requestId: card.requestId,
+    optionId: option.optionId,
+  });
+  await expect.poll(() => existsSync(output())).toBe(true);
+  expect(await client.request({ type: "receipt", commandId })).toMatchObject({ status: "done" });
+  await button("断开这部手机").click();
+  await button("断开").click();
+  await expect(page.getByText("还没有配对的设备")).toBeVisible();
+  expect(await client.request({ type: "tasks" })).toEqual({ type: "error", code: "unpaired" });
+  await requestQuit(desktop);
+  await finish(desktop);
+  await checkStopped();
+  await expect(fetch(origin)).rejects.toThrow();
+  const logs = await readLog(data);
+  expect(logs.includes(code) || logs.includes("#pair=")).toBeFalsy();
+});
+
+test("工作流重开后从等你接着做，命令和任务分别确认", async () => {
+  const desktop = await launch();
+  await start();
+  await button("选择文件夹").click();
+  await button("其他文件夹").click();
+  await button("信任").click();
+  await showSidebar();
+  await button("自动").click();
+  await button("工作流").click();
+  await expect(page.getByText("还没有工作流")).toBeVisible();
+  const command = "echo checked > flow-check.txt";
+  await page.evaluate(
+    ({ projectDir, command }) =>
+      window.olivercode.flows.save({
+        projectDir,
+        revision: 0,
+        definition: {
+          version: 1,
+          agentId: "test",
+          title: "核对订单",
+          steps: [
+            {
+              id: "ask",
+              kind: "ask",
+              title: "看差额",
+              question: "差额核对过了吗？",
+              requireAnswer: true,
+            },
+            { id: "command", kind: "command", title: "记下结果", command },
+            { id: "send", kind: "ai", title: "准备发给店长", prompt: "整理成一份文稿" },
+          ],
+        },
+      }),
+    { projectDir: project, command },
+  );
+  await button("先试一次").click();
+  await expect(button("继续")).toBeDisabled();
+  const pending = () =>
+    page.evaluate(async () => (await window.olivercode.flows.pending({})).items);
+  const [item] = await pending();
+  if (!item) throw new Error("missing_flow_question");
+  await requestQuit(desktop);
+  await finish(desktop);
+  const reopened = await launch();
+  expect(await pending()).toEqual([item]);
+  await button("1 个等你").click();
+  await page.locator("button.row").filter({ hasText: "差额核对过了吗" }).click();
+  await page.getByRole("textbox", { name: "回答" }).fill("已核对");
+  await button("继续").click();
+  const sheet = page.locator(".fl-sheet");
+  const line = sheet.locator("button.sr").filter({ hasText: "记下结果" });
+  await expect(line).toBeVisible();
+  if ((await line.getAttribute("aria-expanded")) !== "true") await line.click();
+  await expect(sheet.locator("pre")).toHaveText(command);
+  await button("核对命令").click();
+  await expect
+    .poll(() => reopened.evaluate(() => Reflect.get(globalThis, "promptMessage")))
+    .toBe("允许工作流运行这条命令？");
+  expect(existsSync(join(project, "flow-check.txt"))).toBe(false);
+  expect(await pending()).toHaveLength(1);
+  await reopened.evaluate(({ dialog }) => {
+    dialog.showMessageBox = async () => ({ response: 1, checkboxChecked: false });
+  });
+  await button("核对命令").click();
+  const ai = sheet.locator("button.sr").filter({ hasText: "准备发给店长" });
+  await expect(ai).toBeVisible();
+  if ((await ai.getAttribute("aria-expanded")) !== "true") await ai.click();
+  expect((await readFile(join(project, "flow-check.txt"), "utf8")).trim()).toBe("checked");
+  expect(await pending()).toHaveLength(0);
+  await sheet.getByText("看对话").click();
+  await expect(approval()).toBeVisible();
+  expect(existsSync(output())).toBe(false);
+  await approve();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async (runId) => (await window.olivercode.flows.read({ runId })).state,
+        item.runId,
+      ),
+    )
+    .toBe("done");
+  expect((await trace()).match(/^prompt$/gm)).toHaveLength(1);
 });

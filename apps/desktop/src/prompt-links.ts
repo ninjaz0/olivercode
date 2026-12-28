@@ -20,7 +20,7 @@ type Registrar = {
 // Keep incoming drafts through renderer startup or reload until the window
 // acknowledges the exact head. No URL is passed to the renderer or logged.
 export function promptInbox() {
-  const items: { id: string; prompt: Prompt }[] = [];
+  const items: ({ id: string; prompt: Prompt } | { id: string; folder: string })[] = [];
   function add(args: readonly string[]) {
     for (const arg of args) {
       if (items.length >= 16) break;
@@ -32,6 +32,11 @@ export function promptInbox() {
     return false;
   }
   return {
+    // Folder launches come only from native argv, never from a prompt URL.
+    folder(path: string) {
+      if (items.length >= 16) throw new ServiceError("busy");
+      items.push({ id: randomUUID(), folder: path });
+    },
     read(ack?: string) {
       if (ack && items[0]?.id === ack) items.shift();
       return { item: items[0] ?? null };

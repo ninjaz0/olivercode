@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "title": "每天汇总订单",
+  "agentId": "test",
+  "trigger": { "kind": "schedule", "cadence": { "kind": "daily", "time": "09:00" } },
+  "steps": [
+    {
+      "kind": "ai", "id": "total", "title": "汇总订单",
+      "prompt": "汇总昨天的订单，逐笔核对收款与合计。给我表格、差额和是否一致。",
+      "output": { "表格": "string", "差额": "number", "一致": "boolean" }
+    },
+    {
+      "kind": "branch", "id": "check", "title": "核对合计",
+      "field": "total.一致", "equals": true, "yes": "send", "no": "review"
+    },
+    {
+      "kind": "ask", "id": "review", "title": "等我核对",
+      "question": "合计对不上。确认过差额，可以继续吗？", "from": ["total.差额","total.表格"]
+    },
+    {
+      "kind": "ai", "id": "send", "title": "发到店长群",
+      "prompt": "把核对过的表格发到店长群。先让我确认收件人和表格，若无法发送就把表格交给我。", "from": ["total.表格"]
+    }
+  ]
+}

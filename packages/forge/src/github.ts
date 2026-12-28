@@ -8,6 +8,7 @@ import {
 import { z } from "zod";
 import type { Cli } from "./cli.ts";
 import { codeOf, fail, hash, type Input, key, match, type Records, redact } from "./safety.ts";
+import { discussions, fillContexts } from "./threads.ts";
 
 type Row = Record<string, unknown>;
 export const obj = (value: unknown): Row =>
@@ -309,17 +310,20 @@ export function github(cli: Cli, store: Records) {
   // feedback and check state together. Resolve full details only for an AI request.
   async function observe(s: ForgeScope, number: number, signal?: AbortSignal) {
     await cli.verify(s, signal);
-    const r = await graph(
-      s,
-      query(
-        `pullRequest(number:$number){${fields} mergeable
-       comments(last:30){nodes{id author{login} body}}
-       reviews(last:30){nodes{id author{login} body state}}}`,
-        ",$number:Int!",
-      ),
-      { number },
-      signal,
-    );
+    const watchPage = (after?: string) =>
+      graph(
+        s,
+        query(
+          `pullRequest(number:$number){${fields} mergeable
+comments(last:30){nodes{id author{login} body}}
+reviews(last:30){nodes{id author{login} body state}}
+reviewThreads(first:100,after:$after){nodes{comments(last:20){nodes{id author{login} updatedAt}}} pageInfo{hasNextPage endCursor}}}`,
+          ",$number:Int!,$after:String",
+        ),
+        { number, after },
+        signal,
+      );
+    const r = await watchPage();
     const p = obj(r.pullRequest);
     if (p.number !== number) fail("not_found");
     const item = pull(s, p);
@@ -330,6 +334,21 @@ export function github(cli: Cli, store: Records) {
           (text(row.body).trim() || row.state === "CHANGES_REQUESTED"),
       )
       .map((row) => [row.id, row.state, row.body]);
+    let page = p.reviewThreads;
+    const seen = new Set<string>();
+    while (page) {
+      for (const thread of nodes(page))
+        for (const c of nodes(thread.comments))
+          if (actor(c.author) !== s.account) feedback.push([c.id, c.updatedAt]);
+      const info = obj(obj(page).pageInfo);
+      if (!info.hasNextPage) break;
+      const cursor = text(info.endCursor);
+      if (!cursor || seen.has(cursor) || seen.size >= 20) fail("too_large");
+      seen.add(cursor);
+      const next = obj((await watchPage(cursor)).pullRequest);
+      if (next.id !== p.id || next.headRefOid !== p.headRefOid) fail("stale_plan");
+      page = next.reviewThreads;
+    }
     return {
       feedback: hash(feedback),
       decision: item.review,
@@ -436,6 +455,13 @@ export function github(cli: Cli, store: Records) {
       )
         maintainerCanModify = rights.maintainer_can_modify;
     }
+    const discussion = await discussions(
+      cli,
+      s,
+      { ...item, repoId: String(repo.id) },
+      signal,
+    ).all();
+    if (discussion.incomplete) incomplete.push("threads");
     const check = await inspect(s, number, signal);
     if (hash(check.item) !== hash(item) || check.repo.id !== repo.id) fail("stale_plan");
     const detail = ForgeDetail.parse({
@@ -466,6 +492,7 @@ export function github(cli: Cli, store: Records) {
         store.get("viewed", localKey(s, number, item.head, path, fp), z.boolean()),
       ),
       runs,
+      threads: discussion.threads,
       timeline: events.map((e) => ({
         id: String(e.node_id ?? e.id ?? hash(e)),
         author: actor(e.user ?? e.actor),
@@ -494,6 +521,7 @@ export function github(cli: Cli, store: Records) {
                 : "allowed",
       checkedAt: Date.now(),
     });
+    fillContexts(detail);
     return {
       detail,
       refId: text(obj(p.headRef).id),

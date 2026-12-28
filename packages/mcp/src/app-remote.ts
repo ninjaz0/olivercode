@@ -87,20 +87,38 @@ function preview(p: ForgePlan) {
   const a = p.action;
   const where = `${p.account} · ${p.repo.host}/${p.repo.owner}/${p.repo.name}${"number" in a ? ` #${a.number}` : ""} · ${p.private ? "私有" : "公开"}`;
   const title =
-    a.kind === "open"
-      ? "新建合并请求"
-      : a.kind === "edit"
-        ? "修改合并请求"
-        : a.kind === "comment"
-          ? "发表回复"
-          : a.kind === "review"
-            ? "提交审查"
-            : a.kind === "rerun"
-              ? "重新运行检查"
-              : "合并代码改动";
+    a.kind === "threads"
+      ? `处理 ${a.edits.length} 条行内讨论`
+      : a.kind === "open"
+        ? "新建合并请求"
+        : a.kind === "edit"
+          ? "修改合并请求"
+          : a.kind === "comment"
+            ? "发表回复"
+            : a.kind === "review"
+              ? "提交审查"
+              : a.kind === "rerun"
+                ? "重新运行检查"
+                : "合并代码改动";
   const detail = [
     where,
     `${p.branch ?? ""} → ${p.baseBranch ?? ""} · ${a.head.slice(0, 10)}`,
+    ...(a.kind === "threads"
+      ? a.edits.map((edit, i) => {
+          const t = p.threadTargets?.[i];
+          if (!t || t.id !== edit.threadId) refuse(stale);
+          const change =
+            edit.resolved === undefined ? "" : edit.resolved ? "标为已解决" : "重新打开";
+          return [
+            `${i + 1}. ${t.path} · ${t.side === "LEFT" ? "原" : "新"}第 ${t.line ?? "—"} 行${t.outdated ? " · 代码已变" : ""} · ${t.id}`,
+            t.excerpt,
+            edit.body && `回复「${edit.body}」`,
+            change,
+          ]
+            .filter(Boolean)
+            .join("\n");
+        })
+      : []),
     "title" in a ? a.title : undefined,
     a.kind === "open" && a.draft ? "草稿" : undefined,
     a.kind === "review"
@@ -224,11 +242,20 @@ export async function pullsAction(
     const { number } = call.args;
     const detail = await api.detail({ ...dest, number });
     guard();
-    const { head, base, checkedAt: _, ...rest } = detail;
+    const { head, base, checkedAt: _, threads, incomplete, ...rest } = detail;
     const revision = { number, head, base };
     switch (call.name) {
       case "read_pull":
-        return untrusted({ ...rest, head, base }, call.args.offset);
+        return untrusted(
+          {
+            head,
+            base,
+            incomplete,
+            threads: threads.toSorted((a, b) => Number(a.resolved) - Number(b.resolved)),
+            ...rest,
+          },
+          call.args.offset,
+        );
       case "ci_logs":
       case "ci_rerun": {
         const { runId, attempt } = call.args;
@@ -245,8 +272,27 @@ export async function pullsAction(
         action = { ...revision, kind: "edit", title: call.args.title, body: call.args.body };
         break;
       case "reply_pull":
-        action = { ...revision, kind: "comment", body: call.args.body };
+      case "resolve_pull_thread": {
+        const args = call.args;
+        if (!("threadId" in args) && !("replies" in args)) {
+          action = { ...revision, kind: "comment", body: args.body };
+          break;
+        }
+        const items = "replies" in args ? args.replies : [args];
+        const edits = items.map((x) => {
+          const t = detail.threads.find((t) => t.id === x.threadId);
+          if (!t || t.incomplete || (x.version && t.version !== x.version))
+            refuse("讨论已变或没有读全，请重新用 read_pull 核对讨论编号和版本。");
+          return {
+            threadId: t.id,
+            version: t.version,
+            body: "body" in x ? x.body : undefined,
+            resolved: "body" in x ? x.resolve || undefined : (x.resolved ?? true),
+          };
+        });
+        action = { ...revision, kind: "threads", edits };
         break;
+      }
       case "review_pull":
         action = {
           ...revision,

@@ -70,7 +70,7 @@ test("任务窗口只转发自己的终端，其他服务默认关闭", async ()
     const push = { service: "terminal" as const, event: { type: "output", terminalId } };
     assert.equal(scope.push(push), terminalId === "ok" ? push : undefined);
   }
-  for (const service of ["secrets", "setup", "settings", "shell"] as const)
+  for (const service of ["secrets", "setup", "settings", "shell", "remote"] as const)
     await assert.rejects(scope.call({ service, method: "set", input: {} }, async () => {}));
   assert.equal(request.safeParse({ type: "detach", taskId: "a", owner: "a" }).success, false);
   assert.equal(

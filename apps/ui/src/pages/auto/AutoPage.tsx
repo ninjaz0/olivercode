@@ -5,10 +5,11 @@ import { folderName } from "../../app/list.ts";
 import { go, type Route, useRoute } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { Avatar, agentIcon, agentName, useOperation, useSave } from "../../app/shared.tsx";
-
 import { Button, Empty, Icon, IconButton, Spinner, Toggle } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
 import { type Editing, Editor } from "./Editor.tsx";
+import { AutoTabs } from "./flows/Common.tsx";
+import { FlowPage } from "./flows/Page.tsx";
 import { History, Result, type Time } from "./History.tsx";
 import { dateLabel, historyFor, label, when } from "./model.ts";
 import { useScheduleNoticeSnapshot } from "./notices.ts";
@@ -209,6 +210,10 @@ function editJob(job: Schedule): Editing {
   return { job, toolId: job.work.kind === "tool" ? job.work.toolId : undefined };
 }
 export default function AutoPage() {
+  const route = useRoute();
+  return route.page === "auto" && route.flows ? <FlowPage route={route} /> : <SchedulePage />;
+}
+function SchedulePage() {
   const { schedules } = useClient();
   const { settings } = useSettings();
   const { rows, error, damaged, retry } = useSchedules();
@@ -270,7 +275,7 @@ export default function AutoPage() {
   return (
     <main className="mid pn auto-page">
       <div className="ph">
-        <b>{text.title}</b>
+        <AutoTabs />
         {rows && !error && <span className="k3 n">{rows.length}</span>}
         <span className="sp" />
         <Button kind="primary" size="sm" disabled={!rows || error} onClick={() => setEditing({})}>

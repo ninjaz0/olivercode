@@ -11,6 +11,7 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
       ["look", "look"],
       ["noti", "bell"],
       ["keys", "key"],
+      ["remote", "phone"],
     ],
   },
   {
@@ -62,6 +63,8 @@ export type Catalog = Record<Section, Group[]>;
 
 export function sectionOf(section?: string): Section {
   const aliases = new Map<string, Section>([
+    ["env", "remote"],
+    ["pair", "remote"],
     ["sgen", "general"],
     ["sec", "vaults"],
     ["look/edit", "look"],
@@ -94,7 +97,7 @@ export function search(catalog: Catalog, query: string) {
     });
 }
 
-type Days = AppSettings["keepBackupsDays"];
+type Days = AppSettings["keepBackupsDays" | "keepPreviewDays"];
 export const shorter = (old: Days, next: Days) => next !== 0 && (old === 0 || old > next);
 
 export function bytes(value: number) {

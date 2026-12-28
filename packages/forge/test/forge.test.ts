@@ -23,6 +23,28 @@ const version = (v: { planId: string; version: string }) => ({
   planId: v.planId,
   version: v.version,
 });
+const pageInfo = { hasNextPage: false, endCursor: "" };
+const message = (id: string, body: string, login = "other") => ({
+  id,
+  body,
+  author: { login },
+  createdAt: "2026-02-02",
+  diffHunk: "@@ -37 +37,2 @@\n let item;\n+item.value",
+});
+function reviewThread(id: string) {
+  return {
+    id,
+    path: "a.ts",
+    line: 38,
+    originalLine: 37,
+    diffSide: "RIGHT",
+    isOutdated: false,
+    isResolved: false,
+    viewerCanResolve: true,
+    viewerCanUnresolve: false,
+    comments: { nodes: [message(`${id}c`, "这里要防止空值")], pageInfo: { ...pageInfo } },
+  };
+}
 async function fixture(t: TestContext) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "oc-forge-")));
   const workDir = join(dir, "本地"),
@@ -81,6 +103,7 @@ async function fixture(t: TestContext) {
     mergeStateStatus: "CLEAN",
     viewerCanUpdate: true,
     viewerCanComment: true,
+    reviewThreads: { nodes: [] as ReturnType<typeof reviewThread>[], pageInfo: { ...pageInfo } },
     additions: 1,
     deletions: 0,
     files: { nodes: [{ path: "a.ts", viewerViewedState: "UNVIEWED" }] },
@@ -106,6 +129,9 @@ async function fixture(t: TestContext) {
     dropped: false,
     patch: "@@ -0,0 +1 @@\n+hello",
     reads: 0,
+    concurrent: false,
+    paged: false,
+    truncated: false,
     writes: [] as unknown[],
     calls: [] as string[][],
     side: 0,
@@ -119,7 +145,27 @@ async function fixture(t: TestContext) {
     if (path === "user") return reply({ login: control.login });
     if (path === "graphql" && String(obj(opt.input).query).startsWith("query")) {
       control.reads++;
-      return reply({ data: { viewer: { login: control.login }, repository: r, nodes: [p] } });
+      const { threadId, after } = obj(obj(opt.input).variables);
+      const node = p.reviewThreads.nodes.find((x) => x.id === threadId);
+      const data = { viewer: { login: control.login }, repository: r, nodes: [p], node };
+      if (control.paged && String(obj(opt.input).query).includes("reviewThreads(")) {
+        const nodes = p.reviewThreads.nodes.slice(after ? 1 : 0, after ? 2 : 1);
+        const part = {
+          nodes,
+          pageInfo: { hasNextPage: !after || control.truncated, endCursor: "next" },
+        };
+        return reply({
+          data: { ...data, repository: { ...r, pullRequest: { ...p, reviewThreads: part } } },
+        });
+      }
+      if (node && after === "more")
+        return reply({
+          data: {
+            ...data,
+            node: { ...node, comments: { nodes: [message("last", "收到")], pageInfo } },
+          },
+        });
+      return reply({ data });
     }
     const rights = () => ({
       node_id: p.id,
@@ -155,6 +201,26 @@ async function fixture(t: TestContext) {
     }
     control.writes.push(opt.input);
     if (control.dropped) return { out: "", error: "timeout", code: 1 };
+    if (path === "graphql") {
+      const input = obj(obj(obj(opt.input).variables).input);
+      const thread = p.reviewThreads.nodes.find(
+        (t) => t.id === (input.threadId ?? input.pullRequestReviewThreadId),
+      );
+      if (thread) {
+        const name = String(obj(opt.input).query).split("{")[1]?.split("(")[0] ?? "";
+        if (name === "addPullRequestReviewThreadReply") {
+          thread.comments.nodes.push(message(randomUUID(), String(input.body), control.login));
+          if (control.concurrent) thread.comments.nodes.push(message(randomUUID(), "还有问题"));
+        } else {
+          assert.ok(["resolveReviewThread", "unresolveReviewThread"].includes(name));
+          thread.isResolved = name === "resolveReviewThread";
+          thread.viewerCanUnresolve = thread.isResolved;
+          thread.viewerCanResolve = !thread.isResolved;
+        }
+        if (control.lost) return { out: "", error: "timeout", code: 1 };
+        return reply({ data: { [name]: { clientMutationId: input.clientMutationId } } });
+      }
+    }
     if (
       method === "PATCH" &&
       path === "repos/cat/demo/pulls/7" &&
@@ -611,4 +677,177 @@ test("仅作者可单独授权或收回来源分支修改权，权限变化后�
   ]);
   p.headRepository.nameWithOwner = "cat/demo";
   await assert.rejects(plan(true), { code: "forbidden" });
+});
+test("逐页读行评和回复，旧行、上下文和不完整提示都保留", async (t) => {
+  const { f, p, control } = await fixture(t);
+  const first = reviewThread("a");
+  first.comments.pageInfo = { hasNextPage: true, endCursor: "more" };
+  const old = { ...reviewThread("b"), diffSide: "LEFT", isOutdated: true };
+  p.reviewThreads.nodes.push(first, old);
+  control.paged = true;
+  const d = await f.detail(pull);
+  assert.deepEqual(
+    d.threads.map((t) => [t.id, t.line, t.side, t.outdated]),
+    [
+      ["a", 38, "RIGHT", false],
+      ["b", 37, "LEFT", true],
+    ],
+  );
+  assert.equal(d.threads[0]?.comments[1]?.body, "收到");
+  assert.match(d.threads[0]?.context ?? "", /item.value/);
+  assert.ok(!d.incomplete.includes("threads"));
+  control.truncated = true;
+  assert.ok((await f.detail(pull)).incomplete.includes("threads"));
+});
+test("行评绑定到版本，回复丢回执先核实，解决后可重开，重放旧计划不再发", async (t) => {
+  const { f, p, control } = await fixture(t);
+  const thread = reviewThread("t1");
+  p.reviewThreads.nodes.push(thread);
+  const plan = async (resolved: boolean) => {
+    const [x] = (await f.detail(pull)).threads;
+    assert.ok(x);
+    return f.plan({
+      ...scope,
+      action: {
+        kind: "threads",
+        ...revision,
+        edits: [
+          {
+            threadId: x.id,
+            version: x.version,
+            body: resolved ? "已改，见 abc1234" : undefined,
+            resolved,
+          },
+        ],
+      },
+    });
+  };
+  const a = await plan(true);
+  assert.equal(a.threadTargets?.[0]?.line, 38);
+  thread.comments.nodes.push(message("n", "新意见"));
+  await assert.rejects(f.execute(version(a)), { code: "stale_plan" });
+  assert.equal(control.writes.length, 0);
+  control.lost = true;
+  const b = await plan(true);
+  const r = await f.execute(version(b));
+  assert.equal(r.outcome, "done");
+  assert.equal(thread.isResolved, true);
+  await assert.rejects(f.execute(version(b)), { code: "stale_plan" });
+  assert.equal(control.writes.length, 2);
+  assert.equal((await f.execute(version(await plan(false)))).outcome, "done");
+  assert.equal(thread.isResolved, false);
+  assert.equal(control.writes.length, 3);
+});
+for (const mode of ["dropped", "concurrent"] as const)
+  test(`回复未送达或跟进期间有新意见时不解决、不继续批量操作 ${mode}`, async (t) => {
+    const { f, p, control } = await fixture(t);
+    p.reviewThreads.nodes.push(reviewThread("a"), reviewThread("b"));
+    control[mode] = true;
+    const edits = (await f.detail(pull)).threads.map((t) => ({
+      threadId: t.id,
+      version: t.version,
+      body: "已改",
+      resolved: true,
+    }));
+    const plan = () => f.plan({ ...scope, action: { ...revision, kind: "threads", edits } });
+    const r = await f.execute(version(await plan()));
+    assert.equal(r.outcome, "unknown");
+    assert.equal(r.threads?.[0]?.replied, mode === "concurrent");
+    assert.equal(
+      p.reviewThreads.nodes.some((t) => t.isResolved),
+      false,
+    );
+    if (mode === "dropped") await f.execute(version(await plan()));
+    assert.equal(control.writes.length, 1);
+  });
+test("监看把他人的新行评和跟帖计作新动静，自己的不计", async (t) => {
+  const { f, p, control } = await fixture(t);
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  const s = { ...pull, taskId: "t" };
+  const tick = async () => {
+    t.mock.timers.tick(60000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  await f.link({ ...s, remove: false });
+  await f.watch({ ...s, watch: { until: Date.now() + 720000, mode: "notify", budget: 3 } });
+  const x = reviewThread("1");
+  p.reviewThreads.nodes.push(x);
+  await tick();
+  x.comments.nodes.push(message("2", "答复", "cat"));
+  await tick();
+  assert.deepEqual(control.notices, ["feedback"]);
+  x.comments.nodes.push(message("3", "继续"));
+  await tick();
+  assert.deepEqual(control.notices, ["feedback", "feedback"]);
+});
+
+test("app 先读未解决讨论，按段拼回，回复两条并解决只核对一次", async (t) => {
+  const { pullsAction } = await import("../../mcp/src/app-remote.ts");
+  const { f, p, control, workDir } = await fixture(t);
+  const first = reviewThread("A"),
+    second = reviewThread("B");
+  second.comments.nodes.push(message("b", "长".repeat(25000)));
+  p.reviewThreads.nodes.push({ ...reviewThread("Z"), isResolved: true }, first, second);
+  const api = {
+    ...f,
+    target: async () => ({ workDir, repo }),
+    connection: async () => ({
+      host: repo.host,
+      active: scope.account,
+      api: "ok" as const,
+      installed: true,
+      git: "verified" as const,
+      accounts: [],
+    }),
+  };
+  let cards = 0;
+  const actor = {
+    task: { taskId: "t", workDir } as Task,
+    guard: () => {},
+    signal: new AbortController().signal,
+    ask: async (card: { detail: string; external?: boolean }) => {
+      cards++;
+      assert.equal(card.external, true);
+      assert.match(card.detail, /a.ts.*38.*已改 A.*标为已解决.*已改 B.*标为已解决/s);
+      assert.equal(control.writes.length, 0);
+    },
+  };
+  let offset: number | undefined = 0,
+    body = "";
+  while (offset !== undefined) {
+    const part = await pullsAction(api, { name: "read_pull", args: { number: 7, offset } }, actor);
+    assert.ok("fragment" in part && part.fragment);
+    body += part.fragment;
+    offset = part.next?.offset;
+  }
+  const { threads } = ForgeApi.methods.detail.output.parse({ ...JSON.parse(body), checkedAt: 1 });
+  assert.deepEqual(
+    threads.map((x) => x.id),
+    ["A", "B", "Z"],
+  );
+  const replies = threads
+    .slice(0, 2)
+    .map((x) => ({ threadId: x.id, version: x.version, body: `已改 ${x.id}`, resolve: true }));
+  const receipt = await pullsAction(
+    api,
+    { name: "reply_pull", args: { number: 7, replies } },
+    actor,
+  );
+  assert.ok("outcome" in receipt && receipt.outcome === "done");
+  assert.equal(cards, 1);
+  assert.equal(control.writes.length, 4);
+  assert.ok(first.isResolved && second.isResolved);
+});
+
+test("行评缺少原始片段时按左右侧补上差异代码，过时讨论不借用新行", async (t) => {
+  const { f, p, control } = await fixture(t);
+  control.patch = "@@ -37,2 +37,2 @@\n const a=1;\n-old();\n+newValue();";
+  const current = reviewThread("right");
+  current.comments.nodes = [{ ...message("one", "补检查"), diffHunk: "" }];
+  const left = { ...current, id: "left", diffSide: "LEFT" };
+  p.reviewThreads.nodes.push(current, left, { ...current, id: "changed", isOutdated: true });
+  const { threads } = await f.detail(pull);
+  assert.match(threads[0]?.context ?? "", /\+newValue\(\);$/);
+  assert.match(threads[1]?.context ?? "", /-old\(\);$/);
+  assert.equal(threads[2]?.context, "");
 });

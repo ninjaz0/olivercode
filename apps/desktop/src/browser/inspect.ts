@@ -18,9 +18,12 @@ type Request =
   | { kind: "scan"; stamp: string; limit: number }
   | { kind: "guard" | "dirty" | "watch" }
   | { kind: "reset" | "private" }
+  | { kind: "keys"; enabled: boolean }
   | { kind: "style"; ref: string; styles: BrowserStyle };
 type Reference = { element: HTMLElement; info: BrowserElement };
 type World = {
+  key?: string;
+  keys?: boolean;
   pending?: string;
   dirty?: boolean;
   refs?: Map<string, Reference>;
@@ -36,7 +39,46 @@ function inspect(input: Request) {
     world.reset = undefined;
     return true;
   }
+  const sensitive =
+    'input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"],input[name*="otp" i],input[placeholder*="验证码"],input[name*="captcha" i],input[name*="passw" i]';
+  if (input.kind === "keys") {
+    world.keys = input.enabled;
+    world.key = undefined;
+    return true;
+  }
   if (input.kind === "watch") {
+    // Filter on the target at keydown. Focus may have moved by the next frame.
+    document.addEventListener(
+      "keydown",
+      (event) => {
+        if (!world.keys || !event.isTrusted || event.isComposing) return;
+        const el = event.composedPath()[0];
+        if (!(el instanceof HTMLElement) || el.matches(sensitive) || el.localName.includes("-")) {
+          world.key = undefined;
+          return;
+        }
+        const shortcut = event.ctrlKey || event.metaKey;
+        const key = event.key === " " ? "Space" : event.key;
+        if (
+          !/^(Enter|Tab|Escape|Space|Backspace|Delete|Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/.test(
+            key,
+          ) &&
+          !(shortcut && /^[a-z0-9]$/i.test(key))
+        )
+          return;
+        world.key = [
+          event.ctrlKey && "Ctrl",
+          event.metaKey && "⌘",
+          event.altKey && "Alt",
+          event.shiftKey && "Shift",
+          key.length === 1 ? key.toUpperCase() : key,
+        ]
+          .filter(Boolean)
+          .join(" + ");
+      },
+      true,
+    );
+
     document.addEventListener(
       "input",
       (ev) => {
@@ -77,8 +119,6 @@ function inspect(input: Request) {
             : el instanceof HTMLTextAreaElement && el.value !== el.defaultValue,
       )
     );
-  const sensitive =
-    'input[type="password"],input[autocomplete*="password"],input[autocomplete="one-time-code"],input[name*="otp" i],input[placeholder*="验证码"],input[name*="captcha" i],input[name*="passw" i]';
   if (input.kind === "guard" || input.kind === "private") {
     const boxes = [];
     for (const el of document.querySelectorAll(sensitive)) {
@@ -91,9 +131,11 @@ function inspect(input: Request) {
       if (width && height && x < innerWidth && y < innerHeight && x + width > 0 && y + height > 0)
         boxes.push({ x, y, width, height });
     }
+    const key = world.key;
+    if (input.kind === "guard") world.key = undefined;
     return input.kind === "private"
       ? boxes.length > 0
-      : { width: innerWidth, height: innerHeight, boxes, scrollX, scrollY };
+      : { width: innerWidth, height: innerHeight, boxes, scrollX, scrollY, key };
   }
   const clean = (s: string, max: number) =>
     s
@@ -317,6 +359,7 @@ function inspect(input: Request) {
       form.requestSubmit();
     } else if (op.action === "key") {
       el.focus();
+      if (world.keys) world.key = el.matches(sensitive) ? undefined : op.key;
       const key = op.key === "Space" ? " " : op.key;
       if (
         el.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }))

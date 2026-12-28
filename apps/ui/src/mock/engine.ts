@@ -2671,6 +2671,7 @@ export class MockEngine implements EnginePort {
           return receipt;
         } else if (cmd.type === "save_project") {
           p.pinned = cmd.pinned ?? p.pinned;
+          if (cmd.displayName !== undefined) p.displayName = cmd.displayName ?? undefined;
           p.actions = cmd.actions ?? p.actions;
         } else p.trusted = cmd.type === "trust";
         this.saveProject(p);

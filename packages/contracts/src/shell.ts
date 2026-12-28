@@ -30,8 +30,23 @@ export const ShellApi = {
     },
     prompt: {
       input: z.strictObject({ ack: id.optional() }),
-      output: z.object({ item: z.strictObject({ id, prompt: Prompt }).nullable() }),
+      output: z.object({
+        item: z
+          .union([z.strictObject({ id, prompt: Prompt }), z.strictObject({ id, folder: id })])
+          .nullable(),
+      }),
     },
+    terminalCommand: {
+      input: none,
+      output: z
+        .object({
+          state: z.enum(["ready", "installed", "conflict"]),
+          path: id,
+          profile: id.optional(),
+        })
+        .nullable(),
+    },
+    setTerminalCommand: { input: z.strictObject({ enabled: z.boolean() }), output: done },
     setPromptLinks: { input: z.strictObject({ enabled: z.boolean() }), output: done },
     // Main process asks where to save. A web page cannot name a destination.
     exportPreferences: {

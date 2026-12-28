@@ -4,12 +4,14 @@ import {
   type ForgeDetail,
   type ForgeReceipt,
   type ForgeScope,
+  type ForgeThread,
   forgeLines,
 } from "@olivercode/contracts";
 import type { Cli } from "./cli.ts";
 import { mergeMessage } from "./credits.ts";
 import { type GitHub, localKey, obj, root } from "./github.ts";
 import { codeOf, fail, hash, key, match, type Records } from "./safety.ts";
+import { discussions } from "./threads.ts";
 export type Edit = Extract<ForgeAction, { number: number }>;
 type Snapshot = Awaited<ReturnType<GitHub["read"]>>;
 type Outcome = ForgeReceipt["outcome"];
@@ -25,6 +27,20 @@ export function check(s: ForgeScope, a: Edit, d: ForgeDetail) {
       d.canPushBack === "allowed");
   if (a.kind === "revert") return require("revert", d.state === "merged");
   if (a.kind === "reopen") return require("edit", d.state === "closed" && !!d.source);
+  if (a.kind === "threads") {
+    for (const edit of a.edits) {
+      const t = d.threads.find((t) => t.id === edit.threadId);
+      if (!t || t.incomplete || t.version !== edit.version || edit.resolved === t.resolved)
+        fail("stale_plan");
+      if (
+        (edit.body && !t.canReply) ||
+        (edit.resolved === true && !t.canResolve) ||
+        (edit.resolved === false && !t.canReopen)
+      )
+        fail("forbidden");
+    }
+    return;
+  }
   if (a.kind === "comment") return require("comment", !!a.body.trim());
   if (a.kind === "view")
     return require("read", d.files.some(
@@ -142,6 +158,7 @@ export function edits(cli: Cli, gh: GitHub, store: Records) {
     };
     const pr = { pullRequestId: d.id };
     switch (a.kind) {
+      case "threads":
       case "copy":
       case "replay":
       case "stack":
@@ -385,3 +402,100 @@ export async function once<T extends string>(
 import { z } from "zod";
 
 const flag = z.boolean();
+
+type ThreadBatch = Extract<Edit, { kind: "threads" }>;
+type ThreadResult = NonNullable<ForgeReceipt["threads"]>[number];
+
+export async function respond(
+  cli: Cli,
+  store: Records,
+  s: ForgeScope,
+  a: ThreadBatch,
+  d: ForgeDetail,
+  signal: AbortSignal,
+): Promise<ForgeReceipt> {
+  const target = { ...d, repoId: d.access.id };
+  const current = discussions(cli, s, target, signal);
+  const verify = discussions(cli, s, target);
+  const results: ThreadResult[] = [];
+  async function update(name: string, input: Record<string, unknown>) {
+    const type = `${name.charAt(0).toUpperCase()}${name.slice(1)}Input`;
+    const query = `mutation($input:${type}!){${name}(input:$input){clientMutationId}}`;
+    const clientMutationId = hash(input);
+    const r = obj(
+      await cli.api(
+        s.repo.host,
+        "graphql",
+        { query, variables: { input: { ...input, clientMutationId } } },
+        "POST",
+        signal,
+      ),
+    );
+    if (r.errors || obj(obj(r.data)[name]).clientMutationId !== clientMutationId)
+      fail("result_unknown");
+    return "done" as const;
+  }
+  for (const edit of a.edits) {
+    const { threadId, body, resolved } = edit;
+    const result: ThreadResult = { threadId, outcome: "unchanged", replied: false };
+    results.push(result);
+    try {
+      if (signal.aborted) fail("cancelled");
+      const before = await current.one(threadId);
+      if (before.version !== edit.version) fail("stale_plan");
+      const hasReply = (t: ForgeThread) =>
+        t.comments.some(
+          (c) =>
+            c.author === s.account &&
+            c.body === body &&
+            !before.comments.some((x) => x.id === c.id),
+        );
+      if (body) {
+        const status = await once(
+          store,
+          key(s, "reply", a.number, threadId, hash(body)),
+          () =>
+            update("addPullRequestReviewThreadReply", {
+              pullRequestReviewThreadId: threadId,
+              body,
+            }),
+          async () => (hasReply(await verify.one(threadId)) ? "done" : "unknown"),
+        );
+        if (status !== "done") fail("result_unknown");
+        result.replied = true;
+      }
+      if (resolved !== undefined) {
+        // A reply and a resolution must be separate mutations. Do not silence a concurrent reply.
+        if (body) {
+          const next = await current.one(threadId);
+          if (
+            !hasReply(next) ||
+            next.comments.length !== before.comments.length + 1 ||
+            hash(next.comments.slice(0, -1)) !== hash(before.comments) ||
+            next.resolved !== before.resolved ||
+            next.outdated !== before.outdated ||
+            !(resolved ? next.canResolve : next.canReopen)
+          )
+            fail("stale_plan");
+        }
+        if (signal.aborted) fail("cancelled");
+        const status = await once(
+          store,
+          key(s, "resolve", a.number, threadId, resolved),
+          () => update(resolved ? "resolveReviewThread" : "unresolveReviewThread", { threadId }),
+          async () => ((await verify.one(threadId)).resolved === resolved ? "done" : "unknown"),
+          { repeat: true },
+        );
+        if (status !== "done") fail("result_unknown");
+        result.resolved = resolved;
+      }
+      result.outcome = "done";
+    } catch (e) {
+      result.reason = codeOf(e);
+      if (result.reason === "result_unknown" || result.replied) result.outcome = "unknown";
+      break;
+    }
+  }
+  const success = results.length === a.edits.length && results.every((x) => x.outcome === "done");
+  return { number: a.number, outcome: success ? "done" : "unknown", threads: results };
+}

@@ -171,3 +171,22 @@ test("旁边问、帮手和通知不显示跨项目参数，猜短编号也不�
   }
   assert.match(JSON.stringify(resolveApp({ name: "list_tasks" }, ctx)), /list_projects/);
 });
+
+test("工作流说明给出完整结构，自动任务和只读轮次不能再派流程", () => {
+  const service = { ...ctx, services: new Set(["flows"]) };
+  assert.ok(names(service).includes("write_flow"));
+  assert.ok(!names({ ...service, assigned: true }).includes("write_flow"));
+  assert.ok(!names({ ...service, mode: "plan" }).includes("run_flow"));
+  for (const name of [
+    "write_flow",
+    "edit_flow",
+    "run_flow",
+    "read_flow",
+    "stop_flow",
+    "retry_flow",
+  ]) {
+    const help = resolveApp({ name }, service);
+    assert.ok("help" in help);
+    assert.match(JSON.stringify(help.help), /input/);
+  }
+});

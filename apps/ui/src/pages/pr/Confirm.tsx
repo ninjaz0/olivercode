@@ -6,7 +6,7 @@ import { Button } from "../../kit/basic.tsx";
 import { useConnection } from "../git/Connection.tsx";
 import { type Choice, required, Scripts } from "../git/Permissions.tsx";
 import { Dialog, Pending, repository, short, useAction } from "./shared.tsx";
-import { actions, methods, outcomes, pushBack, t } from "./text.ts";
+import { actions, methods, outcomes, problem, pushBack, t } from "./text.ts";
 
 function Summary({ p }: { p: ForgePlan }) {
   const a = p.action;
@@ -38,6 +38,25 @@ function Summary({ p }: { p: ForgePlan }) {
       {p.localOnly && <p>{t.local}</p>}
       {"title" in a && <b>{a.title}</b>}
       {"body" in a && a.body && <div className="pr-prose">{a.body}</div>}
+      {a.kind === "threads" &&
+        a.edits.map((edit, i) => {
+          const x = p.threadTargets?.[i];
+          return (
+            <div key={edit.threadId}>
+              <b>
+                {x?.path} · {x?.side === "LEFT" ? t.left : t.right} {x?.line} {t.line}{" "}
+                {x?.outdated && t.outdated}
+              </b>
+              <div className="k2 pr-prose">{x?.excerpt}</div>
+              {edit.body && (
+                <div className="pr-prose">
+                  {t.reply}　{edit.body}
+                </div>
+              )}
+              {edit.resolved !== undefined && <b>{edit.resolved ? t.resolve : t.reopenThread}</b>}
+            </div>
+          );
+        })}
       {a.kind === "review" && (
         <>
           <b>{{ COMMENT: t.comment, APPROVE: t.approve, REQUEST_CHANGES: t.changes }[a.verdict]}</b>
@@ -183,7 +202,17 @@ export function Confirm({
         setReceipt(r);
       else done(r);
     });
-  const label = action.kind === "view" && !action.viewed ? t.unmark : actions[action.kind];
+  // Name what the button does. "Handle discussion" would hide that a reply is posted.
+  const label =
+    action.kind === "view" && !action.viewed
+      ? t.unmark
+      : action.kind === "threads"
+        ? action.edits.some((e) => e.body)
+          ? t.sendReply
+          : action.edits.every((e) => e.resolved === false)
+            ? t.reopenThread
+            : t.resolve
+        : actions[action.kind];
   const danger =
     action.kind === "replay" ||
     action.kind === "deleteBranch" ||
@@ -194,6 +223,11 @@ export function Confirm({
         <>
           <p>{outcomes[receipt.outcome]}</p>
           {receipt.linked === false && <p>{t.linkFailed}</p>}
+          {receipt.threads?.map((x) => (
+            <p key={x.threadId}>
+              {x.replied && t.replyPosted} {x.reason && problem({ code: x.reason })}
+            </p>
+          ))}
           {receipt.layers?.map((r) => (
             <p key={r.number}>
               #{r.number} · {outcomes[r.outcome]}
@@ -272,7 +306,9 @@ export function Confirm({
               >
                 {p?.existing
                   ? t.link
-                  : actions[action.kind === "stack" ? action.operation : action.kind]}
+                  : action.kind === "threads"
+                    ? label
+                    : actions[action.kind === "stack" ? action.operation : action.kind]}
               </Button>
             )}
           </div>

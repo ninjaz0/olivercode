@@ -18,6 +18,8 @@ import { useManagement } from "./Management.tsx";
 import { type Ask, usePreferenceGroups } from "./Preferences.tsx";
 import { useProjectGroups } from "./Projects.tsx";
 import { projectGroups } from "./project";
+import { RemoteSettings } from "./remote";
+import { keywords } from "./remote/text.ts";
 import { copySettings, sections, shared, words as w } from "./text.ts";
 import { ConnectSettings } from "./tools";
 import { useAction, usePreferences, useRead } from "./useAction.ts";
@@ -117,6 +119,23 @@ export default function SettingsPage() {
   const catalog: Catalog = {
     ...groups,
     wt: copies.groups,
+    remote: [
+      {
+        label: "",
+        rows: [
+          {
+            id: "remote",
+            text: keywords,
+            target: "remote",
+            content: (
+              <button type="button" className="sr" onClick={() => open("remote")}>
+                {sections.remote}
+              </button>
+            ),
+          },
+        ],
+      },
+    ],
     issues: issueGroups(),
     vaults: useVaultGroups(key === "vaults" || !!query),
     mcp: [
@@ -271,6 +290,8 @@ export default function SettingsPage() {
                   ) : (
                     <Empty>{w.notFound}</Empty>
                   )
+                ) : key === "remote" ? (
+                  <RemoteSettings />
                 ) : key === "mcp" ? (
                   <ConnectSettings />
                 ) : (

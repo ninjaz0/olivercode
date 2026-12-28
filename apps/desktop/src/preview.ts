@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   type AppSettings,
   type BrowserApi,
@@ -98,6 +99,8 @@ type Tab = {
   recording?: boolean;
   click?: { x: number; y: number };
   key?: string;
+  keys?: boolean;
+  recordOnce?: { grant: Grant; keys: boolean };
 };
 const done = { ok: true } as const;
 export function createPreview(
@@ -271,6 +274,13 @@ export function createPreview(
   function guard(t: Tab) {
     if (!visible(t)) throw new ServiceError("preview_hidden");
   }
+  function stopHints(t: Tab) {
+    t.key = undefined;
+    t.click = undefined;
+    if (t.keys && t.view && !t.view.webContents.isDestroyed())
+      void isolatedRead(t.view.webContents, { kind: "keys", enabled: false }).catch(() => {});
+    t.keys = false;
+  }
   function revoke(t: Tab) {
     t.epoch++;
     const g = grantOf(t);
@@ -286,8 +296,7 @@ export function createPreview(
     }
     if (t.recording) {
       t.recording = false;
-      t.key = undefined;
-      t.click = undefined;
+      stopHints(t);
       update(t);
     }
     if (t.styled && t.view && !t.view.webContents.isDestroyed()) {
@@ -330,6 +339,7 @@ export function createPreview(
     if (after.boxes.length && (ai || (!development(t.url) && !t.consent)))
       throw new ServiceError("preview_login");
     if (image.isEmpty()) throw new ServiceError("preview_empty");
+    if (t.recording && t.keys) t.key = after.key ?? before.key;
     return mask(image, before, after);
   }
   function dock(t: Tab) {
@@ -619,7 +629,11 @@ export function createPreview(
       t.find = undefined;
     });
     wc.on("dom-ready", () => {
-      if (ours()) void isolatedRead(wc, { kind: "watch" }).catch(() => {});
+      if (ours()) {
+        void isolatedRead(wc, { kind: "watch" }).catch(() => {});
+        if (t.keys && t.recording)
+          void isolatedRead(wc, { kind: "keys", enabled: true }).catch(() => {});
+      }
     });
     wc.on("media-started-playing", () => {
       if (ours()) t.playing = true;
@@ -663,15 +677,6 @@ export function createPreview(
         take(t);
         if (input.key === "Enter" || input.key === " ") t.armed = Date.now() + 1200;
       }
-      if (
-        ours() &&
-        t.recording &&
-        input.type === "keyDown" &&
-        !input.isComposing &&
-        (input.control || input.meta) &&
-        /^[acvzxfr]$/i.test(input.key)
-      )
-        t.key = (input.meta ? "⌘" : "Ctrl + ") + input.key.toUpperCase();
       if (
         !ours() ||
         input.type !== "keyDown" ||
@@ -882,6 +887,25 @@ export function createPreview(
   async function operate(request: BrowserRequest, signal: AbortSignal) {
     const op = request.operation;
     const control = controlOf(request.taskId);
+    if (op.action === "list") {
+      if (!allowed(request) || signal.aborted) deny();
+      await load();
+      if (!allowed(request) || signal.aborted) deny();
+      const items = [...tabs.values()]
+        .filter(
+          (t) =>
+            t.taskId === request.taskId && t.identity === "task" && !t.login && testSite(t.url),
+        )
+        .map((t) => ({
+          id: t.id,
+          site: testSite(t.url),
+          active: control.current?.previewId === t.id,
+          temporary: !!t.testing,
+          visible: visible(t),
+          recording: !!t.recording,
+        }));
+      return untrusted({ items });
+    }
     if (!control.current && (op.action === "open" || op.action === "navigate"))
       return begin(request, webAddress(op.url), signal);
     let closeAfter: string | undefined;
@@ -920,7 +944,6 @@ export function createPreview(
       current();
       switch (op.action) {
         case "status":
-        case "list":
           return untrusted({ site: g.origin, display: t.display, recording: !!t.recording });
         case "shot":
           if (!g.pixels) deny();
@@ -936,10 +959,34 @@ export function createPreview(
           update(t);
           return untrusted({ ok: true });
         case "record":
-        case "stopRecord":
-          if (!g.record || !visible(t) || !!t.recording === (op.action === "record")) deny();
-          update(t, { shortcut: op.action });
-          return untrusted({ requested: true });
+        case "stopRecord": {
+          const start = op.action === "record";
+          const keys = start ? (op.keys ?? settings?.browser.keys ?? false) : false;
+          if (!!t.recording === start) return untrusted({ recording: start });
+          if (start && (!g.record || (!settings?.browser.keys && keys))) {
+            await requests.record(g, g.origin, keys);
+            current();
+          }
+          if (start && !visible(t)) update(t, { shortcut: "show" });
+          const wait = async (test: () => boolean) => {
+            const until = Date.now() + 5000;
+            while (!test()) {
+              if (Date.now() >= until) throw new ServiceError("preview_timeout");
+              await pause(50);
+              current();
+            }
+          };
+          if (start) await wait(() => visible(t));
+          current();
+          if (start) t.recordOnce = { grant: g, keys };
+          try {
+            update(t, { shortcut: op.action, recordKeys: keys });
+            await wait(() => !!t.recording === start);
+            return untrusted({ recording: start });
+          } finally {
+            t.recordOnce = undefined;
+          }
+        }
         case "open":
         case "navigate": {
           const url = webAddress(op.url);
@@ -1212,18 +1259,27 @@ export function createPreview(
         wc.navigationHistory.goForward();
       return done;
     },
-    async previewRecordStart({ previewId }) {
+    async previewRecordStart({ previewId, keys }) {
       const t = lookup(previewId);
       const epoch = t.epoch;
-      if (t.identity !== "task" || (t.testing && !grantOf(t)?.record))
+      const grant = grantOf(t);
+      const once = t.recordOnce;
+      if (
+        t.identity !== "task" ||
+        (t.testing && !(grant && (grant.record || (once?.grant === grant && once.keys === keys))))
+      )
         throw new ServiceError("access_denied");
       await check(t, epoch);
       const ticket = await video.start(previewId);
-      if (!visible(t) || t.epoch !== epoch) {
+      if (!visible(t) || t.epoch !== epoch || (once && t.recordOnce !== once)) {
         await video.clear(previewId);
         throw new ServiceError("preview_expired");
       }
       t.recording = true;
+      t.keys = keys ?? settings?.browser.keys;
+      t.key = undefined;
+      t.click = undefined;
+      if (t.keys) void isolatedRead(live(t), { kind: "keys", enabled: true }).catch(() => {});
       update(t);
       return ticket;
     },
@@ -1250,6 +1306,7 @@ export function createPreview(
       const t = lookup(ticket.previewId);
       const result = await video.review(ticket);
       t.recording = false;
+      stopHints(t);
       update(t);
       return result;
     },
@@ -1258,6 +1315,7 @@ export function createPreview(
       const t = tabs.get(ticket.previewId);
       if (t) {
         t.recording = false;
+        stopHints(t);
         update(t);
       }
       return result;

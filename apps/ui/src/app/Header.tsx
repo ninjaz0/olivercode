@@ -2,6 +2,7 @@ import type { Task } from "@olivercode/contracts";
 import { useState } from "react";
 import { Button, Icon, IconButton, Segmented, Waiting } from "../kit/basic.tsx";
 import { type Anchor, anchorOf, Popover } from "../kit/overlay.tsx";
+import { FlowWaiting, usePending } from "../pages/auto/flows/Waiting.tsx";
 import { BatchRow } from "./BatchRow.tsx";
 import { batches, waitingItems } from "./batches.ts";
 import { go, useRoute } from "./route.ts";
@@ -43,7 +44,9 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
   const outsideTabs = page === "auto" || page === "usage" || page === "pr" || page === "issues";
   const tab = page === "board" || page === "tools" || outsideTabs ? page : "task";
   const welcome = page === "welcome";
-  const waitLabel = text.waitingCount(waiting.length);
+  const pending = usePending();
+  const waitCount = waiting.length + pending.length;
+  const waitLabel = text.waitingCount(waitCount);
   return (
     <header className="hd">
       <div>
@@ -112,7 +115,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
                 {text.running}
               </span>
               <span className="cnt">
-                <b className="n am">{waiting.length}</b>
+                <b className="n am">{waitCount}</b>
                 {text.waiting}
               </span>
               <span className="cnt">
@@ -126,7 +129,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
             </>
           ) : (
             <>
-              {waiting.length > 0 && (
+              {waitCount > 0 && (
                 <Button
                   size="sm"
                   className="oc-wait"
@@ -156,6 +159,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
           onClose={() => setAnchor(undefined)}
         >
           <MenuItems label={waitLabel}>
+            <FlowWaiting items={pending} close={() => setAnchor(undefined)} />
             {waiting.map((task) =>
               "members" in task ? (
                 <BatchRow key={task.id} batch={task} close={() => setAnchor(undefined)} />
@@ -176,7 +180,7 @@ export function Header({ side, right, toggleSide, toggleRight, returnTask }: Hea
                 </button>
               ),
             )}
-            {!waiting.length && <div className="none">{waitLabel}</div>}
+            {!waitCount && <div className="none">{waitLabel}</div>}
           </MenuItems>
         </Popover>
       )}

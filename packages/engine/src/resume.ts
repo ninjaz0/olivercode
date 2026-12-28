@@ -91,6 +91,7 @@ export class Resumes {
             head.targetTurnId !== turn.turnId ||
             (head.when !== "next_turn" && head.when !== "next_step") ||
             task.box !== "active" ||
+            task.flowRunId ||
             task.scheduleId ||
             task.goal ||
             task.recording ||
@@ -158,6 +159,7 @@ export class Resumes {
       task.permission === "ask" &&
       !task.pending &&
       !task.goal &&
+      !task.flowRunId &&
       !task.scheduleId &&
       !task.recording &&
       !task.planReady &&

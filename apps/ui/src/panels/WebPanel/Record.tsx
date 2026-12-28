@@ -105,9 +105,16 @@ async function record(
           until = at + 500;
         }
         if (at < until) {
+          ctx.save();
+          ctx.font = "600 18px sans-serif";
+          const width = Math.min(w - 24, ctx.measureText(key).width + 24);
           ctx.fillStyle = color;
-          ctx.font = "600 24px sans-serif";
-          ctx.fillText(key, 15, h - 18);
+          ctx.beginPath();
+          ctx.roundRect(12, h - 50, width, 36, 9);
+          ctx.fill();
+          ctx.fillStyle = getComputedStyle(document.body).getPropertyValue("--bg");
+          ctx.fillText(key, 24, h - 26, width - 24);
+          ctx.restore();
         }
         await new Promise((resolve) =>
           setTimeout(resolve, Math.max(0, 1000 / settings.fps - (performance.now() - at))),
@@ -145,7 +152,7 @@ export function Record({
     session.current?.controller.abort();
     set("stop");
   };
-  async function start() {
+  async function start(keys = settings.keys) {
     if (session.current) return;
     const controller = new AbortController();
     const s: Recording = { controller };
@@ -155,10 +162,10 @@ export function Record({
     const timer = setInterval(() => count((n) => n + 1), 1000);
     try {
       const color = getComputedStyle(button.current ?? document.body).getPropertyValue("--blue");
-      const { clipId } = await shell.previewRecordStart({ previewId });
+      const { clipId } = await shell.previewRecordStart({ previewId, keys });
       s.ticket = { previewId, clipId };
       if (!session.current) throw new Error();
-      s.url = await record(shell, s.ticket, settings, controller.signal, color);
+      s.url = await record(shell, s.ticket, { ...settings, keys }, controller.signal, color);
       if (session.current !== s) {
         URL.revokeObjectURL(s.url);
         return;
@@ -197,7 +204,7 @@ export function Record({
           e.state.previewId === previewId &&
           e.state.controller === "ai"
         ) {
-          if (e.state.shortcut === "record") void begin.current();
+          if (e.state.shortcut === "record") void begin.current(e.state.recordKeys);
           if (e.state.shortcut === "stopRecord" && session.current?.ticket)
             session.current.controller.abort();
         }

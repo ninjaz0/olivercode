@@ -3,9 +3,11 @@ import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   type Command,
+  canSaveAction,
   type EngineCommand,
   type EngineRequest,
   limitPermission,
+  type Project,
   type Receipt,
   type Response,
   type Task,
@@ -22,6 +24,7 @@ import {
   appPermission,
   available,
   fingerprint,
+  flowAction,
   issuesAction,
   keepAppResult,
   listPage,
@@ -48,6 +51,7 @@ import { firstSentence, limitedNotice } from "./store.ts";
 
 interface Hooks {
   services?: () => AppServices;
+  agentEnabled: (task: Task) => boolean;
   trusted: (dir: string) => Promise<string>;
   request: (input: EngineRequest) => Promise<Response>;
   launch: (
@@ -60,6 +64,25 @@ interface Hooks {
 }
 const busy = (t: Task) => active(t.state) || t.state === "queued";
 export const projectNumber = (dir: string) => `p${fingerprint(pathKey(dir)).slice(0, 10)}`;
+export function projectVersion({ projectDir, displayName, pinned, actions, trusted }: Project) {
+  return fingerprint({ projectDir, displayName, pinned, actions, trusted });
+}
+function taskOptions(t: Task, category: "model" | "thought_level") {
+  const option = t.configOptions.find((o) => o.category === category && o.type === "select");
+  if (option?.type !== "select") return;
+  const values = option.options.flatMap((o) =>
+    typeof o.group === "string" && Array.isArray(o.options)
+      ? o.options.flatMap((c) =>
+          c && typeof c === "object" && !Array.isArray(c) && typeof c.value === "string"
+            ? [c.value]
+            : [],
+        )
+      : typeof o.value === "string"
+        ? [o.value]
+        : [],
+  );
+  return { id: option.id, current: t.settings[option.id] ?? option.currentValue, values };
+}
 function summary(t: Task) {
   return {
     taskId: t.taskId,
@@ -247,7 +270,7 @@ export class AppTools {
             : turn.mode === "plan"
               ? "plan"
               : "do",
-      assigned: !!(plan.assignment || task.scheduleId),
+      assigned: !!(plan.assignment || task.scheduleId || task.flowRunId),
       notification: turn.helperNotice,
       browser,
       services: new Set(
@@ -258,10 +281,10 @@ export class AppTools {
     };
     let projectDir = task.projectDir;
     let projectStamp: string | undefined;
-    const guard = () => {
+    const guard = (expectedPermission = task.permission) => {
       if (!live()) refuse("这轮工作已结束，请查看最新进度。");
       const now = this.ledger.task(taskId);
-      if (now.permission !== task.permission || now.box === "archived") refuse(stale);
+      if (now.permission !== expectedPermission || now.box === "archived") refuse(stale);
       if (projectStamp && projectStamp !== this.stamp(projectDir)) refuse(stale);
     };
     const action = resolveApp(request, ctx);
@@ -327,7 +350,11 @@ export class AppTools {
           }
         }
         const result = await this.perform(call, scope, services, projectDir, projectStamp);
-        guard();
+        guard(
+          call.name === "configure_task" && call.args.taskId === taskId
+            ? call.args.permission
+            : undefined,
+        );
         return result;
       } catch (error) {
         throw problem(error);
@@ -407,7 +434,20 @@ export class AppTools {
         const t = target(call.args.taskId);
         const { offset = 0, part = 0 } = call.args;
         const messages = this.db.history(t.taskId, offset, true);
-        const data = untrusted({ task: summary(t), messages: messages.slice(0, 4) }, part);
+        const enabled = this.hooks.agentEnabled(t);
+        const data = untrusted(
+          {
+            task: {
+              ...summary(t),
+              permission: t.permission,
+              autoSettle: !t.neverSettle,
+              model: enabled ? taskOptions(t, "model") : undefined,
+              reasoning: enabled ? taskOptions(t, "thought_level") : undefined,
+            },
+            messages: messages.slice(0, 4),
+          },
+          part,
+        );
         return {
           ...data,
           next: data.next
@@ -425,7 +465,7 @@ export class AppTools {
             .map((p) => ({
               project: projectNumber(p.projectDir),
               projectDir: p.projectDir,
-              name: basename(p.projectDir),
+              name: p.displayName ?? basename(p.projectDir),
               current: p.projectDir === projectDir,
               pinned: p.pinned,
               trusted: p.trusted,
@@ -436,12 +476,20 @@ export class AppTools {
         );
       case "read_project": {
         const p = this.ledger.project(projectDir);
-        return untrusted({
-          projectDir,
-          pinned: p.pinned,
-          actions: p.actions.map((a) => a.name),
-          workDir: task.workDir,
-        });
+        return untrusted(
+          {
+            projectDir,
+            pinned: p.pinned,
+            displayName: p.displayName ?? basename(projectDir),
+            actions: p.actions.map(({ name, actionId, source }) => ({
+              name,
+              actionId,
+              imported: !!source,
+            })),
+            workDir: task.workDir,
+          },
+          call.args.offset,
+        );
       }
       case "list_groups":
         return listPage(
@@ -531,6 +579,14 @@ export class AppTools {
       case "theme":
       case "set_theme":
         return appearanceAction(available(services.settings), call, scope);
+      case "list_flows":
+      case "read_flow":
+      case "write_flow":
+      case "edit_flow":
+      case "run_flow":
+      case "stop_flow":
+      case "retry_flow":
+        return flowAction(available(services.flows), call, scope);
       case "list_schedules":
       case "read_schedule":
       case "schedule_task":
@@ -557,6 +613,7 @@ export class AppTools {
       case "edit_pull":
       case "merge_pull":
       case "review_pull":
+      case "resolve_pull_thread":
       case "reply_pull":
       case "ci_logs":
       case "ci_rerun":
@@ -781,20 +838,63 @@ export class AppTools {
         return { results };
       }
       case "configure_task": {
-        const { taskId, autoSettle } = call.args;
+        const { taskId, autoSettle, model, reasoning, permission } = call.args;
         const t = target(taskId);
+        const detail = [t.title, `AI　${t.agentId}`];
+        const editing = model !== undefined || reasoning !== undefined;
+        const settings: Record<string, string> = Object.create(null);
+        if (editing) {
+          if (!this.hooks.agentEnabled(t))
+            refuse("这个项目尚未启用任务所用的 AI，请用户先在设置中启用。");
+          for (const [category, value, label] of [
+            ["model", model, "模型"],
+            ["thought_level", reasoning, "推理强度"],
+          ] as const) {
+            if (value === undefined) continue;
+            const choice = taskOptions(t, category);
+            if (!choice?.values.includes(value))
+              refuse(`这个 AI 不支持所选${label}，请用 read_task 核对当前可选值。`);
+            settings[choice.id] = value;
+            detail.push(`${label}　${choice.current} → ${value}`);
+          }
+        }
+        if (autoSettle !== undefined) detail.push(autoSettle ? "允许自动收好" : "排除自动收好");
+        if (permission !== undefined) {
+          appPermission(t.permission, permission);
+          detail.push(`权限　${permissionLabel[t.permission]} → ${permissionLabel[permission]}`);
+        }
         await ask({
-          title: autoSettle ? "允许自动收好" : "排除自动收好",
-          detail: t.title,
-          remember: "autoSettle",
+          title: "更改任务设置",
+          detail: detail.join("\n"),
+          remember: editing
+            ? JSON.stringify([t.agentId, model, reasoning, permission, autoSettle])
+            : JSON.stringify([permission, autoSettle]),
         });
         check(t);
-        return command({
-          type: "set_auto_settle",
-          commandId: randomUUID(),
-          taskId,
-          enabled: autoSettle,
-        });
+        const now = target(taskId);
+        if (t.neverSettle !== now.neverSettle) refuse(stale);
+        if (editing) {
+          if (
+            !this.hooks.agentEnabled(now) ||
+            fingerprint([t.settings, t.configOptions]) !==
+              fingerprint([now.settings, now.configOptions])
+          )
+            refuse(stale);
+          await command({ type: "set_config", taskId, settings, commandId: randomUUID() });
+          check(t);
+        }
+        if (autoSettle !== undefined) {
+          await command({
+            type: "set_auto_settle",
+            taskId,
+            enabled: autoSettle,
+            commandId: randomUUID(),
+          });
+          check(t);
+        }
+        if (permission !== undefined && permission !== t.permission)
+          await command({ type: "set_permission", taskId, permission, commandId: randomUUID() });
+        return { status: "done", taskId, model, reasoning, autoSettle, permission };
       }
       case "stop_task":
       case "force_stop": {
@@ -905,13 +1005,61 @@ export class AppTools {
         return command({ type: "answer", taskId: id, requestId, answer, commandId: randomUUID() });
       }
       case "update_project": {
-        const { pinned } = call.args;
+        const { pinned, displayName, actions: edits, defaultActionId } = call.args;
+        const before = this.ledger.project(projectDir);
+        const actions = [...before.actions];
+        const details = [projectDir];
+        if (pinned !== undefined) details.push(pinned ? "置顶本项目" : "取消项目置顶");
+        if (displayName !== undefined)
+          details.push(displayName === null ? "恢复文件夹名" : `显示名字　${displayName}`);
+        const seen = new Set<string>();
+        for (const edit of edits ?? []) {
+          const index = actions.findIndex((a) => a.actionId === edit.actionId);
+          const old = actions[index];
+          if (edit.actionId && (!old || seen.has(edit.actionId)))
+            refuse("操作编号不存在或重复，请用 read_project 重新核对。");
+          if (old?.source) refuse("导入的命令由项目文件管理，请另建常用操作。");
+          const action = {
+            openPreview: false,
+            ...old,
+            name: edit.name,
+            command: edit.command,
+            actionId: old?.actionId ?? randomUUID(),
+          };
+          if (!canSaveAction(action)) refuse("命令中可能含密钥，请改用环境变量后再保存。");
+          seen.add(action.actionId);
+          if (old) actions[index] = action;
+          else actions.push(action);
+          details.push(`${old ? "修改" : "新增"}常用操作「${action.name}」
+${action.command}`);
+        }
+        if (actions.length > 50) refuse("本项目最多保存 50 项常用操作，请先整理再添加。");
+        if (defaultActionId) {
+          const first = actions.find((a) => a.actionId === defaultActionId);
+          if (!first) refuse("找不到这项操作，请用 read_project 重新核对。");
+          actions.splice(actions.indexOf(first), 1);
+          actions.unshift(first);
+          details.push(`默认操作（快捷键 1）　${first.name}
+${first.command}`);
+        }
+        const changeActions = !!(edits || defaultActionId);
         await ask({
-          title: pinned ? "置顶本项目" : "取消项目置顶",
-          detail: projectDir,
-          remember: "pin",
+          title: changeActions ? "保存项目常用操作（不会执行）" : "更改项目设置",
+          detail: details.join("\n\n"),
+          external: changeActions,
+          remember: displayName === undefined ? "pin" : "displayName",
         });
-        return command({ type: "save_project", commandId: randomUUID(), projectDir, pinned });
+        if (projectVersion(this.ledger.project(projectDir)) !== projectVersion(before))
+          refuse(stale);
+        return command({
+          type: "save_project",
+          commandId: randomUUID(),
+          projectDir,
+          pinned,
+          displayName,
+          actions: changeActions ? actions : undefined,
+          expectedVersion: projectVersion(before),
+        });
       }
       case "create_project":
       case "clone_project": {

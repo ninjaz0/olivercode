@@ -62,6 +62,16 @@ export function usePrompts(ready: boolean) {
       try {
         let { item } = await client.shell.prompt({});
         while (item && !disposed) {
+          if ("folder" in item) {
+            if (blocked()) {
+              clearTimeout(timer);
+              timer = setTimeout(() => void read(), 300);
+              return;
+            }
+            go({ page: "new", projectDir: item.folder });
+            ({ item } = await client.shell.prompt({ ack: item.id }));
+            continue;
+          }
           const { prompt, id } = item;
           const taskId = targetForPrompt(store.get().tasks, prompt.taskId);
           if (isAway(taskId)) return;

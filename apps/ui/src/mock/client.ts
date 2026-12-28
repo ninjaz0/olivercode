@@ -8,10 +8,12 @@ import { connectMock } from "./connect.ts";
 import { helpersMock } from "./delegates.ts";
 import { MockEngine } from "./engine.ts";
 import { filesMock } from "./files.ts";
+import { flowsMock } from "./flows.ts";
 import { forgeBranch, forgeMock } from "./forge.ts";
 import { gitMock } from "./git.ts";
 import { healthMock } from "./health.ts";
 import { issuesMock } from "./issues.ts";
+import { remoteMock } from "./remote.ts";
 import { schedulesMock } from "./schedules.ts";
 import { setupMock } from "./setup.ts";
 import { shellMock } from "./shell.ts";
@@ -23,6 +25,7 @@ import { usageService } from "./usage.ts";
 import { vaultsMock } from "./vaults.ts";
 
 export function sceneRoute(scene: string, mac = false): Route | undefined {
+  if (scene === "pair") return { page: "settings", section: "remote" };
   if (scene === "tpr" || scene === "prcommit")
     return { page: "task", taskId: "done", panel: scene === "tpr" ? "pr" : undefined };
   if (["pr", "prcode", "prck", "prmg", "prgd"].includes(scene))
@@ -137,6 +140,8 @@ export function sceneRoute(scene: string, mac = false): Route | undefined {
   if (["clone", "newproj", "empty", "new", "trust", "popai", "imp"].includes(scene))
     return { page: "new" };
   if (["board", "board3", "boardnew", "boardempty"].includes(scene)) return { page: "board" };
+  if (scene === "flow" || scene === "jobhk")
+    return { page: "auto", flows: true, hook: scene === "jobhk" };
   if (scene === "auto" || scene === "jobed") return { page: "auto" };
   if (scene === "wrap") return { page: "usage", review: true };
   if (scene === "use" || scene === "uset" || scene === "usel")
@@ -230,11 +235,13 @@ export function createMockClient(): AppClient {
     files: filesMock(),
     usage: usageService(params),
     health: healthMock(params),
+    remote: remoteMock(params),
     terminal,
     tools: toolsMock(),
     setup: setupMock(engine),
     issues: issuesMock(engine, params),
     schedules: schedulesMock(),
+    flows: flowsMock(scene, params),
     speech: speechMock(() => settings.voice),
     shell: shellMock(terminal.openLoginLink),
     settings: {

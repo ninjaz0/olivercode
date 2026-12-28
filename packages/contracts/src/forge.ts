@@ -67,6 +67,33 @@ const signature = {
     )
     .max(100),
 };
+const threadLocation = z.object({
+  id,
+  path: id,
+  side: z.enum(["LEFT", "RIGHT"]),
+  line: number.optional(),
+  startLine: number.optional(),
+  outdated: z.boolean(),
+});
+export const ForgeThread = threadLocation.extend({
+  version: id,
+  resolved: z.boolean(),
+  canResolve: z.boolean(),
+  canReopen: z.boolean(),
+  canReply: z.boolean(),
+  incomplete: z.boolean(),
+  context: z.string(),
+  comments: z.array(z.object({ id, author: id, body: z.string(), at: time })),
+});
+export type ForgeThread = z.infer<typeof ForgeThread>;
+const threadEdit = z
+  .strictObject({
+    threadId: id,
+    version: id,
+    body: body.min(1).optional(),
+    resolved: z.boolean().optional(),
+  })
+  .refine((x) => (x.body !== undefined || x.resolved !== undefined) && x.body?.trim() !== "");
 export const ForgeAction = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("publish"),
@@ -94,6 +121,15 @@ export const ForgeAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("edit"), ...revision, title, body }),
   z.strictObject({ kind: z.literal("maintainers"), ...revision, allow: z.boolean() }),
   z.strictObject({ kind: z.literal("comment"), ...revision, body: body.min(1) }),
+  z.strictObject({
+    kind: z.literal("threads"),
+    ...revision,
+    edits: z
+      .array(threadEdit)
+      .min(1)
+      .max(100)
+      .refine((items) => new Set(items.map((item) => item.threadId)).size === items.length),
+  }),
   z.strictObject(signature),
   z.strictObject({
     kind: z.literal("request"),
@@ -215,10 +251,11 @@ export const ForgeDetail = ForgePull.extend({
   commits: z.array(commit),
   files: z.array(file),
   runs: z.array(run),
+  threads: z.array(ForgeThread),
   timeline: z.array(z.object({ id, author: id, body: z.string(), at: time, kind: id })),
   artifacts: z.array(z.object({ id: number, name: id, bytes: time, expired: z.boolean() })),
   incomplete: z.array(
-    z.enum(["timeline", "files", "commits", "runs", "artifacts", "viewed", "stack"]),
+    z.enum(["threads", "timeline", "files", "commits", "runs", "artifacts", "viewed", "stack"]),
   ),
   stack: z.array(ForgePull),
   maintainerCanModify: z.boolean().optional(),
@@ -231,6 +268,7 @@ export const ForgePlan = z.object({
   ...scope,
   expiresAt: time,
   action: ForgeAction,
+  threadTargets: z.array(threadLocation.extend({ excerpt: z.string() })).optional(),
   branch: branch.optional(),
   base: oid.optional(),
   baseBranch: branch.optional(),
@@ -268,6 +306,17 @@ export const ForgeReceipt = z.object({
   number: number.optional(),
   taskId: id.optional(),
   linked: z.boolean().optional(),
+  threads: z
+    .array(
+      z.object({
+        threadId: id,
+        outcome: z.enum(["done", "unknown", "unchanged"]),
+        replied: z.boolean(),
+        resolved: z.boolean().optional(),
+        reason: id.optional(),
+      }),
+    )
+    .optional(),
   layers: z.array(z.object({ number, outcome })).optional(),
 });
 export type ForgeReceipt = z.infer<typeof ForgeReceipt>;
@@ -314,7 +363,8 @@ const draftKey = {
   number: time,
   head: oid,
   base: oid.optional(),
-  kind: z.enum(["comment", "review", "open", "edit"]),
+  kind: z.enum(["comment", "review", "open", "edit", "reply"]),
+  threadId: id.optional(),
 };
 const watch = z.strictObject({
   mode: z.enum(["notify", "read"]),

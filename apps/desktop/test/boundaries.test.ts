@@ -32,7 +32,15 @@ import {
 } from "../src/policy.ts";
 import { cleanLog, createSettings, LocalLog } from "../src/storage.ts";
 import { HostMessage } from "../src/transport.ts";
-import { errorCode, makeClient, parseCall, parseEvent, parseResult, respond } from "../src/wire.ts";
+import {
+  errorCode,
+  makeClient,
+  parseCall,
+  parseEvent,
+  parseResult,
+  respond,
+  secretCall,
+} from "../src/wire.ts";
 
 async function temp(t: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "oc-shell-")));
@@ -147,10 +155,12 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "delegates",
     "engine",
     "files",
+    "flows",
     "forge",
     "git",
     "health",
     "issues",
+    "remote",
     "schedules",
     "secrets",
     "settings",
@@ -422,4 +432,25 @@ test("only subresources of a web preview may use WebSockets, data or blobs", () 
     assert.equal(previewRequest("file:///etc/hosts", resource), false);
     assert.equal(previewRequest("olivercode://app/index.html", resource), false);
   }
+});
+
+test("远程管理只走私密通道，配对信息不进入事件，不能代选启动程序", () => {
+  assert.ok(secretCall({ service: "remote", method: "invite" }));
+  assert.throws(() =>
+    parseEvent({ service: "remote", event: { type: "changed", code: "private" } }),
+  );
+  assert.throws(() =>
+    parseCall({
+      service: "remote",
+      method: "enable",
+      input: { planId: crypto.randomUUID(), command: "other" },
+    }),
+  );
+  assert.throws(() =>
+    parseCall({
+      service: "remote",
+      method: "decide",
+      input: { requestId: crypto.randomUUID(), allow: true, permissions: ["shell"] },
+    }),
+  );
 });

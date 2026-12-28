@@ -50,6 +50,15 @@ export function consent(notify: (taskId: string) => void) {
         fields: [],
       });
     },
+    record: (scope: Scope, origin: string, keys: boolean) =>
+      request({
+        taskId: scope.taskId,
+        turnId: scope.turnId,
+        origin,
+        kind: "record",
+        purpose: `打开这个任务的临时网页并录屏，最长 1 分钟。${keys ? "会叠加按键提示，略过密码框里的按键。" : ""}录完由你回看，不会自动发出。`,
+        fields: [],
+      }),
     effect: (scope: Scope, origin: string, purpose: string, fields: string[]) =>
       request({
         taskId: scope.taskId,
