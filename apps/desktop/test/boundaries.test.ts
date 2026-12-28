@@ -71,6 +71,38 @@ test("密钥不能走普通调用，专用通道拒绝其他服务和文件授�
   );
 });
 
+test("文案服务保存和刷新时只走密钥通道，不回显凭据，也不允许普通调用伪装成密钥请求", async () => {
+  const endpoint = {
+    protocol: "compatible",
+    address: "http://127.0.0.1:11434/v1",
+    key: "fake-writing-only",
+  };
+  for (const method of ["save", "models"]) {
+    const input =
+      method === "save" ? { ...endpoint, name: "本机", modelId: "fast", enabled: true } : endpoint;
+    const call = { service: "text", method, input };
+    const message = { type: "secret", id: 1, call };
+    assert.ok(HostMessage.safeParse(message).success);
+    assert.ok(!HostMessage.safeParse({ ...message, type: "call", grants: {} }).success);
+    assert.deepEqual(
+      await respond(call, async () => {
+        throw new Error(endpoint.key);
+      }),
+      { ok: false, code: "operation_failed" },
+    );
+  }
+  assert.ok(
+    !HostMessage.safeParse({
+      type: "secret",
+      id: 1,
+      call: { service: "text", method: "list", input: {} },
+    }).success,
+  );
+  assert.throws(() =>
+    parseEvent({ service: "text", event: { type: "changed", key: endpoint.key } }),
+  );
+});
+
 test("工单连接只走密钥通道，确认只能引用旧计划，事件和失败不带密钥", async () => {
   const input = { tracker: "linear", secret: "fake-issue-sentinel" };
   const call = { service: "issues", method: "connect", input };
@@ -126,6 +158,7 @@ test("the bridge only exposes the contract and checks both directions", async ()
     "shell",
     "speech",
     "terminal",
+    "text",
     "tools",
     "usage",
     "vaults",

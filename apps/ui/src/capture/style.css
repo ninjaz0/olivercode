@@ -1,0 +1,90 @@
+.oc-capture.sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  max-height: calc(100% - 36px);
+  overflow: auto;
+}
+.oc-capture .f {
+  gap: 8px;
+}
+.oc-capture textarea {
+  outline-offset: 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg2);
+  color: var(--ink);
+  padding: 8px 10px;
+  resize: vertical;
+  min-height: 60px;
+}
+.oc-window-list {
+  overflow: auto;
+  max-height: 54vh;
+}
+.oc-window-list button {
+  padding: 10px;
+  width: 100%;
+  text-align: left;
+  border-radius: 8px;
+}
+.oc-window-list button:hover {
+  background: var(--bg3);
+}
+.oc-frame {
+  position: relative;
+  background: var(--bg2);
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  padding: 10px;
+}
+.oc-mask {
+  position: relative;
+  display: block;
+  margin: auto;
+  max-width: 100%;
+  cursor: crosshair;
+  touch-action: none;
+}
+.oc-mask img {
+  display: block;
+  max-width: 100%;
+  max-height: 46vh;
+}
+.oc-mask i {
+  position: absolute;
+  background: var(--ink);
+  min-width: 3px;
+  min-height: 3px;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .oc-frame[data-animate="true"] {
+    animation: oc-capture-in 180ms ease-out;
+  }
+  .oc-frame[data-flash="true"]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: var(--bg);
+    pointer-events: none;
+    animation: oc-capture-flash 180ms ease-out forwards;
+  }
+}
+@keyframes oc-capture-flash {
+  from {
+    opacity: 0.7;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes oc-capture-in {
+  from {
+    transform: scale(0.97);
+  }
+  to {
+    transform: scale(1);
+  }
+}

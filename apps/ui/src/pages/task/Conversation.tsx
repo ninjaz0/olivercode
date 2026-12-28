@@ -90,7 +90,7 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
   const citation = targetQuote !== dismissed ? targetQuote : undefined;
   const [loadedQuote, setLoadedQuote] = useState<typeof citation>();
   const turnMode = effectiveSettings(settings, task.projectDir, taskId).responseMode === "turn";
-  const revealAll = open || !!citation;
+  const revealAll = open || !!citation || !!task.waitingForCommand;
   const toolCalls =
     (open || citation) && settings.toolCalls !== "folded" ? "all" : settings.toolCalls;
   const rows = useMemo(() => {
@@ -604,7 +604,9 @@ export function Conversation({ task, turn, panel, web, count, actions }: Props) 
               </button>
             ) : progress ? (
               <Progress progress={progress} recording={task.recording} />
-            ) : task.state === "running" && (!writing || task.recording) ? (
+            ) : task.state === "running" &&
+              !task.waitingForCommand &&
+              (!writing || task.recording) ? (
               <div className="wait1">
                 <Spinner />
                 {task.recording

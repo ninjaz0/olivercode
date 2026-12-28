@@ -1759,3 +1759,210 @@ test("网络代理默认跟随系统，错误地址不能试连，切换不用�
     mode: "direct",
   });
 });
+
+test("窗口截图只取一次模拟画面，简报在独立的无脚本窗口打开，演示不联网写文案", async () => {
+  await writeFile(
+    join(data, "settings.json"),
+    JSON.stringify({ welcomed: true, capture: { enabled: true, sound: false } }),
+  );
+  const desktop = await launch();
+  // Stub both native enumeration and the video source. Never list or capture a real window.
+  await desktop.evaluate(({ desktopCapturer, systemPreferences, nativeImage }) => {
+    systemPreferences.getMediaAccessStatus = () => "granted";
+    desktopCapturer.getSources = async (options) => {
+      if (options.types.join(",") !== "window") throw Error("unexpected_screen");
+      return [
+        {
+          id: "window:123:0",
+          name: "模拟订单页",
+          display_id: "",
+          appIcon: nativeImage.createEmpty(),
+          thumbnail: nativeImage.createEmpty(),
+        },
+      ];
+    };
+  });
+  const mode = await page.evaluate(async () => {
+    const { text } = window.olivercode;
+    if ((await text.list({})).length) throw Error("unexpected_services");
+    return text
+      .models({ protocol: "compatible", address: "http://127.0.0.1:1/v1", key: "fake-only" })
+      .then(
+        () => "connected",
+        (e) => String(e),
+      );
+  });
+  expect(mode).toContain("simulation_only");
+  if (process.platform === "darwin") {
+    await desktop.evaluate(({ systemPreferences }) => {
+      systemPreferences.getMediaAccessStatus = () => "denied";
+    });
+    await button("截取其他窗口").click();
+    await expect(page.getByRole("alert")).toContainText("隐私与安全性");
+    await dialog("选择要截图的窗口").getByText("取消").click();
+    await desktop.evaluate(({ systemPreferences }) => {
+      systemPreferences.getMediaAccessStatus = () => "granted";
+    });
+  }
+  if (
+    process.platform !== "linux" ||
+    !(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland")
+  ) {
+    await page.evaluate(() => {
+      navigator.mediaDevices.getDisplayMedia = async () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 360;
+        canvas.height = 200;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw Error();
+        ctx.fillText("Order 0042", 15, 25);
+        const stream = canvas.captureStream(5);
+        Reflect.set(window, "testCaptureStream", stream);
+        return stream;
+      };
+    });
+    await button("截取其他窗口").click();
+    await button("模拟订单页").click();
+    await expect(button("放进草稿")).toBeVisible();
+    expect(
+      await page.evaluate(() => {
+        const stream = Reflect.get(window, "testCaptureStream") as MediaStream;
+        return stream.getVideoTracks()[0]?.readyState;
+      }),
+    ).toBe("ended");
+    await dialog("检查截图").getByText("取消").click();
+    await expect(page.locator(".oc-mask")).toHaveCount(0);
+    await expect(page.locator('img[src^="data:image/png"]')).toHaveCount(0);
+  }
+  const reply = await page.evaluate(() =>
+    window.olivercode.shell.showVisual({
+      dark: false,
+      visual: {
+        kind: "page",
+        title: "门店简报",
+        alt: "模拟数据",
+        tokens: [{ tag: "p" }, "门店销量", { end: "p" }],
+      },
+    }),
+  );
+  expect(reply.ok).toBe(true);
+  const isolation = await desktop.evaluate(({ BrowserWindow, session }) => {
+    const child = BrowserWindow.getAllWindows().find((w) =>
+      w.webContents.getURL().startsWith("data:text/html"),
+    );
+    if (!child) return;
+    const prefs = Reflect.get(child.webContents, "getLastWebPreferences").call(
+      child.webContents,
+    ) as Electron.WebPreferences;
+    return {
+      isolated: child.webContents.session !== session.defaultSession,
+      scripts: prefs.javascript,
+      sandbox: prefs.sandbox,
+      preload: !!prefs.preload,
+      node: prefs.nodeIntegration,
+      title: child.webContents.getTitle(),
+    };
+  });
+  expect(isolation).toEqual({
+    isolated: true,
+    scripts: false,
+    sandbox: true,
+    preload: false,
+    node: false,
+    title: "门店简报",
+  });
+  await requestQuit(desktop);
+  await finish(desktop);
+});
+
+async function serviceTask(web: boolean) {
+  await launch(web ? "service-dev" : "service-test");
+  await page.setViewportSize(web ? { width: 1440, height: 900 } : { width: 1120, height: 660 });
+  const theme: "light" | "dark" = web ? "light" : "dark";
+  await page.evaluate((theme) => window.olivercode.settings.set({ theme }), theme);
+  await expect(page.locator(".win")).toHaveAttribute("data-theme", theme);
+  await start();
+  await button("选择文件夹").click();
+  await button("其他文件夹").click();
+  await button("信任").click();
+  await page.getByRole("textbox").fill(web ? "帮我把网站跑起来看看" : "跑完测试，把算错的地方改好");
+  await button("发送").click();
+  return page.locator(".oc-commands");
+}
+
+test("后台网站释放文件夹后能查看输出、预览和停止", async () => {
+  const commands = await serviceTask(true);
+  await expect(commands).toContainText("npm run dev");
+  await expect(commands.getByRole("button", { name: "打开网页" })).toBeVisible({ timeout: 12000 });
+  await expect(button("发送")).toBeVisible({ timeout: 12000 });
+  await commands.getByRole("button", { name: "查看输出" }).click();
+  await expect(commands).toContainText(/本地预览 http:\/\/127\.0\.0\.1:\d+/);
+  await shot("第二轮-后台网站-浅色-宽");
+  await commands.getByRole("button", { name: "打开网页" }).click();
+  await expect(page.getByRole("textbox", { name: "网页地址" })).toHaveValue(/127\.0\.0\.1:/);
+  await commands.getByRole("button", { name: "停止这条命令" }).click();
+  await expect(commands).toHaveCount(0);
+});
+test("后台测试等待、插话、同意修复并撤回", async () => {
+  await writeFile(join(project, "answer.txt"), "0");
+  const commands = await serviceTask(false);
+  await expect(commands).toContainText("等后台命令跑完", { timeout: 12000 });
+  await expect(commands.getByRole("button", { name: "不等了" })).toBeEnabled();
+  await commands.getByRole("button", { name: "查看输出" }).click();
+  await expect(commands).toContainText("已通过 12 项");
+  await shot("第二轮-等测试-深色-窄");
+  await page.getByRole("textbox").fill("先说明下测试结果");
+  await page.getByRole("textbox").press("Enter");
+  await expect(page.getByRole("region", { name: "对话记录" })).toContainText("收到补充。");
+  await writeFile(join(project, ".finish"), "");
+  await page
+    .getByRole("region", { name: "操作详情" })
+    .getByRole("button", { name: /^允许/ })
+    .click({ timeout: 10000 });
+  await expect(page.getByRole("region", { name: "对话记录" })).toContainText("已修好，测试通过。");
+  await expect.poll(() => readFile(join(project, "answer.txt"), "utf8")).toBe("42");
+  await button("看改动").first().click();
+  await page
+    .getByRole("complementary", { name: "改动" })
+    .getByRole("button", { name: "撤回", exact: true })
+    .click();
+  await page.getByRole("button", { name: /撤回 \d+ 个文件/ }).click();
+  await expect.poll(() => readFile(join(project, "answer.txt"), "utf8")).toBe("0");
+});
+
+test("后台网站存档和删除前提醒，撤回可先停服务", async () => {
+  const commands = await serviceTask(true);
+  await expect(button("发送")).toBeVisible({ timeout: 12000 });
+  await page.evaluate(() =>
+    window.olivercode.settings.set({ confirmArchive: false, confirmDelete: false }),
+  );
+  const row = page.locator(".oc-side button[data-task]").first();
+  for (const action of ["删除", "存档"]) {
+    await row.click({ button: "right" });
+    if (action === "存档") await button("整理").click();
+    await button(action).click();
+    await expect(page.getByText(/这会停止任务中仍在运行的后台命令/)).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(commands.getByRole("button", { name: "打开网页" })).toBeEnabled();
+  }
+  await button("看改动").first().click();
+  await page
+    .getByRole("complementary", { name: "改动" })
+    .getByRole("button", { name: "撤回", exact: true })
+    .click();
+  await expect(page.getByText(/可能会把撤回的文件重新写回来/)).toBeVisible();
+  await button("先停掉再撤回").click();
+  await expect(commands).toHaveCount(0);
+  await expect.poll(() => existsSync(join(project, "index.html"))).toBe(false);
+});
+
+test("后台测试不等了以后只能手动继续", async () => {
+  const commands = await serviceTask(false);
+  await commands.getByRole("button", { name: "不等了" }).click({ timeout: 12000 });
+  await expect(button("发送")).toBeVisible();
+  await writeFile(join(project, ".finish"), "");
+  await expect(commands).toContainText("它想接着做，点继续");
+  await expect(page.getByRole("region", { name: "操作详情" })).toHaveCount(0);
+  await commands.getByRole("button", { name: "继续" }).click();
+  await expect(page.getByRole("region", { name: "对话记录" })).toContainText("收到补充。");
+});

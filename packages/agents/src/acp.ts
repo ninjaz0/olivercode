@@ -29,6 +29,8 @@ import {
   Usage,
 } from "@olivercode/contracts";
 import { z } from "zod";
+import { guardCommands } from "../../launcher/command-owner.ts";
+import { endTree as endDescendants } from "../../terminal/src/tree.ts";
 import type { AgentMode, Launch } from "./config.ts";
 import { asksForSecret, blocks, mergeTool, requiresReview } from "./details.ts";
 import {
@@ -167,6 +169,7 @@ class AcpAgent implements Agent {
   private earlyCommands?: { sessionId: string; update: SessionUpdate };
   private running?: Promise<string>;
   private commands: BackgroundCommands;
+  private releaseOwner?: () => Promise<void>;
   private negotiated = false;
   private readonly background = new Set<string>();
   private finishedChildren?: () => void;
@@ -193,6 +196,33 @@ class AcpAgent implements Agent {
     this.cwd = cwd;
     this.info = initialStatus(config.id, config.name);
     this.emit = (event) => {
+      if (event.type === "background_resume" && !this.closing) {
+        // A late autonomous turn is already running. ACP has no pre-turn
+        // barrier in which to reserve the folder and take a new snapshot.
+        if (this.commands.open && !this.running) {
+          // The adapter can interrupt an autonomous turn by its own ID,
+          // without stopping unrelated servers. No permission is accepted
+          // while this connection is parked. A failed interrupt closes it.
+          const stop = this.call("_session/async_task/stop", {
+            sessionId: this.sessionId,
+            asyncTaskId: event.asyncTaskId,
+          });
+          void stop
+            .catch(() => undefined)
+            .then((result) => {
+              if (
+                !z.object({ stopped: z.literal(true) }).safeParse(result).success &&
+                !this.closing
+              )
+                this.emit({ type: "background_closed" });
+            });
+        } else {
+          this.stopping = true;
+          void this.close().catch(() => {});
+        }
+        emit(event);
+        return;
+      }
       if (
         event.type === "end" ||
         event.type === "tokens" ||
@@ -223,10 +253,9 @@ class AcpAgent implements Agent {
       (frame) =>
         !!(
           this.negotiated &&
-          this.running &&
           !this.stopping &&
           this.sessionId &&
-          this.commands.consume(frame, this.sessionId)
+          this.commands.consume(frame, this.sessionId, !!this.running)
         ),
     );
     const app = new ClientApp({ name: "OliverCode" })
@@ -236,6 +265,8 @@ class AcpAgent implements Agent {
         if (
           params.sessionId === this.sessionId &&
           (this.running ||
+            (params.update.sessionUpdate === "tool_call_update" &&
+              this.commands.get(params.update.toolCallId)) ||
             (this.suggest && params.update.sessionUpdate === "prompt_suggestions_update") ||
             params.update.sessionUpdate === "available_commands_update" ||
             params.update.sessionUpdate === "current_mode_update" ||
@@ -347,7 +378,11 @@ class AcpAgent implements Agent {
         });
       });
     this.connection = app.connect(this.stream);
-    void this.connection.closed.then(() => clearTimeout(deadline));
+    void this.connection.closed.then(() => {
+      clearTimeout(deadline);
+      if (!this.closing && this.commands.open && !this.running)
+        this.emit({ type: "background_closed" });
+    });
   }
   private get stopMs() {
     return Math.max(1, this.config.stopMs ?? 1500);
@@ -415,6 +450,8 @@ class AcpAgent implements Agent {
     if (tool.toolKind === "edit" && this.manualReviewTools.has(id)) tool.detailsMissing = true;
     const shell = this.commands.get(id);
     if (shell) {
+      if (!this.releaseOwner && process.platform !== "win32")
+        this.releaseOwner = guardCommands(this.child);
       tool.backgroundCommand = shell.status;
       tool.status =
         shell.status.state === "completed"
@@ -923,25 +960,54 @@ class AcpAgent implements Agent {
     return z.object({ optionId: z.string().optional() }).parse(result).optionId;
   }
   async refreshOutput(call: string) {
-    if (this.sessionId && this.running && !this.stopping)
+    if (this.sessionId && !this.stopping)
       await this.commands.refresh(call, this.sessionId, this.config.env?.CLAUDE_CODE_TMPDIR);
   }
+  detachCommands() {
+    return !this.stopping && this.commands.detach();
+  }
   async stopCommand(call: string, id: string) {
-    if (!this.negotiated || !this.sessionId || !this.running || this.stopping) return false;
+    if (!this.negotiated || !this.sessionId || this.stopping) return false;
     return this.commands.stop(call, id, () =>
       this.call("_session/async_task/stop", { sessionId: this.sessionId, asyncTaskId: id }),
     );
   }
   async steer(text: string, attachments?: Attachment[]) {
-    requireFeature(this.info.capabilities.steer && this.running && !this.stopping);
+    requireFeature(this.running && !this.stopping);
     this.assertMode();
     if (reservedCommand(text)) throw new AgentError("unsupported");
+    const prompt = blocks(text, attachments, this.cwd, this.info.capabilities);
+    if (this.negotiated && this.commands.beginFollowup()) {
+      // Acknowledge dispatch now. Waiting for the response here would put
+      // the user's words after the reply and could deadlock an approval.
+      void this.sendPrompt(prompt).then(
+        (reason) => {
+          if (reason === "end_turn") this.commands.endFollowup();
+          else
+            this.commands.failFollowup(
+              new AgentError(reason === "cancelled" ? reason : "agent_failed"),
+            );
+        },
+        (error) => this.commands.failFollowup(error),
+      );
+      return;
+    }
+    requireFeature(this.info.capabilities.steer);
     const result = await this.call("_session/steering", {
       sessionId: this.sessionId,
-      prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
+      prompt,
       _meta: { steering: { idleBehavior: "promptRequired" } },
     });
     requireFeature(z.object({ outcome: z.literal("injected") }).safeParse(result).success);
+  }
+  private sendPrompt(prompt: ReturnType<typeof blocks>) {
+    requireFeature(this.sessionId);
+    return this.call("session/prompt", { sessionId: this.sessionId, prompt }).then((r) => {
+      if (r._meta?.quota) this.emit({ type: "tokens", source: "prompt", quota: r._meta.quota });
+      return z
+        .enum(["end_turn", "cancelled", "refusal", "max_tokens", "max_turn_requests"])
+        .parse(r.stopReason);
+    });
   }
   async prompt(text: string, attachments?: Attachment[]) {
     if (!this.sessionId || this.running || this.stopping) throw new Error("not_ready");
@@ -950,15 +1016,8 @@ class AcpAgent implements Agent {
     this.exitInterrupted = false;
     this.tools.clear();
     this.manualReviewTools.clear();
-    const run = this.call("session/prompt", {
-      sessionId: this.sessionId,
-      prompt: blocks(text, attachments, this.cwd, this.info.capabilities),
-    }).then((r) => {
-      if (r._meta?.quota) this.emit({ type: "tokens", source: "prompt", quota: r._meta.quota });
-      return z
-        .enum(["end_turn", "cancelled", "refusal", "max_tokens", "max_turn_requests"])
-        .parse(r.stopReason);
-    });
+    if (this.negotiated) this.commands.prepare(this.child.pid);
+    const run = this.sendPrompt(blocks(text, attachments, this.cwd, this.info.capabilities));
     this.running = run;
     let reason = "agent_failed";
     try {
@@ -970,6 +1029,7 @@ class AcpAgent implements Agent {
             if (!this.stopping && !this.closing) throw new AgentError("transport_lost");
           }),
         ]);
+        if (this.commands.failed) throw new AgentError("agent_failed");
       }
       // The adapter can finish its own reply before its explicitly reported
       // children. Keep the folder and connection until they settle or time out.
@@ -993,7 +1053,7 @@ class AcpAgent implements Agent {
       if (e instanceof AgentError) reason = e.message;
       throw e;
     } finally {
-      this.commands.clear();
+      if (!this.commands.open || reason !== "end_turn") this.commands.clear();
       this.background.clear();
       this.running = undefined;
       this.cancelAll();
@@ -1042,8 +1102,14 @@ class AcpAgent implements Agent {
     this.cancelAll();
     await nextTick();
     try {
-      await endTree(this.child);
+      const pid = this.processId;
+      if (this.releaseOwner && pid) {
+        const exit = new Promise<void>((resolve) => this.child.once("exit", () => resolve()));
+        // A background pipeline may have left the adapter's POSIX group.
+        await endDescendants(pid, () => !this.processId, exit);
+      } else await endTree(this.child);
     } finally {
+      await this.releaseOwner?.();
       this.connection.close();
       this.child.stdin.destroy();
       this.child.stdout.destroy();

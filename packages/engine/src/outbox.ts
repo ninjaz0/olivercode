@@ -159,8 +159,12 @@ export class Outbox {
     )
       return;
     if (next.targetTurnId && next.targetTurnId !== task.turnId) return;
-    const canSteer = scheduler.steering(taskId);
-    if (canSteer === undefined || (next.when === "next_step" && (!step || !canSteer))) return;
+    const canSteer = task.commandPromptReady || scheduler.steering(taskId);
+    if (
+      canSteer === undefined ||
+      (next.when === "next_step" && !task.commandPromptReady && (!step || !canSteer))
+    )
+      return;
     const done = (
       canSteer && next.when !== "interrupt"
         ? this.steer(next)

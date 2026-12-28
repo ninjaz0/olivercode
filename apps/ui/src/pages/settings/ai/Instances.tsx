@@ -1,5 +1,5 @@
 import type { AppClient, ModelChoice, SetupAgent, SetupModel } from "@olivercode/contracts";
-import { projectKey } from "@olivercode/contracts";
+import { projectKey, textAgentId } from "@olivercode/contracts";
 import { useState } from "react";
 import { useClient } from "../../../app/client.tsx";
 import { useSettings } from "../../../app/settings.tsx";
@@ -7,6 +7,8 @@ import { useApp } from "../../../app/store.ts";
 import { permissions } from "../../../composer/text.ts";
 import { Button, Icon, IconButton, Segmented, Toggle } from "../../../kit/basic.tsx";
 import { Sheet } from "../../../kit/overlay.tsx";
+import { useServices } from "../../../writing/models.ts";
+import { w as writing } from "../../../writing/text.ts";
 import { ErrorLine } from "./controls.tsx";
 import { copy, problem } from "./text.ts";
 import type { View } from "./useSetup.ts";
@@ -545,7 +547,14 @@ export function ProjectAgents({ view }: { view: View }) {
   const map = settings.projectAllowedAgents ?? {};
   const key = projectKey(map, path);
   const ids = map[key];
-  const agents = view.agents ?? [];
+  const services = useServices().result ?? [];
+  const agents = [
+    ...(view.agents ?? []),
+    ...services.map((s) => ({
+      agentId: textAgentId(s.serviceId),
+      name: `${writing.group} · ${s.name}`,
+    })),
+  ];
   const save = (scope: string[] | undefined) => {
     const next = { ...map };
     if (scope) next[key] = scope;

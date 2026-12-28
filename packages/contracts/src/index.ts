@@ -5,6 +5,7 @@ import { z } from "zod";
 import { ContextInfo, ContextQuery } from "./context.ts";
 
 export * from "./cache.ts";
+export * from "./capture.ts";
 export * from "./connect.ts";
 export * from "./context.ts";
 
@@ -31,6 +32,7 @@ export * from "./shell.ts";
 export * from "./speech.ts";
 export * from "./terminal.ts";
 export * from "./text.ts";
+export * from "./text-services.ts";
 export * from "./tools.ts";
 export * from "./usage.ts";
 export * from "./vaults.ts";
@@ -40,6 +42,7 @@ import { Visual } from "./render.ts";
 import { SecretRequest } from "./secrets.ts";
 import { PermissionMode, TextPurpose } from "./settings.ts";
 import { actionOptions, canSaveAction } from "./terminal.ts";
+import { TextIssue } from "./text-services.ts";
 import { UsageFilter } from "./usage.ts";
 
 const id = z.string().min(1);
@@ -198,6 +201,8 @@ export const ToolDetails = z.object({
       id,
       state: z.enum(["running", "paused", "completed", "failed", "stopped"]),
       canStop: z.boolean(),
+      port: z.int().min(1).max(65535).optional(),
+      family: z.union([z.literal(4), z.literal(6)]).optional(),
     })
     .optional(),
   toolKind: id.optional(),
@@ -547,6 +552,20 @@ export const Task = z.object({
   commands: z.array(AgentCommand).default([]),
   // The task ahead of this one in the same folder, set only while queued.
   waitingFor: id.optional(),
+  // session/prompt has returned. The command might still be starting up.
+  commandPromptReady: z.boolean().optional(),
+  waitingForCommand: z.boolean().optional(),
+  backgroundResume: z.boolean().optional(),
+  backgroundCommands: z
+    .array(
+      z.object({
+        turnId: id,
+        toolCallId: id,
+        title: z.string(),
+        ...ToolDetails.shape.backgroundCommand.unwrap().shape,
+      }),
+    )
+    .optional(),
   // Short facts for lists, kept by the engine so a list never has to load conversations.
   progress: z.object({ current: time, total: time, label: z.string() }).optional(),
   pending: z.string().optional(),
@@ -676,6 +695,7 @@ export const Command = z.discriminatedUnion("type", [
   }),
   z.strictObject({ ...taskCommand, type: z.literal("steer"), attachments, text }),
   z.strictObject({ ...taskCommand, type: z.literal("stop") }),
+  z.strictObject({ ...taskCommand, type: z.literal("detach_commands"), turnId: id }),
   z.strictObject({
     ...taskCommand,
     type: z.literal("stop_command"),
@@ -866,6 +886,7 @@ export const Command = z.discriminatedUnion("type", [
   z.strictObject({
     ...taskCommand,
     type: z.literal("undo"),
+    stopCommands: z.literal(true).optional(),
     paths: z.array(id).min(1).optional(),
     confirmMixedChanges: z.boolean().optional(),
     turnId: id,
@@ -1218,6 +1239,7 @@ export const Response = z.discriminatedUnion("type", [
     requestId: id,
     text: z.string(),
     source: z.enum(["local", "model"]),
+    reason: TextIssue.optional(),
   }),
   z.object({
     type: z.literal("snooze_times"),

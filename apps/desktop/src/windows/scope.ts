@@ -38,6 +38,7 @@ const engineActions = new Set([
   "answer",
   "stop",
   "stop_command",
+  "detach_commands",
   "enqueue",
   "edit_queued",
   "send_queued",

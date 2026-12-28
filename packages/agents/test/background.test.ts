@@ -81,3 +81,27 @@ test("后台进度摘要只做占位，终端开始输出后不再覆盖，厂�
   assert.equal(commands.get("tool")?.status.canStop, false);
   commands.clear();
 });
+
+test("回合结束时仍运行的服务，密钥跨过结束标记也必须隐藏", () => {
+  let text = "";
+  const emit = protectOutput(
+    (event) => {
+      if (event.type === "output") text += event.text;
+    },
+    ["simulated-token"],
+  );
+  emit({
+    type: "tool",
+    toolCallId: "service",
+    status: "in_progress",
+    paths: [],
+    diffs: [],
+    rawInputTruncated: false,
+    detailsMissing: false,
+    backgroundCommand: { id: "job", canStop: true, state: "running" },
+  });
+  emit({ type: "output", toolCallId: "service", text: "开始 simulated-" });
+  emit({ type: "end", reason: "end_turn" });
+  emit({ type: "output", toolCallId: "service", text: "token 完成", append: true });
+  assert.equal(text, "开始 [已隐藏] 完成");
+});

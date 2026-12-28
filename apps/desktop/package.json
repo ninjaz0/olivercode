@@ -5,6 +5,7 @@
   "dependencies": {
     "@olivercode/agents": "workspace:*",
     "@olivercode/appearance": "workspace:*",
+    "@olivercode/capture": "workspace:*",
     "@olivercode/connect": "workspace:*",
     "@olivercode/contracts": "workspace:*",
     "@olivercode/issues": "workspace:*",
@@ -19,6 +20,7 @@
     "@olivercode/snapshots": "workspace:*",
     "@olivercode/speech": "workspace:*",
     "@olivercode/terminal": "workspace:*",
+    "@olivercode/text": "workspace:*",
     "@olivercode/tools": "workspace:*",
     "@olivercode/usage": "workspace:*",
     "@olivercode/vaults": "workspace:*",

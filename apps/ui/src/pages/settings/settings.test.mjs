@@ -99,11 +99,11 @@ test("保存失败释放按钮，可再次保存，状态同步给订阅者", as
   assert.deepEqual(changes, [true, false, true, false]);
 });
 
-test("占用空间按实际字节换算，127 条快捷键使用当前平台的修饰键", () => {
+test("占用空间按实际字节换算，128 条快捷键使用当前平台的修饰键", () => {
   assert.equal(bytes(0), "0 B");
   assert.equal(bytes(412 * 1024 ** 2), "412 MB");
   assert.equal(bytes(1.25 * 1024 ** 3), "1.3 GB");
-  assert.equal(new Set(shortcuts.map((s) => s.id)).size, 127);
+  assert.equal(new Set(shortcuts.map((s) => s.id)).size, 128);
   assert.deepEqual(shortcutKeys("settings", true), ["⌘", ","]);
   assert.deepEqual(shortcutKeys("allow", false), ["Ctrl", "↵"]);
 });

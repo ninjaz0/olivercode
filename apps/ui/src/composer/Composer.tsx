@@ -21,6 +21,7 @@ import { useClient } from "../app/client.tsx";
 import { afterSend } from "../app/organize/Behavior.tsx";
 import { inheritReminder } from "../app/organize/move.ts";
 import { o as organizerText } from "../app/organize/text.ts";
+import { owner } from "../app/ownership.ts";
 import { useCopyPrompt } from "../app/prompts.ts";
 import { currentRoute, go } from "../app/route.ts";
 import { useSettings } from "../app/settings.tsx";
@@ -28,6 +29,7 @@ import { menuKeys } from "../app/shared.tsx";
 import { useApp, useStore } from "../app/store.ts";
 import { branch } from "../app/taskActions.ts";
 import { flow } from "../app/workflows.ts";
+import { Capture } from "../capture/Capture.tsx";
 import { Button, Icon, IconButton, Key, Spinner } from "../kit/basic.tsx";
 import { cx } from "../kit/cx.ts";
 import { type Anchor, anchorOf, hasLayer, Popover, Sheet, useToast } from "../kit/overlay.tsx";
@@ -250,7 +252,11 @@ function TaskComposer({
   const when = (reverse: boolean) =>
     slash || task?.recording || task?.backingUp
       ? "next_turn"
-      : intention(settings.followUp, reverse, !!caps?.steer);
+      : task?.commandPromptReady
+        ? reverse
+          ? "next_turn"
+          : "now"
+        : intention(settings.followUp, reverse, !!caps?.steer);
   const hold = useHold(running && !state.editing && !composing && when(false) !== when(true));
   const submitLabel = state.editing
     ? words.save
@@ -1258,6 +1264,14 @@ function TaskComposer({
             >
               <Icon name="plus" />
             </button>
+            {settings.capture.enabled && !owner && (
+              <Capture
+                key={JSON.stringify([dir, groupId, state.editing])}
+                taskId={taskId}
+                disabled={locked || pending || !!reading || composing}
+                attach={add}
+              />
+            )}
             <button
               ref={agentButton}
               type="button"

@@ -186,6 +186,7 @@ export function instanceFactory(launch: Launch, instance: Instance): AgentFactor
           ? (binding) => client.bindTools?.(binding)
           : undefined,
       prompt: (text, attachments) => client.prompt(text, attachments),
+      detachCommands: () => !instance.custom && !!client.detachCommands?.(),
       async stopCommand(toolCallId, id) {
         return !instance.custom && ((await client.stopCommand?.(toolCallId, id)) ?? false);
       },

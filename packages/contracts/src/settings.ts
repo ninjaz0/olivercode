@@ -2,6 +2,7 @@
 import { z } from "zod";
 import { Appearance, KeyMap, Sounds } from "./appearance.ts";
 import { BrowserAccess, BrowserSettings } from "./browser.ts";
+import { CaptureSettings } from "./capture.ts";
 import { HealthSettings } from "./health.ts";
 import {
   CopyCleanup,
@@ -20,6 +21,7 @@ import {
 import { id, none, type ServiceDef } from "./service.ts";
 import { DictationModel, SpeechLanguage, SpeechProvider } from "./speech.ts";
 import { TerminalAction } from "./terminal.ts";
+import { TitleInstructions } from "./text-services.ts";
 import { UsageSettings } from "./usage.ts";
 
 // ask: every edit and command. edit: edits inside the folder run, everything else asks.
@@ -139,6 +141,8 @@ export const AppSettings = z.object({
   // Enabling a purpose can send a short excerpt to a model and consume quota.
   textModels: z.partialRecord(TextPurpose, TextModel).default({}),
   textLimits: TextLimits.prefault({}),
+  titleInstructions: TitleInstructions.prefault({}),
+  capture: CaptureSettings.prefault({}),
   snoozePresets: SnoozePresets.default([]),
   projectSettings: z.record(id, ProjectSettings).optional(),
   taskSettings: z.record(id, TaskSettings).optional(),

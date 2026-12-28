@@ -109,6 +109,8 @@ export class Settlements {
         !t.unread &&
         !t.pending &&
         !t.planReady &&
+        !t.backgroundCommands?.length &&
+        !t.backgroundResume &&
         t.goal?.state !== "active" &&
         !t.autoResume &&
         !t.recording &&

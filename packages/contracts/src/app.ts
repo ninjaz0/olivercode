@@ -17,6 +17,7 @@ import { SetupApi } from "./setup.ts";
 import { ShellApi } from "./shell.ts";
 import { SpeechApi } from "./speech.ts";
 import { TerminalApi } from "./terminal.ts";
+import { TextApi } from "./text-services.ts";
 import { ToolsApi } from "./tools.ts";
 import { UsageApi } from "./usage.ts";
 import { VaultsApi } from "./vaults.ts";
@@ -34,6 +35,7 @@ export const services = {
   usage: UsageApi,
   health: HealthApi,
   terminal: TerminalApi,
+  text: TextApi,
   tools: ToolsApi,
   setup: SetupApi,
   schedules: SchedulesApi,

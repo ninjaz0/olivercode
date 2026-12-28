@@ -26,6 +26,7 @@ import { useBusyHelpers } from "./Helpers/index.tsx";
 import { h } from "./Helpers/text.ts";
 import { InlinePanel, More, openPanel, Restore, saveAsTool } from "./integrations.tsx";
 import { Needs } from "./Needs.tsx";
+import { RunningCommands } from "./Output.tsx";
 import { Detail, Right, useChanges } from "./Overview.tsx";
 import { relativeLabel } from "./path.ts";
 import { Rewind } from "./Rewind.tsx";
@@ -278,6 +279,14 @@ function Workspace({ task }: { task: Task }) {
         <div className="dock oc-dock">
           <BrowserActivity
             taskId={taskId}
+            show={(path) =>
+              settings.sidebar.rightOpen
+                ? openPanel(taskId, "web", path)
+                : setInline({ panel: "web", path })
+            }
+          />
+          <RunningCommands
+            task={task}
             show={(path) =>
               settings.sidebar.rightOpen
                 ? openPanel(taskId, "web", path)

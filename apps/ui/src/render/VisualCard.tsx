@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useClient } from "../app/client.tsx";
 import { Button } from "../kit/basic.tsx";
 import { Sheet, useToast } from "../kit/overlay.tsx";
+import { draw, drawingHeight } from "./drawing.ts";
 import { r } from "./text.ts";
 import "./render.css";
 
@@ -12,12 +13,11 @@ function paint(canvas: HTMLCanvasElement, visual: Visual) {
   if (!ctx) return;
   const css = getComputedStyle(canvas);
   const color = (name: string) => css.getPropertyValue(`--${name}`).trim();
-  const bars = visual.kind === "bars";
   const w = Math.max(
-    bars ? 320 : (visual.rows[0]?.length ?? 1) * 116,
+    visual.kind === "table" ? (visual.rows[0]?.length ?? 1) * 116 : 320,
     Math.min(1200, canvas.parentElement?.clientWidth ?? 640),
   );
-  const h = (bars ? visual.items.length : visual.rows.length) * 30 + 54;
+  const h = drawingHeight(visual, w);
   canvas.width = w * 2;
   canvas.height = h * 2;
   canvas.style.width = `${w}px`;
@@ -30,12 +30,20 @@ function paint(canvas: HTMLCanvasElement, visual: Visual) {
     ctx.fillStyle = color(ink);
     if (ctx.measureText(s).width > width) {
       const letters = Array.from(s);
-      while (letters.length && ctx.measureText(`${letters.join("")}…`).width > width) letters.pop();
-      s = `${letters.join("")}…`;
+      let lo = 0,
+        hi = letters.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (ctx.measureText(`${letters.slice(0, mid).join("")}…`).width > width) hi = mid - 1;
+        else lo = mid;
+      }
+      s = `${letters.slice(0, lo).join("")}…`;
     }
     ctx.fillText(s, x, y);
   };
   text(visual.title, 16, 23, w - 32, true);
+  if (visual.kind !== "bars" && visual.kind !== "table")
+    return draw(ctx, visual, w, h, color, text);
   if (visual.kind === "bars") {
     const max = Math.max(...visual.items.map((x) => x.value));
     const number = Math.max(
@@ -142,7 +150,7 @@ export function VisualCard({
         )}
         <span className="sp" />
         <Button size="sm" onClick={() => void save()}>
-          {r.picture}
+          {visual.kind === "page" ? r.preview : r.picture}
         </Button>
         <Button
           size="sm"
@@ -151,7 +159,7 @@ export function VisualCard({
             else void shell.showVisual({ visual, dark }).catch(() => toast(r.failed));
           }}
         >
-          {r.open}
+          {visual.kind === "page" ? r.page : r.open}
         </Button>
       </div>
       {expanded && <pre>{text}</pre>}

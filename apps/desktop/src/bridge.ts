@@ -28,6 +28,7 @@ import {
   shell,
   systemPreferences,
 } from "electron";
+import { windowCapture } from "./capture.ts";
 import { authorizeProgram, type TestedCommand } from "./consent.ts";
 import { fileHandles } from "./fileHandles.ts";
 import type { Host } from "./host.ts";
@@ -91,28 +92,32 @@ export function attachBridge(options: Options) {
   const main = win.webContents;
   const available = (wc?: Electron.WebContents | null) =>
     options.accepting() && options.windows.visible(wc) && options.settings().voice.input;
-  // The preview has a separate, deny-all session. Leave display and device
-  // permissions locked on the default session as well.
+  const capture = windowCapture(win, () => options.settings().capture, options.accepting);
+  const display = (wc: Electron.WebContents | null, permission: string, frame: boolean) =>
+    permission === "display-capture" && wc === main && frame && win.isFocused() && capture.armed();
+  // Only the main window can redeem a one-shot choice. Voice also supports detached tasks.
   main.session.setPermissionCheckHandler(
     (wc, permission, origin, details) =>
-      !!wc &&
-      available(wc) &&
-      allowMicrophone(
-        wc,
-        wc,
-        home,
-        wc.getURL(),
-        permission,
-        details,
-        details.mediaType ? [details.mediaType] : undefined,
-        origin,
-      ),
+      display(wc, permission, details.isMainFrame) ||
+      (!!wc &&
+        available(wc) &&
+        allowMicrophone(
+          wc,
+          wc,
+          home,
+          wc.getURL(),
+          permission,
+          details,
+          details.mediaType ? [details.mediaType] : undefined,
+          origin,
+        )),
   );
   main.session.setPermissionRequestHandler((wc, permission, answer, details) => {
     const request = details as Electron.MediaAccessPermissionRequest;
     answer(
-      available(wc) &&
-        allowMicrophone(wc, wc, home, wc.getURL(), permission, request, request.mediaTypes),
+      (display(wc, permission, request.isMainFrame) && !request.mediaTypes?.includes("audio")) ||
+        (available(wc) &&
+          allowMicrophone(wc, wc, home, wc.getURL(), permission, request, request.mediaTypes)),
     );
   });
   const audioFiles = new Set<string>();
@@ -203,6 +208,7 @@ export function attachBridge(options: Options) {
   const { showApp, ...visuals } = visualHandlers(win, save);
   const handlers: Handlers<typeof ShellApi> = {
     ...options.network,
+    ...capture.handlers,
     async prompt({ ack }) {
       return options.prompts.read(ack);
     },

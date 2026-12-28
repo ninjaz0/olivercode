@@ -185,3 +185,44 @@ for (const revoked of [false, true]) {
     assert.equal((await f.conversation()).entries.filter(visual).length, 1);
   });
 }
+
+test("新图形通过本机工具写入对话，重开保留；不支持的网页不落库", async (t) => {
+  const examples = [
+    {
+      ...bars,
+      kind: "line",
+      items: [
+        { label: "甲", value: -1 },
+        { label: "乙", value: 2 },
+      ],
+    },
+    { ...bars, kind: "pie" },
+    { title: "流程", alt: "提交后等待确认", kind: "flow", steps: ["提交", "确认"] },
+    {
+      ...html,
+      kind: "page",
+      html: "<details><summary>季度简报</summary><p>门店增长</p></details>",
+    },
+    { ...html, kind: "page", html: "<script>shouldNotAppear()</script>" },
+  ];
+  const f = await fixture(
+    t,
+    { mcp: true, turns: [examples.map((args) => ({ ...chart, args }))] },
+    2,
+    undefined,
+    { mcp },
+  );
+  await f.trust();
+  await f.create();
+  const conversation = await f.wait("completed");
+  const rows = conversation.entries.filter(visual);
+  assert.deepEqual(
+    rows.map((e) => e.kind === "message" && e.visual?.kind),
+    ["line", "pie", "flow", "page"],
+  );
+  assert.doesNotMatch(JSON.stringify(conversation), /shouldNotAppear|<details>/);
+  await f.reopen();
+  const saved = await f.send({ type: "conversation", taskId: "t" });
+  assert.ok(saved.type === "conversation");
+  assert.deepEqual(saved.entries.filter(visual), rows);
+});

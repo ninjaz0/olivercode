@@ -11,6 +11,8 @@ export async function readLog(data: string) {
 // switches, alternate entry points or instrumentation ship with the app.
 export type Fixture =
   | "engine"
+  | "service-dev"
+  | "service-test"
   | "ui"
   | "window"
   | "spawn"
@@ -28,6 +30,22 @@ export async function fixture(dir: string, data: string, kind: Fixture) {
     filter: (path) => !path.endsWith("/adapters") && !path.endsWith("\\adapters"),
   });
   await copyFile(join(dir, "package.json"), join(desktop, "package.json"));
+  if (kind === "service-dev" || kind === "service-test") {
+    // Patch only the simulation factory in the temporary worker. The app
+    // cannot select arbitrary executables or negotiate a synthetic agent.
+    const worker = join(desktop, "dist", "worker.mjs");
+    const peer = join(dir, "../../packages/engine/test/service-peer.mjs");
+    const code = await readFile(worker, "utf8");
+    const stub = code
+      .replace(
+        "args: [adapter.script, dir],",
+        `args: [${JSON.stringify(peer)}, "${kind.slice(8)}"],`,
+      )
+      .replace("modes: testingModes,", 'driverId: "claude", adapterVersion: "0.120.1",');
+    if (!stub.includes(JSON.stringify(peer)) || stub.includes("modes: testingModes,"))
+      throw Error("missing simulation factory");
+    await writeFile(worker, stub);
+  }
   if (kind === "unload")
     await appendFile(
       join(desktop, "dist", "preload.cjs"),

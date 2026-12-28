@@ -105,6 +105,8 @@ export async function generate(
       safe(reply.text)
     )
       return { text: reply.text.slice(0, limit), local: false };
+    if (reply.type === "generate_text" && reply.requestId === requestId && reply.reason)
+      return { ...fallback, reason: reply.reason };
   } catch {
     /* A disabled model, quota or missing capability must leave the form editable. */
   }

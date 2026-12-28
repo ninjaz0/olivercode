@@ -66,6 +66,7 @@ export function statusOf(t: Task): { tone: Tone; text: string } {
   if (t.folderMissing) return { tone: "bad", text: text.folderMissing };
   switch (t.state) {
     case "running":
+      if (t.waitingForCommand) return { tone: "run", text: "等后台命令跑完" };
       return {
         tone: "run",
         text: t.backingUp

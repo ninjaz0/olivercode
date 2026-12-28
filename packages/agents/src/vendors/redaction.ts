@@ -85,15 +85,23 @@ export function protectOutput(emit: AgentSink, secrets: string[]): AgentSink {
   // A secret handed over during the turn joins the same list.
   const longest = () => secrets.reduce((n, s) => Math.max(n, s.length), 8192);
   const terminal = new Map<string, string | null>();
+  const live = new Set<string>();
   return (event, draining) => {
+    if (event.type === "tool" && event.backgroundCommand) {
+      if (event.status === "in_progress") live.add(event.toolCallId);
+      else live.delete(event.toolCallId);
+    }
     if (event.type === "end") {
-      for (const [toolCallId, text] of terminal)
+      for (const [toolCallId, text] of terminal) {
+        // The turn can end between two chunks of a still-running service.
+        if (live.has(toolCallId)) continue;
         if (text)
           emit(
             redact({ type: "output", toolCallId, text, append: true } as const, secrets),
             draining,
           );
-      terminal.clear();
+        terminal.delete(toolCallId);
+      }
     }
     if (event.type === "output") {
       // A credential can span terminal deltas just like assistant chunks.

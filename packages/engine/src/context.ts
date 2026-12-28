@@ -21,6 +21,7 @@ export function resetSession(ledger: Ledger, task: Task, mode: "clear" | "histor
   task.nothingToReport = undefined;
   task.commands = [];
   task.nativeHelpers = undefined;
+  task.backgroundResume = undefined;
   task.autoResume = false;
   task.quotaRetry = undefined;
   task.quotaNotice = undefined;
@@ -45,6 +46,7 @@ export async function changeContext(ledger: Ledger, scheduler: Scheduler, c: Con
   });
   try {
     if (active(old.state)) await scheduler.stop(taskId, "stopped");
+    await scheduler.stopServices((s) => s.taskId === taskId);
     await scheduler.discard(taskId);
     return db.transaction(() => {
       const task = ledger.task(taskId);

@@ -110,6 +110,21 @@ function rpc(socket: Socket, access: Access, handle: Handler, menu?: ToolMenu) {
     if (method === "tools/list") return send({ result: { tools: declarations(access, menu) } });
     if (method !== "tools/call") return fail(-32601);
     const call = parseCall(params, access, menu);
+    if (!call && z.object({ name: z.literal("html_render") }).safeParse(params).success)
+      return send({
+        result: {
+          isError: true,
+          content: [
+            {
+              type: "text",
+              text:
+                access !== "write" || menu?.hidden?.includes("html_render")
+                  ? "此任务当前不能展示图表。请改用文字说明。"
+                  : "图表参数不符合格式。请对照工具里的 kind、数量限制、标题和说明，饼图合计要大于零，流程编号从 1 开始并且不能超出步骤数。",
+            },
+          ],
+        },
+      });
     if (
       !call &&
       menu?.gateway &&
@@ -154,17 +169,21 @@ function rpc(socket: Socket, access: Access, handle: Handler, menu?: ToolMenu) {
       else fail();
     } catch (error) {
       const text =
-        call.name === "app" && error instanceof AppProblem
-          ? error.message
-          : error instanceof HelperLimit
-            ? error.reason === "busy"
-              ? "已有 4 个帮手在忙，结束本轮等帮手做完再派。"
-              : "主任务本轮已派 6 个帮手，本轮不能再派。"
-            : call.name === "request_secret"
-              ? "用户没有提供密钥或私密卡已过期。请停下这项操作，等用户决定，不要在对话中索要明文。"
-              : call.name === "tool_call" || call.name === "tool_search"
-                ? toolFailure(error)
-                : "操作未获允许或已失效。不要重试。";
+        call.name === "html_render" &&
+        error instanceof ServiceError &&
+        error.code === "invalid_visual"
+          ? "网页片段含不支持的标签或属性、标签未配对，或内容太复杂。请只保留简短的静态内容，去掉脚本、事件和外部资源，或改用文字说明。"
+          : call.name === "app" && error instanceof AppProblem
+            ? error.message
+            : error instanceof HelperLimit
+              ? error.reason === "busy"
+                ? "已有 4 个帮手在忙，结束本轮等帮手做完再派。"
+                : "主任务本轮已派 6 个帮手，本轮不能再派。"
+              : call.name === "request_secret"
+                ? "用户没有提供密钥或私密卡已过期。请停下这项操作，等用户决定，不要在对话中索要明文。"
+                : call.name === "tool_call" || call.name === "tool_search"
+                  ? toolFailure(error)
+                  : "操作未获允许或已失效。不要重试。";
       send({
         result: {
           isError: true,

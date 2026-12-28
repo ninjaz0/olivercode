@@ -38,6 +38,7 @@ import { createSetup, getLogin, type Vault } from "@olivercode/setup";
 import { createSpeech } from "@olivercode/speech";
 import { createTerminals, loginShell } from "@olivercode/terminal";
 import { type Script, type Step, testingModes } from "@olivercode/testing-agent";
+import { createText, TextStore } from "@olivercode/text";
 import { createTools } from "@olivercode/tools";
 import { createUsage } from "@olivercode/usage";
 import { createVaults, desktopCLI } from "@olivercode/vaults";
@@ -217,7 +218,15 @@ export async function assemble(
   // enqueue a new prepare operation during the orphan scan.
   const settlementPolicy = linkPolicy(() => current.organizer);
   let appTools: NonNullable<EngineOptions["appTools"]> = () => ({});
+  const textFile = join(root, "text-services.json");
+  const text = createText({
+    demo,
+    vault: demo ? undefined : vault,
+    initial: demo ? [] : await readJson(textFile, TextStore, []),
+    save: (records) => atomic(textFile, JSON.stringify(records)),
+  });
   engine = await openEngine({
+    textGenerator: text.generate,
     appTools: () => appTools(),
     resolveSecret: vaults.take,
     gateway: demo ? undefined : connect.gateway,
@@ -271,7 +280,13 @@ export async function assemble(
     try {
       await engine.close();
     } finally {
-      await Promise.all([settings.close(), tools.close(), connect.close(), vaults.close()]);
+      await Promise.all([
+        settings.close(),
+        tools.close(),
+        connect.close(),
+        text.close(),
+        vaults.close(),
+      ]);
     }
     return;
   }
@@ -460,6 +475,7 @@ export async function assemble(
   });
   const issuesFile = join(root, demo ? "issues-demo.json" : "issues.json");
   const services = {
+    text,
     connect,
     usage,
     health,
@@ -866,6 +882,7 @@ export async function assemble(
         usage.close(),
         schedules.close(),
         services.issues.close(),
+        services.text.close(),
         vaults.close(),
         settings.close(),
         forge.close(),

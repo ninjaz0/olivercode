@@ -187,6 +187,7 @@ function RestoreSheet({
 }: UndoDialogProps & { redo: boolean }) {
   const { engine } = useClient();
   const { taskId, projectDir } = task;
+  const stopCommands = !redo && !!task.backgroundCommands?.length;
   const turn = useTaskDetail(taskId)?.turns.find((t) => t.turnId === turnId);
   const [preview, setPreview] = useState<Preview | null>();
   const [selected, setSelected] = useState(new Set<string>());
@@ -246,7 +247,11 @@ function RestoreSheet({
       setOverwrite(false);
       send(confirmConflict(conflict, receipt, data ?? undefined));
     } else if (redo) send({ type: "redo", taskId, turnId, commandId: crypto.randomUUID() });
-    else if (data) send(undoSelection(taskId, turnId, data, selected, mixed));
+    else if (data) {
+      const selection = undoSelection(taskId, turnId, data, selected, mixed);
+      if (selection && stopCommands) selection.stopCommands = true;
+      send(selection);
+    }
   }
   function toggle(path: string) {
     const next = new Set(selected);
@@ -311,6 +316,9 @@ function RestoreSheet({
             <Spinner /> {text.preview}
           </p>
         ))}
+      {stopCommands && !waiting && (
+        <p role="alert">后台命令还在运行，可能会把撤回的文件重新写回来。</p>
+      )}
       {!waiting && (blocked || isBusy(task) || task.folderMissing) && (
         <p role="alert">{text.busy}</p>
       )}
@@ -335,11 +343,13 @@ function RestoreSheet({
                 ? redo
                   ? text.overwriteRedo
                   : text.overwriteUndo
-                : redo
-                  ? text.redo
-                  : selected.size
-                    ? text.undoCount(selected.size)
-                    : text.undo}
+                : stopCommands
+                  ? "先停掉再撤回"
+                  : redo
+                    ? text.redo
+                    : selected.size
+                      ? text.undoCount(selected.size)
+                      : text.undo}
             </Button>
           ))}
       </div>

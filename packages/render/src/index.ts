@@ -1,5 +1,9 @@
 import { RenderInput, ServiceError, Visual } from "@olivercode/contracts";
 
+import { descriptions } from "./drawing.ts";
+import { pageTokens } from "./markup.ts";
+
+export { flowRows, linePoints, pageLines, slices, swatch } from "./drawing.ts";
 export { visualColors, visualPage } from "./page.ts";
 
 function invalid(): never {
@@ -48,26 +52,22 @@ export function renderMessage(raw: unknown) {
   if (!input.success) invalid();
   const spec = input.data;
   const result = Visual.safeParse(
-    spec.kind === "bars"
-      ? spec
-      : {
-          kind: "table",
-          title: spec.title,
-          alt: spec.alt,
-          rows: table(spec.html),
-        },
+    spec.kind === "html"
+      ? { kind: "table", title: spec.title, alt: spec.alt, rows: table(spec.html) }
+      : spec.kind === "page"
+        ? { kind: "page", title: spec.title, alt: spec.alt, tokens: pageTokens(spec.html) }
+        : spec,
   );
   if (!result.success) invalid();
   const visual = result.data;
-  const values = visual.kind === "bars" ? visual.items.map((x) => [x.label, x.value]) : visual.rows;
-  const text = [visual.title, visual.alt, ...values.map((row) => row.join("\t"))].join("\n");
+  const text = [visual.title, visual.alt, ...descriptions(visual)].join("\n");
   return { kind: "message", role: "assistant", text, visual } as const;
 }
 
 export const renderDefinition = {
   name: "html_render",
   description:
-    "在当前对话中画横向柱状图或表格。必须写标题和文字说明。HTML 仅支持无属性的 table、thead、tbody、tr、th、td。",
+    "在当前对话中画图，提供标题 title 和文字说明 alt。bars 柱状图，line 折线图，pie 饼图，flow 流程图（steps 按顺序，分支可用从 1 开始的 links）。html 为无属性的 table 表格。page 为静态网页片段（上限 32768 字符），支持标题、段落、列表、表格、section、div、details 和 summary 等。只允许 class 为 grid、card、accent 或 muted。请勿使用链接、图片、脚本、样式或其他属性。",
   input: RenderInput,
 } as const;
 

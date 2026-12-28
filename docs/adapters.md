@@ -226,8 +226,11 @@ Claude 锁定发布包 `dist/prompt-suggestions.js` 1–22、45–54 和 V 4391�
 
 ## 后台命令（线 23）
 
-- 依照 [Claude ACP 的 asyncTasks 扩展](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md#async-tasks)，随包版本 0.120.1 用自己的客户端名称协商版本 1。只认本会话结构化上报的 shell 任务。仅在 canStop 为真时向该会话发送 `_session/async_task/stop`，失败不会改成停掉整轮。不会把一行终端文字当成任务编号。普通插话仍走 `_session/steering`。这个入口按工具边界送达，转接器的立即打断参数属于目标控制，不提供普通插话强转后台的按钮。
+- 依照 [Claude ACP 的 asyncTasks 扩展](https://github.com/agentclientprotocol/claude-agent-acp/blob/main/docs/air-extensions.md#async-tasks)，随包版本 0.120.1 用自己的客户端名称协商版本 1。按本会话结构化上报的 shell 和 turn 分别跟踪命令和自动发起的对话。仅在 canStop 为真时向该会话发送 `_session/async_task/stop`，失败不会改成停掉整轮。不会把一行终端文字当成任务编号。普通插话仍走 `_session/steering`。这个入口按工具边界送达，转接器的立即打断参数属于目标控制，不提供普通插话强转后台的按钮。
 - 按转接器的 terminal_output 和 terminal_output_delta 读取覆盖或追加的输出。展开命令时也可读取 Claude 所报的当前会话输出尾部，限定在[厂商临时目录](https://code.claude.com/docs/en/env-vars)内本会话 tasks 子目录下同编号的普通文件。无法核对目录、链接或文件身份时只用协议回传。输出走现有脱敏和内存尾部，不持久化。厂商只发结果时，需要等到命令结束。正在运行的后台命令不会套用普通转接器回复的超时。
+- 主回复结束后给命令约 2.6 秒启动。复用终端的监听表和父子进程关系，只认本次转接器下新增的本机 TCP 监听。多条命令并行且归属不明时继续等。输出中的端口只帮助配对，不直接打开输出里的地址。只在用户点「打开网页」时访问回环地址。
+- 网站可在回合完成后继续开着。没监听端口的命令每隔约 1.5 秒再检查，用户可以点「不等了」。等待时发送补充消息走同一会话的新 prompt。命令结束后留出 2.8 秒接收自动续做通知，已开始的续做一直等到它结束，沿用本轮审批、备份和撤回。
+- 完成的回合只保留命令输出和状态通道，旧工具授权失效。若有迟到的自动续做，转接器没有在模型启动前暂停等待新备份的接口，软件会打断并提示用户点「继续」。用户点后照常开始下一轮。存档、删除、切换助手或账号、撤销信任和退出都会清理相应服务。撤回时先提醒，再按用户的选择停止服务。重开软件不会根据上次保存的进程号去停止进程。
 - [Copilot 的 ACP 说明](https://docs.github.com/en/copilot/reference/copilot-cli-reference/acp-server)未提供可按编号停止其内部后台命令的接口。可以看实际回传的执行结果。[ACP 的 terminal/kill](https://agentclientprotocol.com/protocol/v1/terminals)只管理客户端创建的终端。没有为此向助手授予任意启动本机终端的能力。
 
 ## 缓存与定时续聊

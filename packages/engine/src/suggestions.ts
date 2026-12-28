@@ -142,6 +142,7 @@ export class Suggestions {
     const result = await this.jobs.run({
       id: `suggest/${turnId}`,
       purpose: "suggestion",
+      project: this.ledger.task(taskId).projectDir,
       input: JSON.stringify({
         user: Array.from(user.text).slice(0, 450).join(""),
         answer: Array.from(answer).slice(-900).join(""),

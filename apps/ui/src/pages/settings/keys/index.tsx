@@ -273,7 +273,12 @@ export function useKeyGroups(prefs: Prefs, ask: Ask) {
       content: <Tools save={save} ask={ask} busy={saving} />,
     }),
   );
-  return { groups, send: sendChoice(keys, save, ask) };
+  const capture = shortcuts.find((entry) => entry.id === "capture");
+  return {
+    groups,
+    send: sendChoice(keys, save, ask),
+    capture: capture && <KeyRow entry={capture} save={save} busy={saving} />,
+  };
 }
 function sendChoice({ map, mac }: Bindings, save: Save, ask: Ask) {
   const modes = ["enter", "mod_enter"] as const;

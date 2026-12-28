@@ -6,7 +6,15 @@ import { channel, FilePath, type Layer, makeClient, Reply, secretCall } from "./
 if (process.isMainFrame) {
   let layer: Layer = { revision: 0, modal: false, quit: false, dirty: false };
   const client = makeClient(
-    (call) => ipcRenderer.invoke(secretCall(call) ? channel.secret : channel.call, call),
+    (call) => {
+      if (
+        call.service === "shell" &&
+        ["captureList", "captureChoose"].includes(call.method) &&
+        !navigator.userActivation.isActive
+      )
+        throw new ServiceError("capture_gesture");
+      return ipcRenderer.invoke(secretCall(call) ? channel.secret : channel.call, call);
+    },
     (receive, shellReady) => {
       ipcRenderer.on(channel.event, (_sender, event: unknown) => receive(event));
       // Only the main process can turn a readiness probe into quit_requested.

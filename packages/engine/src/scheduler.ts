@@ -53,6 +53,7 @@ interface Connection {
   route: { emit?: AgentSink };
   timer?: NodeJS.Timeout;
 }
+type Service = { taskId: string; turnId: string; connection: Connection; closing?: Promise<void> };
 type ProjectAction = Extract<Command, { type: "inspect" | "login" | "logout" | "refresh_quota" }>;
 export interface Runtime {
   allowedAgent?: (root: string, agentId: string) => boolean;
@@ -98,6 +99,63 @@ export class Scheduler {
   private readonly shutdown = new AbortController();
   private readonly idle = new Map<string, Connection>();
   private readonly disposing = new Set<Promise<void>>();
+  // The adapter still owns the service. A subsequent turn has a separate
+  // route and a fresh tool lease, even if it resumes the same session.
+  private readonly services = new Map<string, Service>();
+  commandAgent(taskId: string, turnId: string) {
+    const service = this.services.get(turnId);
+    if (service?.taskId === taskId && !service.closing) return service.connection.agent;
+    const job = this.jobs.get(taskId);
+    if (job?.turnId === turnId && !job.abort && !job.settling) return job.agent;
+  }
+  private async closeService(s: Service) {
+    const { connection, taskId, turnId } = s;
+    clearTimeout(connection.timer);
+    connection.route.emit = undefined;
+    await connection.agent.close();
+    this.services.delete(turnId);
+    const task = this.db.get("tasks", taskId);
+    if (task) this.db.transaction(() => this.ledger.clearCommands(task, turnId));
+  }
+  async stopServices(matches: (service: Service) => boolean) {
+    await Promise.all(
+      [...this.services.values()].filter(matches).map((s) => (s.closing ??= this.closeService(s))),
+    );
+  }
+  private keepService(job: Job, connection: Connection) {
+    const { taskId, turnId } = job;
+    const record: Service = { taskId, turnId, connection };
+    this.services.set(turnId, record);
+    const stop = () => {
+      void this.stopServices((s) => s === record).catch(() => {});
+    };
+    connection.route.emit = (event) => {
+      if (event.type === "background_closed") return stop();
+      if (
+        event.type === "login" &&
+        (event.login === "unauthenticated" ||
+          (connection.sessionId && connection.agent.checkSession?.(connection.sessionId)))
+      )
+        return stop();
+      if (event.type === "background_resume") {
+        this.ledger.agentEvent(taskId, turnId, event, "service");
+        if (!this.ledger.task(taskId).backgroundCommands?.some((c) => c.turnId === turnId)) stop();
+        return;
+      }
+      // A parked adapter may update only its own shell entries, never ask
+      // for approval or append assistant text to a later conversation.
+      if (event.type !== "output" && !(event.type === "tool" && event.backgroundCommand)) return;
+      this.ledger.agentEvent(taskId, turnId, event, "service");
+      if (
+        event.type === "tool" &&
+        !this.ledger.task(taskId).backgroundCommands?.some((c) => c.turnId === turnId)
+      ) {
+        // Keep a short drain window for terminal deltas and a late turn.
+        connection.timer ??= setTimeout(stop, 5000);
+        connection.timer.unref();
+      }
+    };
+  }
   private readonly loginRevisions = new Map<string, symbol>();
   private current(connection: Connection) {
     return (
@@ -260,11 +318,12 @@ export class Scheduler {
     for (const id of this.loginRevisions.keys())
       if (!agents.has(id)) this.loginRevisions.delete(id);
     this.runtime.agents = agents;
-    return Promise.all(
-      [...this.idle]
+    return Promise.all([
+      this.stopServices(({ connection: c }) => agents.get(c.agentId) !== c.factory),
+      ...[...this.idle]
         .filter(([, c]) => agents.get(c.agentId) !== c.factory)
         .map(([id]) => this.discard(id)),
-    );
+    ]);
   }
   factory(id: string) {
     return requireValue(this.runtime.agents.get(id), "unknown_agent");
@@ -353,6 +412,8 @@ export class Scheduler {
       if (root) await this.trusted(root);
       else temp = await mkdtemp(join(this.runtime.data, "probe-"));
       signal.throwIfAborted();
+      if (command.type === "login" || command.type === "logout")
+        await this.stopServices(({ connection: c }) => c.agentId === command.agentId);
       if (command.type !== "refresh_quota") await this.refreshConnections(command.agentId);
       const revision = this.loginRevisions.get(command.agentId);
       const check = () => {
@@ -385,6 +446,13 @@ export class Scheduler {
         // After authentication succeeds, cancelling an optional status or
         // quota read must not turn that success into a cancelled sign-in.
         const status = await agent.status();
+        if (command.type === "inspect" && revision === this.loginRevisions.get(command.agentId))
+          await this.stopServices(
+            ({ connection: c }) =>
+              c.agentId === command.agentId &&
+              (status.login === "unauthenticated" ||
+                !!(c.sessionId && agent.checkSession?.(c.sessionId))),
+          );
         const quota = await agent.quota();
         if (command.type !== "login") signal.throwIfAborted();
         check();
@@ -597,6 +665,7 @@ export class Scheduler {
     const jobs = [...this.jobs.values()];
     for (const key of this.idle.keys()) this.discard(key);
     await Promise.allSettled([
+      this.stopServices(() => true),
       ...jobs.map((j) => (j.settling ? j.done : this.stop(j.taskId, "interrupted"))),
       ...this.disposing,
     ]);
@@ -804,6 +873,8 @@ export class Scheduler {
         }
         this.ledger.agentEvent(job.taskId, job.turnId, event, registered);
         if (job.abort) return;
+        if (event.type === "command_wait" && event.promptReady)
+          this.runtime.deliver(job.taskId, true);
         if (event.type === "approval") this.review(job, event.approval);
         if (registered && event.type === "quota") this.runtime.quota(task.agentId, event.quota);
         if (
@@ -943,6 +1014,18 @@ export class Scheduler {
       }
     } finally {
       job.settling = true;
+      const hasService = this.ledger
+        .task(job.taskId)
+        .backgroundCommands?.some((c) => c.turnId === job.turnId);
+      const keep =
+        hasService &&
+        connection &&
+        job.mode === "do" &&
+        this.current(connection) &&
+        state === "completed" &&
+        !job.abort &&
+        !this.closing;
+      if (keep && connection) this.keepService(job, connection);
       this.delegates?.started(job.taskId);
       this.delegates?.revoke(job.taskId);
       try {
@@ -956,7 +1039,10 @@ export class Scheduler {
       if (agentEndedAt !== undefined)
         this.ledger.agentEnded(job.taskId, job.turnId, agentEndedAt, before);
       try {
-        if (
+        if (keep) {
+          if (cleanupFailed || job.abort) await this.stopServices((s) => s.turnId === job.turnId);
+        } else if (
+          !hasService &&
           job.mode === "do" &&
           connection &&
           // The MCP lease is already revoked. A suggestion-only listener is
@@ -969,7 +1055,13 @@ export class Scheduler {
           (this.runtime.idleTimeoutMs > 0 || connection.suggestions)
         )
           this.park(job.taskId, connection);
-        else await job.agent?.close();
+        else {
+          await job.agent?.close();
+          if (hasService)
+            this.db.transaction(() =>
+              this.ledger.clearCommands(this.ledger.task(job.taskId), job.turnId),
+            );
+        }
       } catch {
         state = "failed";
         cleanupFailed = true;
@@ -979,6 +1071,7 @@ export class Scheduler {
         try {
           await this.capture(job, store, "after");
         } catch {
+          await this.stopServices((s) => s.turnId === job.turnId);
           await this.discard(job.taskId);
           job.advance = false;
           if (state !== "quota_exhausted" && state !== "login_required") {

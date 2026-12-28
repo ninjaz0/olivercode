@@ -10,6 +10,7 @@ import { useApp } from "../../../app/store.ts";
 import { ClipActions } from "../../../composer/VoiceClips.tsx";
 import { Button } from "../../../kit/basic.tsx";
 import { useToast } from "../../../kit/overlay.tsx";
+import { sameModel, serviceOptions, useServices } from "../../../writing/models.ts";
 import { audioCache } from "../../task/ReadAloudCache.ts";
 import { Select } from "../Controls.tsx";
 import { shared } from "../text.ts";
@@ -133,14 +134,8 @@ export function Cleanup({
         value: { mode: "model", agentId: status.agentId, modelId: m.id },
       });
   }
-  const active = models.find(
-    ({ value }) =>
-      value.mode === current.mode &&
-      (value.mode !== "model" ||
-        (current.mode === "model" &&
-          value.agentId === current.agentId &&
-          value.modelId === current.modelId)),
-  );
+  models.push(...serviceOptions(useServices().result ?? []));
+  const active = models.find(({ value }) => sameModel(value, current));
   return (
     <div className="sr voice-panel">
       <div className="f">

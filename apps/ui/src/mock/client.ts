@@ -17,6 +17,7 @@ import { setupMock } from "./setup.ts";
 import { shellMock } from "./shell.ts";
 import { speechMock } from "./speech.ts";
 import { terminalMock } from "./terminal.ts";
+import { textMock } from "./text.ts";
 import { toolsMock } from "./tools.ts";
 import { usageService } from "./usage.ts";
 import { vaultsMock } from "./vaults.ts";
@@ -187,8 +188,10 @@ export function createMockClient(): AppClient {
     },
   });
   const listeners = new Set<(event: { type: "changed"; settings: AppSettings }) => void>();
+  const text = textMock();
   const engine = new MockEngine(scene, params.get("os") === "mac", params.has("still"), {
     preferences: () => settings,
+    writing: text.enabled,
     suggest: params.has("suggest"),
     slow: params.has("slow"),
     failure: params.get("failure"),
@@ -217,6 +220,7 @@ export function createMockClient(): AppClient {
   const git = gitMock(params, forgeBranch(scene));
   const client: AppClient = {
     engine,
+    text,
     git,
     connect: connectMock(),
     vaults: vaultsMock(params),

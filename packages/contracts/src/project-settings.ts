@@ -5,6 +5,7 @@ import { BrowserAccess } from "./browser.ts";
 import { credential } from "./forge.ts";
 import { id } from "./service.ts";
 import type { AppSettings } from "./settings.ts";
+import { TextServiceModel } from "./text-services.ts";
 
 export const PermissionMode = z.enum(["ask", "edit", "auto", "all"]);
 export type PermissionMode = z.infer<typeof PermissionMode>;
@@ -32,6 +33,7 @@ export const PrepareCommand = z
 export const TextModel = z.discriminatedUnion("mode", [
   z.strictObject({ mode: z.literal("off") }),
   z.strictObject({ mode: z.literal("cheap") }),
+  TextServiceModel,
   z.strictObject({ mode: z.literal("model"), agentId: id, modelId: id }),
 ]);
 export type TextModel = z.infer<typeof TextModel>;

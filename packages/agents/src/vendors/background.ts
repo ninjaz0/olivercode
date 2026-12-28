@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import type { ToolDetails } from "@olivercode/contracts";
 import { z } from "zod";
+import { belongs, listeners } from "../../../terminal/src/listeners.ts";
 import type { AgentSink } from "../port.ts";
 
 export const asyncMeta = { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } };
@@ -43,6 +44,7 @@ type Shell = {
   tail?: string;
   showingSummary?: boolean;
   stopping?: boolean;
+  portHint?: number;
 };
 const active = (s: Shell) => ["running", "paused"].includes(s.status.state);
 
@@ -92,12 +94,41 @@ export class BackgroundCommands {
   private tasks = new Map<string, Shell>();
   private streams = new Set<string>();
   private done?: () => void;
+  private fail?: (error: unknown) => void;
   private timer?: NodeJS.Timeout;
+  private probe?: NodeJS.Timeout;
+  private root?: number;
+  private before?: Promise<Set<string>>;
+  private scanning = false;
+  private endedTurns = new Set<string>();
+  private promptReady = false;
+  private turns = new Set<string>();
+  failed = false;
+  private starting = 0;
+  private quietUntil = 0;
+  private followup = false;
+  private waiting = false;
+  private released = false;
   private emit: AgentSink;
   private changed: (call: string, title: string, state: Status) => void;
   constructor(emit: AgentSink, changed: (call: string, title: string, state: Status) => void) {
     this.emit = emit;
     this.changed = changed;
+  }
+  // Take a baseline before sending the prompt. Don't
+  // count an existing MCP server on a different branch of the same tree.
+  prepare(pid?: number) {
+    if (!pid || this.before) return;
+    this.root = pid;
+    this.before = listeners().then(
+      ({ listeners, parents }) =>
+        new Set(
+          listeners.filter((l) => belongs(l.pid, pid, parents)).map((l) => `${l.pid}:${l.port}`),
+        ),
+    );
+  }
+  get open() {
+    return [...this.tasks.values()].some(active);
   }
   get(call: string) {
     return [...this.tasks.values()].find((s) => s.toolCallId === call);
@@ -107,13 +138,17 @@ export class BackgroundCommands {
   output(call: string, data: { text: string; append: boolean }) {
     const task = this.get(call);
     const append = data.append && !task?.showingSummary;
-    if (task) task.showingSummary = false;
+    if (task) {
+      task.showingSummary = false;
+      const port = /(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d+)/i.exec(data.text);
+      if (port) task.portHint = Number(port[1]);
+    }
     this.streams.add(call);
     this.emit({ type: "output", toolCallId: call, text: data.text, append });
   }
   // Only consume the negotiated extension. The stock v1 SDK's session/update
   // union rejects extension-only variants before its notification handler.
-  consume(message: unknown, sessionId: string) {
+  consume(message: unknown, sessionId: string, running = true) {
     const frame = message as {
       id?: unknown;
       method?: string;
@@ -131,16 +166,48 @@ export class BackgroundCommands {
     const u = update.safeParse(frame.params.update).data;
     if (!u) return true;
     const key = u.asyncTaskId;
+    if (u.sessionUpdate === "async_task_spawned" && u.taskType === "turn") {
+      if (this.endedTurns.has(key)) return true;
+      if (!running || this.released) {
+        this.endedTurns.add(key);
+        this.emit({ type: "background_resume", asyncTaskId: key });
+      } else {
+        this.turns.add(key);
+        this.settle();
+      }
+      return true;
+    }
+    if (this.turns.has(key)) {
+      if (u.state && !["running", "paused"].includes(u.state)) {
+        this.turns.delete(key);
+        if (u.state === "failed") this.failed = true;
+        this.endedTurns.add(key);
+        this.quietUntil = Date.now() + 800;
+        this.settle();
+      }
+      return true;
+    }
     let task = this.tasks.get(key);
     if (u.sessionUpdate === "async_task_spawned") {
-      if (task || u.taskType !== "shell" || !u.toolCallId || this.get(u.toolCallId)) return true;
+      if (
+        !running ||
+        this.released ||
+        task ||
+        u.taskType !== "shell" ||
+        !u.toolCallId ||
+        this.get(u.toolCallId)
+      )
+        return true;
       task = {
         toolCallId: u.toolCallId,
         title: u.name || "后台命令",
         status: { id: key, state: "running", canStop: u.canStop === true },
       };
       this.tasks.set(key, task);
-      clearTimeout(this.timer);
+      if (this.done) {
+        this.starting = Date.now() + 2600;
+        this.startProbe();
+      }
     }
     if (!task || (u.toolCallId && task.toolCallId !== u.toolCallId)) return true;
     if (u.outputFilePath) task.path = u.outputFilePath;
@@ -150,8 +217,18 @@ export class BackgroundCommands {
     }
     if (u.canStop !== undefined && u.canStop !== task.status.canStop)
       task.status = { ...task.status, canStop: u.canStop };
-    if (u.state && (active(task) || !["running", "paused"].includes(u.state)))
+    if (u.state && (active(task) || !["running", "paused"].includes(u.state))) {
       task.status = { ...task.status, state: u.state };
+      if (!active(task)) {
+        // A task_notification can precede the autonomous turn. A stop only
+        // needs to drain the last terminal packets.
+        this.quietUntil = Date.now() + (u.state === "stopped" ? 800 : 2800);
+        if (!this.open) {
+          clearTimeout(this.probe);
+          this.probe = undefined;
+        }
+      }
+    }
     this.changed(task.toolCallId, task.title, task.status);
     this.settle();
     return true;
@@ -192,24 +269,118 @@ export class BackgroundCommands {
       task.stopping = false;
     }
   }
+  private startProbe() {
+    if (!this.scanning && !this.probe && this.before && this.open) void this.scan(this.before);
+  }
+  private async scan(previous: Promise<Set<string>>) {
+    this.scanning = true;
+    const [before, now] = await Promise.all([previous, listeners()]);
+    const root = this.root;
+    if (this.before !== previous) return;
+    this.scanning = false;
+    if (!root || !this.open) return;
+    const running = [...this.tasks.values()].filter(active);
+    const ports = now.listeners.filter(
+      (l) =>
+        l.pid !== root && belongs(l.pid, root, now.parents) && !before.has(`${l.pid}:${l.port}`),
+    );
+    const unassigned = running.filter((s) => !s.status.port);
+    for (const task of unassigned) {
+      // Do not guess which of several shells owns a socket. Even a port
+      // printed by the command must belong to this adapter's process tree.
+      const available = ports.filter((l) => !running.some((s) => s.status.port === l.port));
+      const listener =
+        available.find((l) => l.port === task.portHint) ??
+        (unassigned.length === 1 && new Set(available.map((l) => l.pid)).size === 1
+          ? available[0]
+          : undefined);
+      if (listener) {
+        task.status = { ...task.status, port: listener.port, family: listener.family };
+        this.changed(task.toolCallId, task.title, task.status);
+      }
+    }
+    this.settle();
+    if (running.some((s) => !s.status.port))
+      this.probe = setTimeout(() => {
+        this.probe = undefined;
+        this.startProbe();
+      }, 1500);
+  }
   wait() {
-    if (!this.tasks.size) return Promise.resolve();
-    return new Promise<void>((resolve) => {
+    if (!this.tasks.size && !this.turns.size) return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
       this.done = resolve;
+      this.fail = reject;
+      this.starting = Date.now() + (this.open ? 2600 : 0);
+      this.startProbe();
       this.settle();
     });
   }
-  private settle() {
-    // task_notification precedes the final output frame. The adapter waits
-    // up to 500 ms for its closing line. Running shells have no time limit.
-    if (!this.done || [...this.tasks.values()].some(active)) return;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(this.done, 800);
+  private display(waiting: boolean, promptReady = false) {
+    if (waiting === this.waiting && promptReady === this.promptReady) return;
+    this.promptReady = promptReady;
+    this.waiting = waiting;
+    this.emit({ type: "command_wait", waiting, promptReady });
   }
-  clear() {
+  // A prompt has already returned. At this point injection is not a valid
+  // delivery mechanism, but session/prompt can run on the same connection.
+  beginFollowup() {
+    if (!this.done || this.turns.size || this.followup || !this.open) return false;
+    this.followup = true;
+    this.settle();
+    return true;
+  }
+  failFollowup(error: unknown) {
+    this.fail?.(error);
+    this.finish();
+  }
+  endFollowup() {
+    this.followup = false;
+    this.settle();
+  }
+  detach() {
+    if (!this.waiting || !this.done || this.turns.size || this.followup) return false;
+    this.finish();
+    return true;
+  }
+  private finish() {
     clearTimeout(this.timer);
+    this.released = true;
+    this.display(false);
     this.done?.();
     this.done = undefined;
+    this.fail = undefined;
+  }
+  private settle() {
+    if (!this.done) return;
+    clearTimeout(this.timer);
+    const busy = this.turns.size > 0 || this.followup;
+    const shells = [...this.tasks.values()].filter(active);
+    // A short job may finish while a long-lived service is still running.
+    // Its notification can start a turn even when all remaining shells listen.
+    const delay = Math.max(shells.length ? this.starting : 0, this.quietUntil) - Date.now();
+    const pending = shells.some((s) => !s.status.port);
+    this.display(
+      !busy && pending && this.starting <= Date.now(),
+      !busy && shells.length > 0 && (pending || delay > 0),
+    );
+    if (busy) return;
+    if (delay > 0) this.timer = setTimeout(() => this.settle(), delay);
+    else if (!pending) this.finish();
+  }
+  clear() {
+    this.finish();
+    clearTimeout(this.probe);
+    this.before = undefined;
+    this.scanning = false;
+    this.probe = undefined;
+    this.endedTurns.clear();
+    this.quietUntil = 0;
+    this.starting = 0;
+    this.released = false;
+    this.failed = false;
+    this.followup = false;
+    this.turns.clear();
     this.tasks.clear();
     this.streams.clear();
   }

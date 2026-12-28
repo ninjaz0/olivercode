@@ -417,3 +417,21 @@
   height: auto;
   min-height: 36px;
 }
+
+.oc-commands {
+  flex: 0 1 auto;
+  max-height: min(32vh, 280px);
+  overflow: auto;
+}
+.oc-command-row {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 0;
+}
+.oc-command-row bdi {
+  min-width: 0;
+  max-width: min(100%, 24em);
+}
+.oc-command .oc-output {
+  max-height: 8em;
+}

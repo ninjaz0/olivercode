@@ -12,8 +12,10 @@ import { taskBeforeSettings } from "../../app/route.ts";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { flow } from "../../app/workflows.ts";
+import { captureGroup } from "../../capture/preferences.tsx";
 import { Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { writingGroup } from "../../writing/Preferences.tsx";
 import { HelperGrants } from "../task/Helpers/Grants.tsx";
 import { h } from "../task/Helpers/text.ts";
 import type { Confirmation } from "./Confirm.tsx";
@@ -181,7 +183,7 @@ export function usePreferenceGroups(
       );
     else void apply();
   };
-  const { groups: keys, send } = useKeyGroups(props, ask);
+  const { groups: keys, send, capture } = useKeyGroups(props, ask);
   return {
     general: [
       group(
@@ -363,11 +365,14 @@ export function usePreferenceGroups(
     threads: [
       group("", modelRow(props)),
       ...taskPreferences(),
+      captureGroup(s.capture, save, capture),
+      writingGroup(),
       group(
         flow.jobs,
         item(
           flow.jobs,
           <TextLimits agents={agents} />,
+          "文案服务 写文案 文案模型 任务标题",
           ...Object.values(w.purposes),
           w.dailyHint,
           w.dailyLimits,

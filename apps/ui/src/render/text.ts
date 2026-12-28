@@ -1,8 +1,11 @@
 export const r = {
   picture: "存成图片",
+  page: "打开简报",
+  preview: "保存预览图",
+  more: "打开简报查看全部内容…",
   open: "打开互动图",
   alt: "文字版",
-  failed: "没能打开图表，请重试",
+  failed: "没能打开图表，请查看文字版，或让助手简化内容后再试",
   saveFailed: "没能保存图片，请重试",
   saved: "图片存好了",
   mathSetting: "公式排版",

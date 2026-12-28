@@ -11,6 +11,12 @@ import { dictionaryRequest } from "../src/desktop.ts";
 // The Git client talks to the remote chosen by the user, not a fixed URL.
 // Its network() call sites are registered separately from JavaScript fetch.
 const urls: Record<string, string[]> = {
+  "packages/contracts/src/text-services.ts": [
+    "https://api.openai.com/v1",
+    "https://api.anthropic.com/v1",
+    "https://openrouter.ai/api/v1",
+    "http://127.0.0.1:11434/v1",
+  ],
   "packages/contracts/src/network.ts": [`http://\${input}`],
   "apps/desktop/src/network/relay.ts": [
     `http://\${address}`,
@@ -59,6 +65,8 @@ const urls: Record<string, string[]> = {
     "https://huggingface.co/myshell-ai/MeloTTS-Chinese",
   ],
   // The user's own GitHub site: opened by a click, or read by the signed-in gh program.
+  // The page of a local server the user started, opened by a click.
+  "apps/ui/src/pages/task/Output.tsx": [`http://\${family`],
   "apps/ui/src/pages/git/links.ts": [`https://\${repo.host}/\${repo.owner}/\${repo.name}`],
   "apps/ui/src/pages/pr/Details.tsx": [
     `https://\${scope.repo.host}/\${scope.repo.owner}/\${scope.repo.name}/pull/\${d.number}`,
@@ -274,6 +282,7 @@ const calls: Record<string, string[]> = {
   "packages/setup/src/updates.ts": ["fetch"],
   "apps/desktop/src/speechMain.ts": ["fetch"],
   "packages/speech/src/cloud.ts": ["fetch"],
+  "packages/text/src/network.ts": ["fetch"],
   "packages/speech/src/download.ts": ["fetch"],
 };
 

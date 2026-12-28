@@ -39,7 +39,7 @@ test("发现与调用用相同权限，只读、通知和动手三种入口均�
   const chart = declarations("write").find((tool) => tool.name === "html_render");
   assert.equal(chart?.annotations.readOnlyHint, false);
   assert.equal(chart?.inputSchema.type, "object");
-  assert.equal(chart?.inputSchema.oneOf?.length, 2);
+  assert.equal(chart?.inputSchema.oneOf?.length, 6);
   const chartArgs = {
     kind: "bars",
     title: "统计",

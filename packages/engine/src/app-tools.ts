@@ -748,12 +748,17 @@ export class AppTools {
         const action = { settled: "收好", archived: "存档", active: "恢复", snoozed: "稍后提醒" }[
           box
         ];
+        const stopsCommands = box === "archived" && tasks.some((t) => t.backgroundCommands?.length);
         await ask({
           title: `${action} · ${tasks.length} 个任务`,
-          detail: [wakeAt && new Date(wakeAt).toLocaleString("zh-CN"), ...tasks.map((t) => t.title)]
+          detail: [
+            stopsCommands && "存档会停止这些任务中仍在运行的后台命令。",
+            wakeAt && new Date(wakeAt).toLocaleString("zh-CN"),
+            ...tasks.map((t) => t.title),
+          ]
             .filter(Boolean)
             .join("\n"),
-          remember: box,
+          remember: stopsCommands ? undefined : box,
         });
         const results = [];
         for (const t of tasks) {

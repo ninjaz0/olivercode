@@ -7,6 +7,7 @@ import {
 } from "@olivercode/contracts";
 import { t } from "../pages/task/text.ts";
 import { browserMock } from "./browser.ts";
+import { captureMock } from "./capture.ts";
 import { missing } from "./missing.ts";
 
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
@@ -16,6 +17,7 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
     consumed = false;
   return missing<AppClient["shell"]>("shell", {
     ...browserMock(),
+    ...captureMock(),
     getProxy: async () => proxy,
     setProxy: async ({ mode, address }) => {
       const url = address && parseProxy(address);

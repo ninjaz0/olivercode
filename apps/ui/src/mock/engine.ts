@@ -343,12 +343,14 @@ export class MockEngine implements EnginePort {
       terminal?: boolean;
       external?: boolean;
       preferences?: () => AppSettings;
+      writing?: (id: string, model: string) => boolean;
       suggest?: boolean;
     } = {},
   ) {
     const originalScene = scene;
     if (["tsub", "helper-board", "helper-approval"].includes(scene)) scene = "team";
     this.scene = scene;
+    this.writing = options.writing;
     this.preferences = options.preferences ?? (() => AppSettings.parse({}));
     this.slowLogin = !!options.slow;
     const failure = options.failure;
@@ -2973,6 +2975,7 @@ export class MockEngine implements EnginePort {
     }
     return this.receipt(cmd);
   }
+  private readonly writing?: (id: string, model: string) => boolean;
   private readonly preferences: () => AppSettings;
   private confirmedDays = 0;
   private readonly candidates = new Map<
@@ -3158,13 +3161,27 @@ export class MockEngine implements EnginePort {
           nextBeforeEntryId: start + items.length < rows.length ? items.at(-1)?.entryId : undefined,
         };
       }
-      case "generate_text":
+      case "generate_text": {
+        const model = this.preferences().textModels[q.purpose];
+        if (
+          q.purpose === "title" &&
+          model?.mode === "service" &&
+          this.writing?.(model.serviceId, model.modelId)
+        ) {
+          return {
+            type: q.type,
+            requestId: q.requestId,
+            source: "model",
+            text: `优化${q.input.replace(/^(帮我|请)/, "").slice(0, 22)}`,
+          };
+        }
         return {
           type: q.type,
           requestId: q.requestId,
           source: "local",
           text: q.input.slice(0, 80),
         };
+      }
       default:
         throw new Error(`mock_missing_${type}`);
     }

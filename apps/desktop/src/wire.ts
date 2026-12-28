@@ -42,6 +42,9 @@ export function secretCall(value: unknown): boolean {
       (value.service === "shell" &&
         "method" in value &&
         (value.method === "setProxy" || value.method === "testProxy")) ||
+      (value.service === "text" &&
+        "method" in value &&
+        (value.method === "save" || value.method === "models")) ||
       (value.service === "connect" && "method" in value && value.method === "save") ||
       (value.service === "issues" && "method" in value && value.method === "connect"))
   );

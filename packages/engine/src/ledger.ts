@@ -325,6 +325,9 @@ export class Ledger {
     outcome?: Outcome,
   ) {
     task.secret = undefined;
+    task.commandPromptReady = undefined;
+    task.waitingForCommand = undefined;
+    if (to !== "completed") this.clearCommands(task, task.turnId);
     if (task.nativeHelpers)
       task.nativeHelpers = task.nativeHelpers.map((h) =>
         h.state === "running" ? { ...h, state: to === "stopped" ? "stopped" : "unknown" } : h,
@@ -345,6 +348,12 @@ export class Ledger {
     }
     if (to !== "completed" && !(advance && to === "stopped")) this.pause(task.taskId);
     for (const e of entries) {
+      if (
+        e.kind === "tool" &&
+        e.backgroundCommand &&
+        task.backgroundCommands?.some((s) => s.turnId === e.turnId && s.toolCallId === e.toolCallId)
+      )
+        continue;
       const cancelled = cancelEntry(e);
       if (cancelled?.kind === "tool" && row.turn.agentEndedAt !== undefined)
         cancelled.endedAt = row.turn.agentEndedAt;
@@ -444,9 +453,34 @@ export class Ledger {
         this.saveAgent({ ...agent, status: { ...agent.status, configOptions: options } });
     }
   }
+  // Commands belong to one live adapter only. Never replay a PID or
+  // resurrect a service from a previous engine process.
+  clearCommands(task: Task, turnId?: string) {
+    const targets = task.backgroundCommands?.filter((c) => !turnId || c.turnId === turnId);
+    if (!targets?.length) return;
+    for (const e of this.db.all("entries", task.taskId)) {
+      if (
+        e.kind === "tool" &&
+        e.backgroundCommand &&
+        targets.some((c) => c.turnId === e.turnId && c.toolCallId === e.toolCallId)
+      )
+        this.saveEntry({
+          ...e,
+          status: "cancelled",
+          endedAt: Date.now(),
+          backgroundCommand: { ...e.backgroundCommand, state: "stopped", canStop: false },
+        });
+    }
+    const remaining = task.backgroundCommands?.filter((c) => !targets.includes(c));
+    task.backgroundCommands = remaining?.length ? remaining : undefined;
+    this.saveTask(task, task.updatedAt);
+  }
   interrupt() {
     this.db.transaction(() => {
-      for (const task of this.db.all("tasks")) this.pause(task.taskId);
+      for (const task of this.db.all("tasks")) {
+        this.pause(task.taskId);
+        this.clearCommands(task);
+      }
       for (const task of this.db.all("tasks"))
         if (active(task.state) || task.state === "queued")
           this.finish(task, "interrupted", "interrupted");
@@ -496,14 +530,36 @@ export class Ledger {
       );
     };
   }
-  agentEvent(taskId: string, turnId: string, event: AgentEvent, registered = true) {
+  agentEvent(
+    taskId: string,
+    turnId: string,
+    event: AgentEvent,
+    registered: boolean | "service" = true,
+  ) {
     const task = this.task(taskId);
-    if (!active(task.state) || task.turnId !== turnId) return;
+    if (registered === "service") {
+      if (
+        event.type !== "output" &&
+        !(event.type === "tool" && event.backgroundCommand) &&
+        event.type !== "background_resume"
+      )
+        return;
+    } else if (!active(task.state) || task.turnId !== turnId) return;
     if (event.type === "output")
       return this.output.push(taskId, turnId, event.toolCallId, event.text, event.append);
     const base = entryBase(task);
     this.db.transaction(() => {
       switch (event.type) {
+        case "background_resume":
+          task.backgroundResume = true;
+          task.unread = true;
+          this.saveTask(task);
+          break;
+        case "command_wait":
+          task.commandPromptReady = event.promptReady || undefined;
+          task.waitingForCommand = event.waiting || undefined;
+          this.saveTask(task);
+          break;
         case "child_updated": {
           const child = event.child;
           if (child.sessionId !== task.sessionId) break;
@@ -549,6 +605,23 @@ export class Ledger {
               (e) => e.turnId === turnId && e.kind === "tool" && e.toolCallId === event.toolCallId,
             );
           const tool = previous?.kind === "tool" ? previous : undefined;
+          if (event.backgroundCommand) {
+            const commands = (task.backgroundCommands ?? []).filter(
+              (c) => c.turnId !== turnId || c.toolCallId !== event.toolCallId,
+            );
+            const { state } = event.backgroundCommand;
+            if (state === "running" || state === "paused")
+              commands.push({
+                turnId,
+                toolCallId: event.toolCallId,
+                title: (event.command || tool?.command || event.title || "后台命令")
+                  .slice(0, 2048)
+                  .toWellFormed(),
+                ...event.backgroundCommand,
+              });
+            task.backgroundCommands = commands.length ? commands : undefined;
+            this.saveTask(task, task.updatedAt);
+          }
           // The launcher may finish before the async shell is announced.
           if (tool?.endedAt && !event.backgroundCommand) break;
           const status =
@@ -557,6 +630,7 @@ export class Ledger {
               : (event.status ?? tool?.status ?? "pending");
           this.saveEntry({
             ...(tool ?? base),
+            turnId,
             ...event,
             startedAt: tool?.startedAt ?? base.at,
             endedAt:

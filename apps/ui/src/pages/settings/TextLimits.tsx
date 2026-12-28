@@ -4,6 +4,7 @@ import {
   maxTextCalls,
   type TextModel,
   TextPurpose,
+  type TextService,
   textDay,
 } from "@olivercode/contracts";
 import { useCallback, useEffect } from "react";
@@ -12,11 +13,13 @@ import { useClient } from "../../app/client.tsx";
 import { flow as f } from "../../app/workflows.ts";
 import { Button } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { sameModel, serviceOptions, useServices } from "../../writing/models.ts";
+import { w as writing } from "../../writing/text.ts";
 import { Select } from "./Controls.tsx";
 import { shared, words as w } from "./text.ts";
 import { usePreferences, useRead } from "./useAction.ts";
 
-export function modelOptions(agents: AgentStatus[]) {
+export function modelOptions(agents: AgentStatus[], services: TextService[]) {
   const options: Array<{ label: string; hint?: string; value: TextModel }> = [
     { label: f.off, value: { mode: "off" } },
     { label: f.cheap, hint: f.cheapHint, value: { mode: "cheap" } },
@@ -31,7 +34,7 @@ export function modelOptions(agents: AgentStatus[]) {
       options.push({ label, value: { mode: "model", agentId: a.agentId, modelId: model.id } });
     }
   }
-  return options;
+  return [...options, ...serviceOptions(services)];
 }
 export function TextLimits({ agents }: { agents: AgentStatus[] }) {
   const { engine } = useClient();
@@ -65,7 +68,7 @@ export function TextLimits({ agents }: { agents: AgentStatus[] }) {
       window.removeEventListener("focus", retry);
     };
   }, [retry]);
-  const options = modelOptions(agents);
+  const options = modelOptions(agents, useServices().result ?? []);
   const { textLimits: limits, textModels } = settings;
   return (
     <>
@@ -84,14 +87,7 @@ export function TextLimits({ agents }: { agents: AgentStatus[] }) {
         const name = w.purposes[purpose];
         const limit = limits[purpose];
         const current = textModels[purpose] ?? { mode: "off" };
-        const selected = options.find(
-          ({ value: v }) =>
-            v.mode === current.mode &&
-            (current.mode !== "model" ||
-              (v.mode === "model" &&
-                v.agentId === current.agentId &&
-                v.modelId === current.modelId)),
-        );
+        const selected = options.find(({ value }) => sameModel(value, current));
         return (
           <div className="sr oc-job" key={purpose}>
             <span>
@@ -108,7 +104,14 @@ export function TextLimits({ agents }: { agents: AgentStatus[] }) {
             <span className="v">
               <Select
                 label={name}
-                value={selected?.label ?? (current.mode === "model" ? current.modelId : f.off)}
+                value={
+                  selected?.label ??
+                  (current.mode === "service"
+                    ? writing.inactive
+                    : current.mode === "model"
+                      ? current.modelId
+                      : f.off)
+                }
                 options={options}
                 onChange={(v) => void save({ textModels: { ...textModels, [purpose]: v } })}
               />

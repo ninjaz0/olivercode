@@ -1,0 +1,42 @@
+.oc-writer.sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100% - 40px);
+  gap: 16px;
+  padding: 20px;
+  overflow: auto;
+}
+.oc-writer h3 {
+  font-size: 16px;
+  margin: 0;
+}
+.oc-writer fieldset {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.oc-writer label {
+  display: grid;
+  gap: 10px;
+  align-items: center;
+  grid-template-columns: 94px minmax(0, 1fr);
+  min-width: 0;
+}
+.oc-writer .f {
+  gap: 8px;
+}
+.oc-writer .fld {
+  width: 100%;
+  min-width: 0;
+}
+.oc-writer textarea.fld {
+  height: auto;
+  min-height: 100px;
+  resize: vertical;
+}
+.oc-writer input[type="checkbox"] {
+  justify-self: start;
+}

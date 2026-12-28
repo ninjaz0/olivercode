@@ -11,6 +11,7 @@ import { useSettings } from "../../app/settings.tsx";
 import { useResource } from "../../diff/queries.ts";
 import { Button, Icon } from "../../kit/basic.tsx";
 import { useToast } from "../../kit/overlay.tsx";
+import { problem as writingProblem } from "../../writing/text.ts";
 import { Dialog, Pending, useAction } from "./shared.tsx";
 import { problem, t } from "./text.ts";
 import { generate, type Item } from "./writing.ts";
@@ -78,6 +79,7 @@ export function Write({
   const [show, setShow] = useState(false),
     [draft, setDraft] = useState(""),
     [local, setLocal] = useState(false),
+    [reason, setReason] = useState(""),
     [done, setDone] = useState(false);
   const { busy, run, error } = useAction();
   const key = JSON.stringify([items, context?.tip, prefs]);
@@ -96,6 +98,7 @@ export function Write({
       const result = await generate(engine, task.projectDir, purpose, items, prefs, sample);
       setDraft(result.text);
       setLocal(result.local);
+      setReason("reason" in result ? writingProblem(result.reason) : "");
       setDone(true);
     });
   }
@@ -109,7 +112,12 @@ export function Write({
         <Dialog label={t.proposal} close={() => setShow(false)} busy={busy} error={error}>
           {done && (
             <>
-              {local && <p>{draft ? t.fileFallback : t.noFiles}</p>}
+              {local && (
+                <p>
+                  {reason}
+                  {draft ? t.fileFallback : t.noFiles}
+                </p>
+              )}
               <textarea
                 aria-label={t.proposal}
                 className="fld"

@@ -18,6 +18,9 @@ import type {
 import type { AgentMode, FailureReason } from "./config.ts";
 
 export type AgentEvent =
+  | { type: "command_wait"; waiting: boolean; promptReady: boolean }
+  | { type: "background_resume"; asyncTaskId: string }
+  | { type: "background_closed" }
   | { type: "output"; toolCallId: string; text: string; append?: boolean }
   | { type: "suggestion"; text?: string }
   | { type: "child_updated"; child: NativeHelper }
@@ -83,6 +86,7 @@ export interface Agent {
   quota(): Promise<Quota>;
   // Mask this value wherever the program prints it from now on.
   conceal?(value: string): void;
+  detachCommands?(): boolean;
   stopCommand?(toolCallId: string, id: string): Promise<boolean>;
   refreshOutput?(toolCallId: string): Promise<void>;
   stop(): Promise<void>;

@@ -1,6 +1,7 @@
 import { o } from "../app/organize/text.ts";
 import { text } from "../app/text.ts";
 import { flow } from "../app/workflows.ts";
+import { shot } from "../capture/text.ts";
 import { words } from "../composer/text.ts";
 import { keyText as k } from "./text.ts";
 
@@ -68,6 +69,7 @@ export const shortcuts = [
   ...formatShortcuts.map(([style, id, chord]) =>
     row(id, words.styles[style][1], words.format, chord, compose | approval),
   ),
+  row("capture", shot.label, doing, "Mod+Shift+G", compose | approval),
   row("voice", k.voice, doing, "Mod+Shift+D", compose | approval),
   row("model", k.model, doing, "Mod+Shift+M", compose | approval),
   row("prevAgent", k.prevAgent, doing, "", compose | approval),

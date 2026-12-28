@@ -9,6 +9,8 @@ import { useClient } from "../../app/client.tsx";
 import { useSettings } from "../../app/settings.tsx";
 import { useApp } from "../../app/store.ts";
 import { Button, Segmented, Toggle } from "../../kit/basic.tsx";
+import { sameModel, useServices } from "../../writing/models.ts";
+import { w as writing } from "../../writing/text.ts";
 import { methods } from "../pr/text.ts";
 import { modelOptions } from "../settings/TextLimits.tsx";
 import { useConnection } from "./Connection.tsx";
@@ -85,7 +87,10 @@ function Editor({ settings, dir, save, close }: Props & { close: () => void }) {
   );
   const offer = plan.data;
   const login = useConnection(offer?.url ?? "", action.busy);
-  const options = modelOptions([...agents.values()].map((a) => a.status));
+  const options = modelOptions(
+    [...agents.values()].map((a) => a.status),
+    useServices().result ?? [],
+  );
   const invalid = !!p.prefix && !validStem(`${p.prefix}task`);
   const sensitive = credential.test([p.prefix, p.branchAdvice, p.writing].join("\n"));
   function change(key: keyof GitPreferences, value: unknown) {
@@ -272,6 +277,11 @@ function Editor({ settings, dir, save, close }: Props & { close: () => void }) {
                 }
               >
                 <option value="">{t.inheritModel}</option>
+                {p.writer && !options.some((o) => p.writer && sameModel(o.value, p.writer)) && (
+                  <option disabled value={JSON.stringify(p.writer)}>
+                    {writing.inactive}
+                  </option>
+                )}
                 {options.map((o) => (
                   <option key={o.label} value={JSON.stringify(o.value)}>
                     {o.label}

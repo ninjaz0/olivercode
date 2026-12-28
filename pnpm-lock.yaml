@@ -31,6 +31,9 @@ importers:
       '@olivercode/appearance':
         specifier: workspace:*
         version: link:../../packages/appearance
+      '@olivercode/capture':
+        specifier: workspace:*
+        version: link:../../packages/capture
       '@olivercode/connect':
         specifier: workspace:*
         version: link:../../packages/connect
@@ -73,6 +76,9 @@ importers:
       '@olivercode/terminal':
         specifier: workspace:*
         version: link:../../packages/terminal
+      '@olivercode/text':
+        specifier: workspace:*
+        version: link:../../packages/text
       '@olivercode/tools':
         specifier: workspace:*
         version: link:../../packages/tools
@@ -223,6 +229,12 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
+  packages/capture:
+    dependencies:
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   packages/connect:
     dependencies:
       '@olivercode/agents':
@@ -351,6 +363,9 @@ importers:
 
   packages/render:
     dependencies:
+      '@olivercode/appearance':
+        specifier: workspace:*
+        version: link:../appearance
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -414,6 +429,12 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/text:
+    dependencies:
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/tools:
     dependencies:

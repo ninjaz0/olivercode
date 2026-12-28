@@ -10,6 +10,8 @@ import { taskTools } from "../pages/settings/tools/model.ts";
 import { w as connectWords } from "../pages/settings/tools/text.ts";
 import { workspaceReady } from "../pages/task/side.ts";
 import { useKeys } from "../shortcuts/useKeys.ts";
+import { retitle } from "../writing/retitle.ts";
+import { w as titleWords } from "../writing/text.ts";
 import { useClient } from "./client.tsx";
 import {
   batch,
@@ -89,6 +91,31 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
     const route = currentRoute();
     if (route.page === "task" && ids.includes(route.taskId)) go({ page: "new" });
   }
+  function writeTitles(ids: string[]) {
+    close();
+    const choice = settings.textModels.title;
+    if (!choice || choice.mode === "off") return toast(titleWords.chooseTitle);
+    const tasks = resolve(ids);
+    const id = order();
+    complete([]);
+    toast(titleWords.start(tasks.length));
+    void retitle(engine, tasks).then(({ done, error }) => {
+      if (!done.length) return toast(error || titleWords.unchanged);
+      const message = error
+        ? titleWords.partial(done.length, tasks.length) + error
+        : titleWords.done(done.length);
+      offerUndo(
+        message,
+        async () => {
+          const result = await batch(done, (t) =>
+            inverse(engine, t, { type: "rename", taskId: t.taskId, title: t.title }),
+          );
+          toast(result.error ?? text.undoneBox);
+        },
+        id,
+      );
+    });
+  }
   function mark(ids: string[], kind: "pin" | "mark_read", value: boolean, confirmed = false) {
     if (!ids.length) return close();
     if (kind === "pin" && !value && !confirmed && settings.confirmUnpin)
@@ -128,9 +155,17 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
       );
     });
   }
+  const hasCommands = (ids: string[]) =>
+    ids.some((id) => store.get().tasks.get(id)?.backgroundCommands?.length);
+  const warning = (ids: string[], body: string) =>
+    hasCommands(ids) ? `这会停止任务中仍在运行的后台命令。${body}` : body;
   function move(ids: string[], placement: Placement, confirmed = false) {
     if (placement.box === "archived" && (owner || ids.some(isAway))) return toast(o.returnFirst);
-    if (placement.box === "archived" && !confirmed && (settings.confirmArchive || ids.length > 1))
+    if (
+      placement.box === "archived" &&
+      !confirmed &&
+      (settings.confirmArchive || ids.length > 1 || hasCommands(ids))
+    )
       return open("archive", ids, emptyAnchor);
     const id = order();
     void run(async () => {
@@ -192,7 +227,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
     if (["move", "delete", "archive"].includes(kind) && (owner || ids.some(isAway)))
       return toast(o.returnFirst);
     if (kind === "context" && ids[0]) void store.open(ids[0]).catch(() => {});
-    if (kind === "delete" && !confirm && !settings.confirmDelete) remove(ids);
+    if (kind === "delete" && !confirm && !settings.confirmDelete && !hasCommands(ids)) remove(ids);
     else setLayer({ kind, ids, anchor, target });
   }
   function content(current: Layer) {
@@ -205,7 +240,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
       return (
         <Dialog
           title={o.confirm(label, ids.length)}
-          body={kind === "archive" ? o.archiveHint : undefined}
+          body={kind === "archive" ? warning(ids, o.archiveHint) : undefined}
           confirm={label}
           busy={busy}
           onClose={close}
@@ -264,7 +299,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
               ? text.deleteOne(task.title || text.untitled)
               : text.deleteMany(ids.length)
           }
-          body={text.deleteBody}
+          body={warning(ids, text.deleteBody)}
           icon="trash"
           danger
           confirm={text.delete}
@@ -356,6 +391,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
           )}
           {kind === "bulk" && (
             <>
+              {item("spark", titleWords.retitle, () => writeTitles(ids))}
               {item("clock", text.remind, next("later"), true)}
               {item("list", text.moveGroup, next("group"))}
               {item("eye", text.read, () => mark(ids, "mark_read", false))}
@@ -505,6 +541,7 @@ export function useTaskMenu({ offerUndo, onSaveTool, onFinished, mac, nudge }: C
             <>
               {back(text.manage)}
               {item("pen", text.rename, next("rename"))}
+              {item("spark", titleWords.retitle, () => writeTitles(ids))}
               {!away &&
                 !task.delegate &&
                 task.box !== "archived" &&
