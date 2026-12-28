@@ -1,19 +1,15 @@
 import { execFile, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, readFile } from "node:fs/promises";
-import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { type RemoteRoute, ServiceError } from "@olivercode/contracts";
 import { digest } from "./devices.ts";
 
-export interface Interface {
-  name: string;
-  address: string;
-  private: boolean;
-  networkId: string;
-}
+import { home, type Interface, interfaces } from "./network.ts";
+
+export type { Interface } from "./network.ts";
 export interface Foreground {
   alive: () => boolean;
   close: () => Promise<void>;
@@ -37,54 +33,6 @@ function record(value: unknown): Record<string, unknown> {
 function optional(value: unknown) {
   return value == null ? {} : record(value);
 }
-function home(ip: string) {
-  return /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(ip);
-}
-export async function interfaces(signal?: AbortSignal) {
-  const result: Interface[] = [];
-  for (const [name, addresses] of Object.entries(networkInterfaces())) {
-    for (const address of addresses ?? []) {
-      if (address.internal || address.family !== "IPv4" || !home(address.address)) continue;
-      result.push({ name, address: address.address, private: false, networkId: "" });
-    }
-  }
-  // A private IP alone says nothing about a cafe's Wi-Fi. Fail closed without an OS profile.
-  if (process.platform === "win32" && result.length) {
-    const shell = join(
-      process.env.SystemRoot ?? "C:\\Windows",
-      "System32",
-      "WindowsPowerShell",
-      "v1.0",
-      "powershell.exe",
-    );
-    const script = `$ErrorActionPreference='Stop'
-   Get-NetConnectionProfile | Where-Object { $_.NetworkCategory -eq 'Private' } | ForEach-Object {
-    $profile=$_
-    Get-NetIPAddress -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 | ForEach-Object {
-      [PSCustomObject]@{ip=$_.IPAddress;id=$profile.InstanceID;name=$profile.Name} | ConvertTo-Json -Compress
-    }
-   }`;
-    try {
-      const { stdout } = await execute(
-        shell,
-        ["-NoProfile", "-NonInteractive", "-Command", script],
-        { windowsHide: true, timeout: 6000, maxBuffer: 65536, signal },
-      );
-      for (const line of stdout.trim().split(/\r?\n/).filter(Boolean)) {
-        const profile = record(JSON.parse(line));
-        const item = result.find((i) => i.address === profile.ip);
-        if (item && profile.id && profile.name) {
-          item.private = true;
-          item.networkId = digest(line);
-        }
-      }
-    } catch {
-      return result.map((i) => ({ ...i, private: false }));
-    }
-  }
-  return result;
-}
-
 function executable() {
   const candidates =
     process.platform === "win32"
@@ -190,6 +138,7 @@ export interface Prepared {
   existing: string[];
   blocked?: string;
   basis: string;
+  network?: { id: string; profile: "public" | "private" | "unclassified" };
   tls?: { cert: Buffer; key: Buffer };
   start?: (signal: AbortSignal) => Promise<Foreground>;
   valid?: () => Promise<boolean>;
@@ -260,30 +209,43 @@ export async function prepare(
       existing: [],
       basis: String(port),
     };
-  const select = async () =>
-    (await machine.interfaces()).find(
-      (i) => i.address === route.address && i.private && i.networkId,
-    );
+  const select = async () => {
+    const matches = (await machine.interfaces()).filter((i) => i.address === route.address);
+    const item = matches[0];
+    if (
+      matches.length !== 1 ||
+      !item?.networkId ||
+      !home(item.address) ||
+      (route.networkId !== undefined && item.networkId !== route.networkId)
+    )
+      return;
+    const profile = item.public ? "public" : item.private ? "private" : "unclassified";
+    return { address: item.address, network: { id: item.networkId, profile } as const };
+  };
   const item = await select();
-  if (!item || !home(item.address)) failure("network_changed");
+  if (!item) failure("network_changed");
+  const { address, network } = item;
   const domain = route.domain?.trim().toLowerCase();
   if (
-    !domain ||
-    domain.length > 253 ||
-    !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain)
+    domain !== undefined &&
+    (!domain ||
+      domain.length > 253 ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(domain))
   )
     failure("domain_required");
-  const tls = await material(tlsDir);
-  const basis = digest(
-    JSON.stringify([item.networkId, item.address, port, domain, digest(tls.cert)]),
-  );
+  const tls = domain ? await material(tlsDir) : undefined;
+  const basis = digest(JSON.stringify([network, address, port, domain, tls && digest(tls.cert)]));
   return {
-    address: item.address,
-    origin: `https://${domain}:${port}`,
+    address,
+    network,
+    origin: domain ? `https://${domain}:${port}` : `http://${address}:${port}`,
     tls,
     commands: [],
     existing: [],
     basis,
-    valid: async () => (await select())?.networkId === item.networkId,
+    valid: async () => {
+      const next = (await select())?.network;
+      return next?.id === network.id && next.profile === network.profile;
+    },
   };
 }

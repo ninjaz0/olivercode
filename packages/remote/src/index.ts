@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   type RemoteApi,
+  type RemotePlan,
   type RemoteRoute,
   type Service,
   ServiceError,
@@ -23,19 +24,28 @@ interface Running {
   listener: Awaited<ReturnType<typeof listen>>;
   process?: Foreground;
   seenAt?: number;
+  verifiedAt?: number;
   timer?: NodeJS.Timeout;
 }
 const ok = { ok: true } as const;
 type StopReason = "network_changed" | "tailscale_offline";
 
-export function createRemote(options: Options): Service<typeof RemoteApi> {
+export function createRemote(options: Options, bind = listen): Service<typeof RemoteApi> {
   const lifetime = new AbortController();
   const machine = options.machine ?? cli(undefined, lifetime.signal);
   const observers = new Set<Parameters<Service<typeof RemoteApi>["subscribe"]>[0]>();
   let storage: Devices | undefined;
   let active: Running | undefined;
   let problem: StopReason | undefined;
-  let plan: { config: RemoteRoute; planId: string; basis: string; expiresAt: number } | undefined;
+  let plan:
+    | {
+        config: RemoteRoute;
+        planId: string;
+        basis: string;
+        expiresAt: number;
+        confirmation?: RemotePlan["confirmation"];
+      }
+    | undefined;
   let closed = false;
   let queue = Promise.resolve();
   function serial<T>(work: () => Promise<T>) {
@@ -56,6 +66,10 @@ export function createRemote(options: Options): Service<typeof RemoteApi> {
   }
   function preview(config: RemoteRoute) {
     return prepare(config, machine, join(options.dataDir, "remote-tls"));
+  }
+  function confirmation(network: Prepared["network"]) {
+    if (!network || devices().trustedNetwork(network.id, network.profile)) return;
+    return network.profile === "public" ? ("public" as const) : ("home" as const);
   }
   async function stop(reason?: StopReason) {
     plan = undefined;
@@ -86,7 +100,10 @@ export function createRemote(options: Options): Service<typeof RemoteApi> {
     }, options.intervalMs ?? 5000);
     r.timer.unref();
   }
-  async function enable(planId: string) {
+  async function enable({
+    planId,
+    confirmation: consent,
+  }: Pick<RemotePlan, "planId" | "confirmation">) {
     const pending = plan;
     plan = undefined;
     if (
@@ -97,17 +114,36 @@ export function createRemote(options: Options): Service<typeof RemoteApi> {
       pending.expiresAt <= Date.now()
     )
       failure("stale");
+    if (pending.confirmation !== consent) failure("confirm_network");
     const config = pending.config;
     const route = await preview(config);
     if (route.blocked) failure(route.blocked);
-    if (route.basis !== pending.basis || closed) failure("stale");
+    if (route.basis !== pending.basis || closed || confirmation(route.network) !== consent)
+      failure("stale");
     const dispatch = protocol(devices(), options);
-    const listener = await listen(route, config.port, options.webDir, dispatch, () => {
-      if (active?.listener === listener) {
-        active.seenAt = Date.now();
-        changed();
-      }
-    }).catch((e) => {
+    const identity =
+      config.mode === "lan" && !route.tls
+        ? { hostId: devices().profile.hostId, secret: devices().homeIdentity() }
+        : undefined;
+    const listener = await bind(
+      route,
+      config.port,
+      options.webDir,
+      async (message, ctrl) => {
+        const result = await dispatch(message, ctrl);
+        if (result.type === "session" && active?.listener === listener) {
+          active.verifiedAt = Date.now();
+        }
+        return result;
+      },
+      () => {
+        if (active?.listener === listener) {
+          active.seenAt = Date.now();
+          changed();
+        }
+      },
+      identity,
+    ).catch((e) => {
       if (e instanceof ServiceError) throw e;
       return failure(route.tls ? "certificate_invalid" : "listen_failed");
     });
@@ -119,6 +155,7 @@ export function createRemote(options: Options): Service<typeof RemoteApi> {
       if (!(await valid(running)))
         failure(running.process ? "tailscale_offline" : "network_changed");
       if (closed) failure("closed");
+      if (route.network && consent) devices().trustNetwork(route.network.id, route.network.profile);
       active = running;
       problem = undefined;
       listener.activate();
@@ -150,22 +187,38 @@ export function createRemote(options: Options): Service<typeof RemoteApi> {
         return ok;
       },
       async interfaces() {
-        return (await machine.interfaces()).map(({ name, address, private: trusted }) => ({
-          name,
-          address,
-          private: trusted,
+        return (await machine.interfaces()).map((i) => ({
+          name: i.name,
+          address: i.address,
+          private: i.private,
+          public: i.public,
+          networkId: i.networkId || undefined,
+          trusted:
+            !!i.networkId &&
+            devices().trustedNetwork(
+              i.networkId,
+              i.public ? "public" : i.private ? "private" : "unclassified",
+            ),
         }));
       },
       plan: (config) =>
         serial(async () => {
           if (active || closed) failure("stale");
           plan = undefined;
-          const { origin, basis, commands, existing, blocked } = await preview(config);
+          const { origin, basis, commands, existing, blocked, network } = await preview(config);
           const planId = randomUUID();
-          if (!blocked) plan = { config, planId, basis, expiresAt: Date.now() + 120000 };
-          return { origin, commands, existing, blocked, planId };
+          const required = confirmation(network);
+          if (!blocked)
+            plan = {
+              config,
+              planId,
+              basis,
+              confirmation: required,
+              expiresAt: Date.now() + 120000,
+            };
+          return { origin, commands, existing, blocked, planId, confirmation: required };
         }),
-      enable: (input) => serial(() => enable(input.planId)),
+      enable: (input) => serial(() => enable(input)),
       disable: () =>
         serial(async () => {
           await stop();
@@ -173,7 +226,10 @@ export function createRemote(options: Options): Service<typeof RemoteApi> {
         }),
       async invite() {
         if (!active) failure("not_running");
-        return devices().issue(active.route.origin);
+        return devices().issue(
+          active.route.origin,
+          active.config.mode === "lan" && !active.route.tls,
+        );
       },
       async cancel() {
         devices().cancel();
@@ -206,11 +262,20 @@ export function createRemote(options: Options): Service<typeof RemoteApi> {
         }
         if (!(await r.listener.check()) || active !== r)
           return { traceId, ok: false, stage: "listen_failed" };
-        const recent = !!r.seenAt && Date.now() - r.seenAt < 60_000;
+        const verified = !!r.verifiedAt && r.verifiedAt >= (r.seenAt ?? 0);
         return {
           traceId,
           ok: true,
-          stage: r.config.mode === "local" ? "local" : recent ? "reached" : "listening",
+          stage:
+            r.config.mode === "local"
+              ? "local"
+              : devices().pending()
+                ? "pending"
+                : verified
+                  ? "connected"
+                  : r.seenAt
+                    ? "visited"
+                    : "listening",
           seenAt: r.seenAt,
         };
       },

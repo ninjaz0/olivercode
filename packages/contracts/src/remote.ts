@@ -1,5 +1,15 @@
 import { z } from "zod";
+import {
+  type HomeFrame,
+  type HomeKeys,
+  homeSecret,
+  homeSignature,
+  homeTransport,
+  remoteUUID,
+} from "./home.ts";
 import { done, id, none, type ServiceDef, text, time } from "./service.ts";
+
+export * from "./home.ts";
 
 export const REMOTE_PROTOCOL = 1;
 export const REMOTE_PATH = "/api/remote";
@@ -219,10 +229,12 @@ export type RemoteReply = z.infer<typeof RemoteReply>;
 
 // Only on the local desktop bridge. There is no wire operation that accepts a service name.
 const route = z.enum(["local", "lan", "tailscale"]);
+const networkConfirmation = z.enum(["home", "public"]);
 export const RemoteRoute = z.strictObject({
   mode: route,
   port: z.int().min(1024).max(65535),
   address: id.optional(),
+  networkId: id.optional(),
   domain: id.optional(),
 });
 export type RemoteRoute = z.infer<typeof RemoteRoute>;
@@ -241,6 +253,7 @@ export const RemotePlan = z.object({
   origin: id,
   commands: z.array(id),
   existing: z.array(id),
+  confirmation: networkConfirmation.optional(),
   blocked: id.optional(),
 });
 export type RemotePlan = z.infer<typeof RemotePlan>;
@@ -251,10 +264,22 @@ export const RemoteApi = {
     rename: { input: z.strictObject({ name, icon: host.icon }), output: done },
     interfaces: {
       input: none,
-      output: z.array(z.object({ name: id, address: id, private: z.boolean() })),
+      output: z.array(
+        z.object({
+          name: id,
+          address: id,
+          private: z.boolean(),
+          public: z.boolean().optional(),
+          networkId: id.optional(),
+          trusted: z.boolean().optional(),
+        }),
+      ),
     },
     plan: { input: RemoteRoute, output: RemotePlan },
-    enable: { input: z.strictObject({ planId: z.uuid() }), output: done },
+    enable: {
+      input: z.strictObject({ planId: z.uuid(), confirmation: networkConfirmation.optional() }),
+      output: done,
+    },
     disable: { input: none, output: done },
     check: {
       input: none,
@@ -281,7 +306,13 @@ export const RemoteApi = {
 export function remoteProof(hostId: string, challenge: string, payload: string) {
   return new TextEncoder().encode(`OliverCode/1\n${hostId}\n${challenge}\n${payload}`);
 }
-export function remoteKey() {
+export type RemoteKeys = CryptoKeyPair | HomeKeys;
+export function remoteKey(): Promise<CryptoKeyPair>;
+export function remoteKey(fingerprint: string): Promise<HomeKeys>;
+export function remoteKey(fingerprint: string | undefined): Promise<RemoteKeys>;
+export async function remoteKey(fingerprint?: string): Promise<RemoteKeys> {
+  if (fingerprint !== undefined)
+    return { fingerprint: code.parse(fingerprint), secretKey: homeSecret() };
   return crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
     "sign",
     "verify",
@@ -290,15 +321,24 @@ export function remoteKey() {
 function encode(bytes: ArrayBuffer) {
   return btoa(String.fromCharCode(...new Uint8Array(bytes)));
 }
-export type RemoteTransport = (message: RemoteWire) => Promise<unknown>;
+export type RemoteTransport = (message: RemoteWire | HomeFrame) => Promise<unknown>;
 export function remoteClient(
-  send: RemoteTransport,
-  keys: CryptoKeyPair,
+  transport: RemoteTransport,
+  keys: RemoteKeys,
   hostId: string,
   version = "1",
   supported = remoteFeatures,
 ) {
+  const send =
+    "fingerprint" in keys ? homeTransport(transport, hostId, keys.fingerprint) : transport;
   async function hello() {
+    // Never downgrade to a signed but unencrypted request on a household HTTP origin.
+    if (
+      !("fingerprint" in keys) &&
+      globalThis.location?.protocol === "http:" &&
+      !["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)
+    )
+      return { type: "error", code: "wrong_host" } as const;
     const reply = RemoteReply.parse(
       await send({ type: "hello", protocol: REMOTE_PROTOCOL, version, features: supported }),
     );
@@ -319,16 +359,22 @@ export function remoteClient(
       const welcome = await hello();
       if (welcome.type === "error") return welcome;
       const { challenge } = welcome;
-      const publicKey = encode(await crypto.subtle.exportKey("spki", keys.publicKey));
-      const signature = encode(
-        await crypto.subtle.sign(
-          { name: "ECDSA", hash: "SHA-256" },
-          keys.privateKey,
-          remoteProof(hostId, challenge, payload),
-        ),
-      );
+      const proof = remoteProof(hostId, challenge, payload);
+      const credentials =
+        "fingerprint" in keys
+          ? homeSignature(keys.secretKey, proof)
+          : {
+              publicKey: encode(await crypto.subtle.exportKey("spki", keys.publicKey)),
+              signature: encode(
+                await crypto.subtle.sign(
+                  { name: "ECDSA", hash: "SHA-256" },
+                  keys.privateKey,
+                  proof,
+                ),
+              ),
+            };
       return RemoteReply.parse(
-        await send({ type: "call", hostId, challenge, publicKey, signature, payload }),
+        await send({ type: "call", hostId, challenge, ...credentials, payload }),
       );
     },
   };
@@ -336,7 +382,7 @@ export function remoteClient(
 
 // In-process fixture for the phone and computer clients. No listener, persistent data or AI.
 export function fakeRemoteHost(permissions: RemotePermission[] = [...remoteDefaults, "respond"]) {
-  const hostId = crypto.randomUUID();
+  const hostId = remoteUUID();
   const pairCode = "x".repeat(43);
   const task: RemoteTask = {
     taskId: "sample",
@@ -366,7 +412,7 @@ export function fakeRemoteHost(permissions: RemotePermission[] = [...remoteDefau
     },
   ];
   const grant: RemoteGrant = {
-    deviceId: crypto.randomUUID(),
+    deviceId: remoteUUID(),
     name: "测试手机",
     kind: "phone",
     permissions,
@@ -379,7 +425,9 @@ export function fakeRemoteHost(permissions: RemotePermission[] = [...remoteDefau
   let paired = false;
   let key = "";
   let mark = "1";
-  const send = async (input: RemoteWire): Promise<RemoteReply> => {
+  const send = async (input: RemoteWire | HomeFrame): Promise<RemoteReply> => {
+    if (input.type === "open" || input.type === "sealed")
+      return { type: "error", code: "unsupported" };
     if (input.type === "hello")
       return {
         type: "welcome",
@@ -402,7 +450,7 @@ export function fakeRemoteHost(permissions: RemotePermission[] = [...remoteDefau
       return {
         type: "pair",
         request: {
-          requestId: crypto.randomUUID(),
+          requestId: remoteUUID(),
           name: call.name,
           kind: call.kind,
           digits: "4821",
@@ -470,11 +518,11 @@ export function fakeRemoteHost(permissions: RemotePermission[] = [...remoteDefau
         kind: "message",
         role: "user",
         text: call.text,
-        entryId: crypto.randomUUID(),
+        entryId: remoteUUID(),
         turnId: "turn",
         at: Date.now(),
       });
-    mark = crypto.randomUUID();
+    mark = remoteUUID();
     const receipt: RemoteReceipt = {
       type: "receipt",
       status: "done",
@@ -496,7 +544,7 @@ export function fakeRemoteHost(permissions: RemotePermission[] = [...remoteDefau
       paired = pending = false;
     },
     update(text: string) {
-      mark = crypto.randomUUID();
+      mark = remoteUUID();
       entries.push({
         kind: "message",
         role: "assistant",

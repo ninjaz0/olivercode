@@ -35,6 +35,10 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
     return { ok: true as const };
   };
   let plan: { planId: string; config: RemoteRoute; origin: string } | undefined;
+  let trusted = params.has("trustedHome");
+  const publicProfile = params.has("publicHome");
+  const confirmation = () =>
+    trusted ? undefined : publicProfile ? ("public" as const) : ("home" as const);
   let timer: number | undefined;
   function cancel() {
     clearTimeout(timer);
@@ -46,7 +50,16 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
       return structuredClone(state);
     },
     async interfaces() {
-      return [{ name: "家里的无线网络", address: "192.168.1.10", private: true }];
+      return [
+        {
+          name: "无线网络",
+          address: "192.168.1.10",
+          private: !publicProfile,
+          public: publicProfile,
+          networkId: "mock-home",
+          trusted,
+        },
+      ];
     },
     async rename(input) {
       Object.assign(state, input);
@@ -54,12 +67,15 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
     },
     async plan(config) {
       const { mode, port } = config;
+      if (mode === "tailscale" && params.has("noTail")) throw new ServiceError("tailscale_missing");
       const origin =
         mode === "tailscale"
           ? "https://home.example.invalid"
           : mode === "local"
             ? `http://127.0.0.1:${port}`
-            : `https://${config.domain}:${port}`;
+            : config.domain
+              ? `https://${config.domain}:${port}`
+              : `http://home.example.invalid:${port}`;
       const planId = crypto.randomUUID();
       plan = { config, origin, planId };
       return {
@@ -68,11 +84,16 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
         commands:
           mode === "tailscale" ? [`tailscale serve --https=443 http://127.0.0.1:${port}`] : [],
         existing: [],
+        confirmation: mode === "lan" ? confirmation() : undefined,
         blocked: params.has("busyPort") ? "serve_busy" : undefined,
       };
     },
-    async enable({ planId }) {
+    async enable({ planId, confirmation: choice }) {
       if (plan?.planId !== planId) throw new ServiceError("stale");
+      if (plan.config.mode === "lan") {
+        if (confirmation() !== choice) throw new ServiceError("confirm_network");
+        trusted = true;
+      }
       state.origin = plan.origin;
       state.route = plan.config;
       return emit();
@@ -83,8 +104,22 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
       return cancel();
     },
     async check() {
+      if (params.has("changedNetwork")) {
+        state.route = undefined;
+        state.origin = undefined;
+        state.problem = "network_changed";
+        cancel();
+        return { traceId: crypto.randomUUID(), stage: "network_changed", ok: false };
+      }
       return {
-        stage: state.route?.mode === "local" ? "local" : "listening",
+        stage:
+          state.route?.mode === "local"
+            ? "local"
+            : state.devices.length
+              ? "connected"
+              : params.has("visited")
+                ? "visited"
+                : "listening",
         ok: true,
         traceId: crypto.randomUUID(),
       };
@@ -103,7 +138,11 @@ export function remoteMock(params: URLSearchParams): AppClient["remote"] {
           };
           emit();
         }, 1800);
-      return { url: `${state.origin}/#pair=${state.hostId}.${"x".repeat(43)}`, expiresAt };
+      const pin = state.route?.mode === "lan" && !state.route.domain ? `.${"y".repeat(43)}` : "";
+      return {
+        url: `${state.origin}/#pair=${state.hostId}.${crypto.randomUUID().replaceAll("-", "")}${"x".repeat(11)}${pin}`,
+        expiresAt,
+      };
     },
     async cancel() {
       return cancel();

@@ -15,6 +15,7 @@ const urls: Record<string, string[]> = {
     `http://127.0.0.1:\${port}`,
     `https://\${name}`,
     `https://\${domain}:\${port}`,
+    `http://\${address}:\${port}`,
   ],
   "packages/schedules/src/flows/hooks.ts": [
     `http://127.0.0.1:\${this.port}/hook/\${route.address}`,
@@ -91,6 +92,7 @@ const urls: Record<string, string[]> = {
   "packages/forge/src/local.ts": [`https://\${s.repo.host}/\${s.repo.owner}/\${s.repo.name}.git`],
   "apps/ui/src/pages/issues/text.ts": ["https://站点名称.atlassian.net"],
   "apps/ui/src/pages/settings/Management.tsx": ["https://github.com/ninjaz0/olivercode"],
+  "apps/ui/src/pages/settings/remote/Setup.tsx": ["https://tailscale.com/download"],
   "apps/ui/src/pages/settings/health/Licenses.tsx": [`https://www.npmjs.com/package/\${name}`],
   "apps/ui/src/panels/TerminalPanel/text.ts": ["http://localhost:5173/demo"],
   "apps/ui/src/panels/WebPanel/address.ts": [
@@ -241,6 +243,7 @@ const urls: Record<string, string[]> = {
 const calls: Record<string, string[]> = {
   "packages/remote/web/client.ts": ["fetch"],
   "packages/remote/src/listener.ts": ["node:http", "node:https", "node:net"],
+  "packages/remote/src/network.ts": ["node:net"],
   "packages/schedules/src/flows/hooks.ts": ["node:http"],
   "apps/desktop/src/network/relay.ts": ["node:http", "node:net"],
   "apps/desktop/src/network/dial.ts": [
@@ -277,6 +280,7 @@ const calls: Record<string, string[]> = {
   "packages/forge/src/install.ts": ["fetch"],
   "apps/ui/src/pages/issues/Detail.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/Management.tsx": ["openUrl("],
+  "apps/ui/src/pages/settings/remote/Setup.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/ai/Catalog.tsx": ["openUrl("],
   "apps/ui/src/pages/settings/voice/Model.tsx": ["openUrl("],
   "apps/ui/src/pages/task/MarkdownText.tsx": ["openUrl("],

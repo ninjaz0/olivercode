@@ -10,6 +10,9 @@ import { instanceFactory } from "../../agents/src/vendors/instance.ts";
 import { fixture, gitPath, temporary } from "./fixture.ts";
 import { processState } from "./process-state.ts";
 
+// Finding the owner of a port starts PowerShell, which a busy hosted machine does slowly.
+const patience = process.platform === "win32" ? 3 : 1;
+
 async function setup(t: TestContext, scenario: string) {
   const temp = temporary(t);
   const factory = instanceFactory(
@@ -33,11 +36,11 @@ async function setup(t: TestContext, scenario: string) {
   const command = async () => (await f.conversation()).task.backgroundCommands?.[0];
   const waiting = () =>
     t.waitFor(async () => assert.ok((await f.conversation()).task.waitingForCommand), {
-      timeout: 11000,
+      timeout: 11000 * patience,
     });
   const ready = async () => {
     await t.waitFor(async () => assert.equal((await f.conversation()).task.state, "completed"), {
-      timeout: 12500,
+      timeout: 12500 * patience,
     });
     return f.conversation();
   };

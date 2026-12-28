@@ -110,12 +110,18 @@ export function fixture(t: TestContext) {
     devices.decide({ requestId: result.request.requestId, allow: true, permissions });
     return c;
   }
-  t.after(() => {
+  // Windows cannot delete a file that is still open, so whatever uses the folder closes first.
+  const closers: (() => unknown)[] = [];
+  t.after(async () => {
+    for (const close of closers.reverse()) await close();
     devices.clear();
     if (devices.db.isOpen) devices.db.close();
-    rmSync(dir, { force: true, recursive: true });
+    rmSync(dir, { force: true, recursive: true, maxRetries: 5, retryDelay: 100 });
   });
   return {
+    defer: (close: () => unknown) => {
+      closers.push(close);
+    },
     backend,
     task,
     approval,

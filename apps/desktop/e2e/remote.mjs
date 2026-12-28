@@ -1,12 +1,13 @@
 // After building the UI, run node apps/desktop/e2e/remote.mjs [chrome] against the browser fixture.
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "@playwright/test";
 import { preview } from "vite";
 
 const root = join(import.meta.dirname, "../../..");
-const dir = join(root, "design/shots/线25");
+const dir = process.env.OLIVERCODE_SCREENSHOTS ?? join(tmpdir(), "olivercode-remote-shots");
 await mkdir(dir, { recursive: true });
 const server = await preview({
   root: join(root, "apps/ui"),
@@ -40,9 +41,11 @@ try {
   const enable = toggle("允许设备连接");
   await enable.waitFor();
   assert.equal(await enable.getAttribute("aria-checked"), "false");
-  assert.equal(await button("连手机").count(), 0);
+  assert.equal(await button("连手机").count(), 1);
   await shot("01-关闭-浅色宽屏");
   await enable.click();
+  await page.locator(".remote-more summary").click();
+  await toggle("用自己的域名和 HTTPS 证书").click();
   await page.getByPlaceholder("指向所选地址的域名").fill("home.example.invalid");
   await shot("02-家庭网卡");
   await button("出门也能用").click();
@@ -71,6 +74,7 @@ try {
   await button("停止连接").click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await enable.click();
+  await page.getByText("高级", { exact: true }).click();
   await button("仅本机测试").click();
   await button("开启连接").click();
   await button("仅供本机测试").click();
@@ -97,8 +101,52 @@ try {
   await page.locator(".settings-search input").fill("Tailscale");
   await page.locator(".settings-main button.sr").filter({ hasText: "手机和其他电脑" }).click();
   await enable.waitFor();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const scene = async (extra = "") => {
+    await page.goto(`${origin}?scene=s_remote&theme=light&still&${extra}`);
+    await button("连手机").click();
+  };
+  await scene();
+  await button("确认并显示二维码").waitFor();
+  assert.equal(await page.getByPlaceholder("指向所选地址的域名").count(), 0);
+  await shot("11-家里的网");
+  await button("确认并显示二维码").click();
+  await page.getByText("用手机扫一扫").waitFor();
+  await button("连不上？").click();
+  await page.getByText(/客户端隔离/).waitFor();
+  await shot("12-连不上");
+  await button("好").click();
+  await enable.click();
+  await button("停止连接").click();
+  await button("连手机").click();
+  await page.getByText("用手机扫一扫").waitFor();
+  await scene("trustedHome&changedNetwork");
+  await button("好").click();
+  await button("检测").click();
+  await page.locator(".remote-feedback").filter({ hasText: "网络已变更" }).waitFor();
+  await shot("13-换了网");
+  await scene("publicHome");
+  await button("这是我家的网，照样开").waitFor();
+  await shot("14-Windows公用网络确认");
+  await button("这是我家的网，照样开").click();
+  await page.getByText("用手机扫一扫").waitFor();
+  await scene("noTail");
+  await button("出门也能用").click();
+  await button("查看配置").click();
+  await button("打开 Tailscale 官网").waitFor();
+  await shot("15-私网安装说明");
+  await page.setViewportSize({ width: 1120, height: 660 });
+  await page.clock.install();
+  await scene("trustedHome&visited");
+  await button("连不上？").click();
+  await page.getByText(/有设备打开过网页/).waitFor();
+  const qr = page.locator(".remote-qr svg path").last();
+  const old = await qr.getAttribute("d");
+  await page.clock.fastForward(301000);
+  await page.getByText("用手机扫一扫").waitFor();
+  assert.ok(old && old !== (await qr.getAttribute("d")));
   assert.deepEqual(errors, []);
-  console.log("手机配对、权限收窄、检测、断开、设置搜索及三种宽度均通过");
+  console.log("首次确认、再次扫码、到期换码、换网、私网安装、排障、授权、撤销和设置搜索均通过");
 } finally {
   await browser?.close();
   await server.close();

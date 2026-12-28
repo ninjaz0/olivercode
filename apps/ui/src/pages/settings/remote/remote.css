@@ -101,3 +101,45 @@
 .remote-qr .btn.sm {
   margin-top: 10px;
 }
+
+.remote-sheet .remote-more {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.remote-sheet .remote-more summary {
+  cursor: pointer;
+  color: var(--ink2);
+  font-size: 13px;
+}
+.remote-sheet .remote-more[open] summary {
+  margin-bottom: 12px;
+}
+.remote-sheet .remote-more ol,
+.remote-advice {
+  padding: 0 0 0 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink2);
+  text-align: left;
+}
+.remote-sheet li + li,
+.remote-advice li + li {
+  margin-top: 6px;
+}
+.remote-host .remote-advice {
+  padding: 0 24px 16px 36px;
+}
+.remote-sheet .remote-check {
+  border-radius: 12px;
+  background: var(--bg2);
+  padding: 12px 14px;
+  margin-top: 10px;
+  font-size: 13px;
+  text-align: left;
+}
+.remote-qr .remote-advice {
+  margin: 8px 0 0;
+}
+.remote-sheet div.remote-advice {
+  padding-left: 0;
+}

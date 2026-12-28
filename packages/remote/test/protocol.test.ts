@@ -74,7 +74,7 @@ test("协议、能力、主机、签名、随机挑战和桌面私有入口", as
   );
   let wire: RemoteWire | undefined;
   const c = await f.pair(undefined, async (message) => {
-    wire = message;
+    if (message.type === "call") wire = message;
     return f.send(message);
   });
   await c.request({ type: "tasks" });
@@ -162,7 +162,7 @@ test("断线只查回执，重启后仍可查，重复同意只生效一次", as
   );
   f.devices.db.close();
   const reopened = new Devices(f.file, () => {});
-  t.after(() => reopened.db.close());
+  f.defer(() => reopened.db.close());
   handler = protocol(reopened, f.backend);
   assert.equal(((await c.request(query)) as { status: string }).status, "done");
   assert.equal(((await c.request(approve)) as { status: string }).status, "done");

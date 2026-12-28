@@ -40,7 +40,7 @@ async function setup(t: TestContext, machine?: Machine) {
     intervalMs: 20,
   });
   const h = server.handlers;
-  t.after(() => server.close());
+  f.defer(() => server.close());
   const socket = await port();
   await socket.close();
   const config = { mode: "local", port: socket.port } as const;
@@ -220,12 +220,12 @@ test("用假组网程序验证只撤自己的前台会话、退出私网时停�
       return child;
     },
   };
-  const { h, config, server } = await setup(t, machine);
+  const { h, config, server, f } = await setup(t, machine);
   const notices: string[] = [];
   server.subscribe(({ stopped }) => {
     if (stopped) notices.push(stopped);
   });
-  t.after(async () => {
+  f.defer(async () => {
     for (const child of children) await child.close();
   });
   const p = await h.plan({ ...config, mode: "tailscale" });
@@ -280,8 +280,8 @@ test("组网程序卡在等待映射时退出，立刻结束自己的前台子�
       return child;
     },
   };
-  const { h, config, server } = await setup(t, machine);
-  t.after(async () => {
+  const { h, config, server, f } = await setup(t, machine);
+  f.defer(async () => {
     await child?.close();
   });
   const p = await h.plan({ ...config, mode: "tailscale" });

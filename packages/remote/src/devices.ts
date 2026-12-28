@@ -8,6 +8,8 @@ import {
 } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import {
+  homeFingerprint,
+  homeSecret,
   PAIR_LIFETIME,
   type PairRequest,
   REMOTE_PROTOCOL,
@@ -19,6 +21,7 @@ import {
   type RemoteWire,
   remoteProof,
   ServiceError,
+  verifyHomeProof,
 } from "@olivercode/contracts";
 
 export const maxBytes = 1024 * 1024;
@@ -62,6 +65,8 @@ export class Devices {
     this.db = db;
     db.exec(`PRAGMA synchronous=FULL;
       CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS home_identity (id INTEGER PRIMARY KEY, secret BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS home_networks (id TEXT PRIMARY KEY, profile TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS devices (id TEXT PRIMARY KEY, fingerprint TEXT UNIQUE NOT NULL, body TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, device TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE, task TEXT NOT NULL, permission TEXT NOT NULL, digest TEXT NOT NULL, failed TEXT);`);
     const existing = db.prepare("SELECT body FROM profile WHERE id=1").get();
@@ -69,6 +74,21 @@ export class Devices {
       ? identity.parse(JSON.parse(String(existing.body)))
       : { hostId: randomUUID(), name: "这台电脑", icon: "desktop" };
     if (!existing) this.rename(this.profile);
+  }
+  homeIdentity() {
+    const row = this.db.prepare("SELECT secret FROM home_identity WHERE id=1").get();
+    if (row?.secret instanceof Uint8Array) return row.secret;
+    const secret = homeSecret();
+    this.db.prepare("INSERT INTO home_identity VALUES(1,?)").run(secret);
+    return secret;
+  }
+  trustedNetwork(id: string, profile: string) {
+    return (
+      this.db.prepare("SELECT profile FROM home_networks WHERE id=?").get(id)?.profile === profile
+    );
+  }
+  trustNetwork(id: string, profile: string) {
+    this.db.prepare("INSERT OR REPLACE INTO home_networks VALUES (?,?)").run(id, profile);
   }
   rename(input: Input<"rename">) {
     const profile = identity.parse({ ...input, hostId: this.profile.hostId });
@@ -93,12 +113,14 @@ export class Devices {
     if (this.now() - grant.lastUsed < inactivity) return grant;
     this.revoke(grant.deviceId);
   }
-  issue(origin: string) {
+  issue(origin: string, home = false) {
+    this.pending();
     this.cancel();
     const code = token();
     const expiresAt = this.now() + PAIR_LIFETIME;
     this.invite = { hash: digest(code), expiresAt };
-    return { url: `${origin}/#pair=${this.profile.hostId}.${code}`, expiresAt };
+    const pin = home ? `.${homeFingerprint(this.homeIdentity())}` : "";
+    return { url: `${origin}/#pair=${this.profile.hostId}.${code}${pin}`, expiresAt };
   }
   cancel() {
     if (this.invite?.claim) this.refused = { key: this.invite.claim.key, reason: "denied" };
@@ -242,6 +264,11 @@ export class Devices {
     this.challenges.delete(challenge);
     if (!ticket || ticket.expires <= this.now()) deny("challenge_expired");
     try {
+      if (publicKey.startsWith("ed25519:")) {
+        if (!verifyHomeProof(publicKey, signature, remoteProof(hostId, challenge, payload)))
+          deny("invalid_proof");
+        return { fingerprint: digest(publicKey), features: ticket.features };
+      }
       const der = Buffer.from(publicKey, "base64");
       const key = createPublicKey({ key: der, format: "der", type: "spki" });
       if (

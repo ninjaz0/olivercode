@@ -1,9 +1,10 @@
 // Minimal pairing and task list when building the host without the full phone workspace.
 import {
+  parseRemoteInvite,
   REMOTE_PATH,
+  type RemoteKeys,
   type RemoteReply,
   type RemoteTransport,
-  RemoteWelcome,
   remoteClient,
   remoteKey,
 } from "@olivercode/contracts";
@@ -19,14 +20,7 @@ const send: RemoteTransport = async (message) => {
     mode: "same-origin",
     redirect: "error",
   });
-  const reply: unknown = await result.json();
-  if (message.type === "hello") {
-    const welcome = RemoteWelcome.safeParse(reply);
-    const warning = document.querySelector("aside");
-    if (welcome.success && warning)
-      warning.hidden = Math.abs(Date.now() - welcome.data.now) <= 300000;
-  }
-  return reply;
+  return result.json();
 };
 function add(tag: string, text: string, parent: HTMLElement = main) {
   const node = document.createElement(tag);
@@ -60,7 +54,7 @@ function request<T>(req: IDBRequest<T>) {
 }
 const wait = () => new Promise<void>((resolve) => setTimeout(resolve, 1200));
 
-type Device = { keys: CryptoKeyPair; hostId: string };
+type Device = { keys: RemoteKeys; hostId: string };
 async function storage() {
   const dbRequest = indexedDB.open("oc-host", 1);
   dbRequest.onupgradeneeded = () => dbRequest.result.createObjectStore("devices");
@@ -71,29 +65,31 @@ async function storage() {
   return { store, current, pending };
 }
 async function open() {
-  let fragment = location.hash.slice(1);
+  let invite = parseRemoteInvite(location.hash);
   history.replaceState(null, "", "/");
   const saved = await storage().catch(() => undefined);
-  if (!saved || !crypto.subtle) {
+  if (!saved) {
     retry("无法读取设备钥匙。请解锁设备，检查浏览器的安全连接和站点存储，再扫码。");
     return;
   }
   const { store, current, pending } = saved;
   let device = pending ?? current;
   let pairing = !!pending;
-  let match = /^pair=([a-f0-9-]{36})\.([\w-]{43})$/.exec(fragment);
-  if (match?.[1] && match[2]) {
-    const hostId = match[1];
-    const keys = await remoteKey();
+  if (invite) {
+    const { hostId, fingerprint } = invite;
+    if (!fingerprint && !crypto.subtle) {
+      main.textContent = "缺少电脑的身份信息，请用手机重新扫码。";
+      return;
+    }
+    const keys = await remoteKey(fingerprint);
     const client = remoteClient(send, keys, hostId);
     const response = await client.request({
       type: "pair",
       kind: "phone",
       name: /iPhone/.test(navigator.userAgent) ? "iPhone" : "手机浏览器",
-      code: match[2],
+      code: invite.code,
     });
-    match = null;
-    fragment = "";
+    invite = undefined;
     if (response.type !== "pair") {
       main.textContent = explain(response, "配对码已失效，请在电脑上换一张二维码。");
       return;
@@ -110,6 +106,13 @@ async function open() {
     return;
   }
   const client = remoteClient(send, device.keys, device.hostId);
+  const hello = await client.hello();
+  if (hello.type === "error") {
+    main.textContent = explain(hello, "无法确认这台电脑，请重新扫码。");
+    return;
+  }
+  const warning = document.querySelector("aside");
+  if (warning) warning.hidden = Math.abs(Date.now() - hello.now) <= 300000;
   let session = await client.request({ type: "session" });
   while (session.type === "error" && session.code === "pending") {
     await wait();

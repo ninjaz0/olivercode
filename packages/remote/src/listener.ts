@@ -8,8 +8,9 @@ import {
 } from "node:http";
 import { request as httpsRequest, createServer as httpsServer } from "node:https";
 import { extname, join } from "node:path";
-import { REMOTE_PATH, type RemoteReply } from "@olivercode/contracts";
+import { type HomeReply, REMOTE_PATH, type RemoteReply } from "@olivercode/contracts";
 import { maxBytes } from "./devices.ts";
+import { encryptedHost, type HomeIdentity } from "./home.ts";
 import { failure, type Prepared } from "./routes.ts";
 
 const mime: Record<string, string> = {
@@ -63,7 +64,7 @@ function limit() {
     return n <= 300;
   };
 }
-function reply(res: ServerResponse, code: number, body: RemoteReply) {
+function reply(res: ServerResponse, code: number, body: RemoteReply | HomeReply) {
   if (res.destroyed) return;
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
@@ -75,9 +76,14 @@ export async function listen(
   webDir: string,
   dispatch: (input: unknown, controller: AbortController) => Promise<RemoteReply>,
   seen: () => void,
+  identity?: HomeIdentity,
 ) {
   const files = await assets(webDir);
   const origin = new URL(route.origin);
+  if (origin.protocol === "http:" && !identity && route.address !== "127.0.0.1")
+    failure("missing_identity");
+  const receive = identity ? encryptedHost(identity, dispatch) : dispatch;
+  const wireLimit = identity ? Math.ceil(((maxBytes + 16) * 4) / 3) + 256 : maxBytes;
   const accept = limit();
   const probe = `/ready/${randomUUID()}`;
   let active = false;
@@ -139,12 +145,12 @@ export async function listen(
       res.setHeader("Connection", "close");
       reply(res, 413, { type: "error", code: "too_large" });
     }
-    if (Number(headers["content-length"]) > maxBytes) return tooLarge();
+    if (Number(headers["content-length"]) > wireLimit) return tooLarge();
     let size = 0;
     const chunks: Buffer[] = [];
     for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       size += chunk.length;
-      if (size > maxBytes) return tooLarge();
+      if (size > wireLimit) return tooLarge();
       chunks.push(chunk);
     }
     if (!active || signal.aborted) return;
@@ -154,7 +160,7 @@ export async function listen(
     } catch {
       return reply(res, 400, { type: "error", code: "invalid" });
     }
-    const result = await dispatch(raw, controller);
+    const result = await receive(raw, controller);
     if (active && !signal.aborted) reply(res, 200, result);
   }
   function serve(req: IncomingMessage, res: ServerResponse) {

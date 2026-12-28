@@ -2025,10 +2025,12 @@ test("连接底座：真窗口回环配对、同意模拟写入、查回执、�
   const address = probe.address();
   await new Promise<void>((resolve) => probe.close(() => resolve()));
   if (!address || typeof address === "string") throw new Error("no_loopback");
-  await enable.click();
-  await button("仅本机测试").click();
-  await page.getByLabel("本机端口").fill(String(address.port));
-  await button("开启连接").click();
+  // Avoid asking the host OS for real gateway information in the network selector.
+  await page.evaluate(async (port) => {
+    const remote = window.olivercode.remote;
+    const { planId } = await remote.plan({ mode: "local", port });
+    await remote.enable({ planId });
+  }, address.port);
   await expect(enable).toHaveAttribute("aria-checked", "true");
   const invite = await page.evaluate(() => window.olivercode.remote.invite({}));
   const { origin, hash } = new URL(invite.url);

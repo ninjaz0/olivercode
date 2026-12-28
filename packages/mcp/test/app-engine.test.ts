@@ -756,7 +756,7 @@ test("项目核对中停用 AI 后不能继续改模型", async (t) => {
   );
   await f.create("切换到高强度");
   await f.wait("awaiting_approval");
-  settings.projectAllowedAgents = { [realpathSync(f.projectDir)]: [] };
+  settings.projectAllowedAgents = { [realpathSync.native(f.projectDir)]: [] };
   await f.approve();
   const { task } = await f.wait("completed");
   assert.equal(task.settings.effort, undefined);

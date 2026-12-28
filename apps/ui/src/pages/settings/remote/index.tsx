@@ -19,7 +19,7 @@ import {
 import { Sheet, useToast } from "../../../kit/overlay.tsx";
 import { Confirm } from "../Confirm.tsx";
 import { useAction } from "../useAction.ts";
-import { Permissions, QR } from "./Pair.tsx";
+import { CheckResult, checkText, Permissions, QR } from "./Pair.tsx";
 import { type Dialog, Setup } from "./Setup.tsx";
 import { errors, machines, routes, scopes, w } from "./text.ts";
 import "./remote.css";
@@ -29,6 +29,7 @@ type Result<K extends Exclude<keyof AppClient["remote"], "subscribe">> = Awaited
 >;
 type Modal =
   | "setup"
+  | "quick"
   | "rename"
   | "stop"
   | { invite: Result<"invite"> }
@@ -87,7 +88,6 @@ export function RemoteSettings() {
     if (!pending) return;
     const timer = window.setTimeout(
       () => {
-        setModal(undefined);
         void read();
       },
       Math.max(0, pending.expiresAt - Date.now() + 100),
@@ -95,6 +95,9 @@ export function RemoteSettings() {
     return () => clearTimeout(timer);
   }, [read, pending]);
   const inviting = typeof modal === "object" && "invite" in modal;
+  useEffect(() => {
+    if (inviting && state?.problem && !running) setModal(undefined);
+  }, [inviting, state?.problem, running]);
   useEffect(() => {
     if (inviting)
       return () => {
@@ -117,8 +120,11 @@ export function RemoteSettings() {
       await read();
     });
   }
+  async function showCode() {
+    open({ invite: await remote.invite({}) });
+  }
   function invite() {
-    run(async () => open({ invite: await remote.invite({}) }));
+    run(showCode);
   }
   function copy(value: string) {
     void navigator.clipboard.writeText(value).then(
@@ -140,14 +146,7 @@ export function RemoteSettings() {
     );
   const { route, origin, devices } = state;
   const dialog = { busy, problem, close, run };
-  const description =
-    test?.stage === "local"
-      ? w.localHint
-      : test?.stage === "reached"
-        ? w.reached
-        : test?.stage === "listening"
-          ? w.listening
-          : (test && errors[test.stage]) || w.checkOff;
+  const description = test ? (checkText[test.stage] ?? errors[test.stage] ?? w.checkOff) : "";
   const removing = typeof modal === "object" && "remove" in modal ? modal.remove : undefined;
   return (
     <div className="remote-host">
@@ -189,6 +188,12 @@ export function RemoteSettings() {
           </span>
           <span className="v">
             {busy && <Spinner />}
+            {!route && (
+              <Button size="sm" kind="primary" disabled={busy} onClick={() => open("quick")}>
+                <Icon name="phone" size="s" />
+                {w.pair}
+              </Button>
+            )}
             <Toggle
               checked={!!route}
               label={w.enable}
@@ -240,6 +245,7 @@ export function RemoteSettings() {
                 </Button>
               </span>
             </div>
+            {test && <CheckResult stage={test.stage} mode={route.mode} />}
           </>
         )}
       </div>
@@ -286,8 +292,8 @@ export function RemoteSettings() {
       )}
       {pending ? (
         <Permissions key={pending.requestId} {...dialog} request={pending} />
-      ) : modal === "setup" ? (
-        <Setup {...dialog} />
+      ) : modal === "setup" || modal === "quick" ? (
+        <Setup {...dialog} quick={modal === "quick"} showCode={showCode} />
       ) : modal === "rename" ? (
         <Rename state={state} {...dialog} />
       ) : route && inviting ? (
@@ -295,7 +301,7 @@ export function RemoteSettings() {
           {...dialog}
           key={modal.invite.expiresAt}
           invite={modal.invite}
-          local={route.mode === "local"}
+          mode={route.mode}
           refresh={invite}
         />
       ) : typeof modal === "object" && "edit" in modal ? (

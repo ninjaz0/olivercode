@@ -1,5 +1,8 @@
 import { useState } from "react";
 import acp from "../../../../../../packages/agents/node_modules/@agentclientprotocol/sdk/LICENSE?raw";
+import ciphers from "../../../../../../packages/contracts/node_modules/@noble/ciphers/LICENSE?raw";
+import curves from "../../../../../../packages/contracts/node_modules/@noble/curves/LICENSE?raw";
+import hashes from "../../../../../../packages/contracts/node_modules/@noble/hashes/LICENSE?raw";
 import zod from "../../../../../../packages/contracts/node_modules/zod/LICENSE?raw";
 import iconv from "../../../../../../packages/files/node_modules/iconv-lite/LICENSE?raw";
 import ignore from "../../../../../../packages/snapshots/node_modules/ignore/LICENSE-MIT?raw";
@@ -34,6 +37,9 @@ import "./health.css";
 
 const licenses = [
   ["react", "MIT", react],
+  ["@noble/ciphers", "MIT", ciphers],
+  ["@noble/curves", "MIT", curves],
+  ["@noble/hashes", "MIT", hashes],
   // The package points to src/third-party/qrcodegen, omitted from the distribution.
   // Its shipped module credits Project Nayuki under the standard MIT terms.
   [
