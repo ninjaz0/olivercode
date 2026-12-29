@@ -30,6 +30,7 @@ import { vaultsMock } from "./vaults.ts";
 
 export function sceneRoute(scene: string, mac = false): Route | undefined {
   if (scene === "pair") return { page: "settings", section: "remote" };
+  if (scene === "tdev") return { page: "task", taskId: "done", panel: "devices" };
   if (scene === "tpr" || scene === "prcommit")
     return { page: "task", taskId: "done", panel: scene === "tpr" ? "pr" : undefined };
   if (["pr", "prcode", "prck", "prmg", "prgd"].includes(scene))

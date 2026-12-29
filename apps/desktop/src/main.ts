@@ -32,6 +32,7 @@ import { flag } from "../../host/src/service.ts";
 import { prepareAppearance, windowColors } from "./appearance.ts";
 import { attachBridge } from "./bridge.ts";
 import { appDirectory, devDirectory, runtime } from "./config.ts";
+import { desktopDevices } from "./devices.ts";
 import { Host } from "./host.ts";
 import { createModeSwitch, readRealAI, rememberMode } from "./modes.ts";
 import { networkService } from "./network/index.ts";
@@ -326,6 +327,28 @@ async function start() {
     },
   });
   attachKeys(win.webContents);
+  const devices = desktopDevices({
+    settings: () => settings.devices,
+    notify: (taskId) => shell({ type: "device", taskId }),
+    async confirm(info, signal, app) {
+      if (!accepting || locked || !win.isVisible() || win.isMinimized()) return "cancel";
+      const { response } = await prompt({
+        type: "question",
+        signal,
+        noLink: true,
+        defaultId: 0,
+        cancelId: 0,
+        message: app ? `允许 AI 操作真机「${info.name}」？` : `连接安卓真机「${info.name}」？`,
+        detail: app
+          ? `仅限这次连接的当前任务和前台应用 ${app}。AI 可看截图、读屏标签和报错并操作应用，画面可能包含私人通知。切换应用或接手将停止控制。`
+          : "手机画面可能包含私人通知。允许电脑操作后可点按和输入，AI 仍需单独允许。",
+        buttons: app ? ["取消", "允许本次连接"] : ["取消", "只看画面", "允许我操作"],
+      });
+      if (signal.aborted || !accepting || locked || !win.isVisible() || response === 0)
+        return "cancel";
+      return response === 1 && !app ? "view" : "allow";
+    },
+  });
   const preview = createPreview(
     win,
     (state) => shell({ type: "preview", state }),
@@ -349,9 +372,17 @@ async function start() {
     },
   });
   const host = new Host(config(false), {
-    browser: preview.browser,
+    browser: {
+      ...preview.browser,
+      device: devices.call,
+      revoke(taskId, turnId) {
+        preview.browser.revoke(taskId, turnId);
+        devices.revoke(taskId, turnId);
+      },
+    },
     ready(snapshot) {
       preview.ready(host.realAI, snapshot.tasks);
+      devices.ready(snapshot.tasks);
       preview.settings(snapshot.settings);
       settings = snapshot.settings;
       applyLocal();
@@ -365,6 +396,8 @@ async function start() {
       if (push.service === "settings") {
         settings = SettingsApi.events.parse(push.event).settings;
         preview.settings(settings);
+        if (!settings.devices.enabled) devices.reset();
+        else if (!settings.devices.agent) devices.revoke();
         applyLocal();
         if (!settings.titleStatus && !win.isDestroyed()) win.setTitle(text.app);
         system.refresh();
@@ -380,8 +413,12 @@ async function start() {
         if (event.type === "task_deleted") {
           bridge.voice.deleted(event.taskId);
           preview.deleted(event.taskId);
+          devices.deleted(event.taskId);
         }
-        if (event.type === "task") preview.task(event.task);
+        if (event.type === "task") {
+          preview.task(event.task);
+          devices.task(event.task);
+        }
         system.update(event);
       }
       publish(push);
@@ -394,6 +431,7 @@ async function start() {
     },
     crashed() {
       preview.take();
+      devices.reset();
       accepting = false;
       system.pause();
       recovery.crashed();
@@ -407,6 +445,7 @@ async function start() {
   powerMonitor.on("lock-screen", () => {
     locked = true;
     preview.lock(true);
+    devices.reset();
     reportPower();
   });
   powerMonitor.on("unlock-screen", () => {
@@ -520,6 +559,7 @@ async function start() {
   async function finish(switching: Promise<void>) {
     keys.reset();
     children.destroy();
+    devices.reset();
     const previews = preview.close();
     // modes.close() has synchronously barred any new launch. Do not wait
     // for an in-progress start() to become ready before sending close.
@@ -619,6 +659,7 @@ async function start() {
   win.webContents.on("render-process-gone", () => {
     void log.write("renderer_failed");
     preview.close();
+    devices.reset();
     void quitFlow.lost();
     dirty = false;
     quitSheet = false;
@@ -661,6 +702,7 @@ async function start() {
       accepting = false;
       replacing = true;
       preview.close();
+      devices.reset();
       system.load([]);
       await host.close();
     },
@@ -697,6 +739,7 @@ async function start() {
     host,
     system,
     preview,
+    devices,
     log,
     dataDir,
     settings: () => settings,

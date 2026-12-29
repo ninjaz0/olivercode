@@ -16,7 +16,17 @@ const fields = {
   row: ["agent", "title", "time", "status", "pull", "project"],
   cards: ["steps", "changes", "helpers", "terminal"],
   entries: ["auto", "usage", "pr", "issues", "board", "tools"],
-  hiddenPanels: ["changes", "web", "files", "terminal", "side", "helpers", "pr", "issues"],
+  hiddenPanels: [
+    "changes",
+    "web",
+    "files",
+    "terminal",
+    "side",
+    "helpers",
+    "pr",
+    "issues",
+    "devices",
+  ],
   proactive: ["helpers", "pr", "changes"],
   inMain: ["side", "helpers"],
 } as const;

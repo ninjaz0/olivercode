@@ -71,6 +71,7 @@ interface Options {
   host: Host;
   system: ReturnType<typeof createSystem>;
   preview: ReturnType<typeof createPreview>;
+  devices: ReturnType<typeof import("@olivercode/devices").createDevices>;
   log: LocalLog;
   settings(): AppSettings;
   setRealAI(enabled: boolean): Promise<void>;
@@ -361,6 +362,7 @@ export function attachBridge(options: Options) {
       }
     },
     ...preview.handlers,
+    ...options.devices.handlers,
     ...visuals,
     async previewRecordFinish(ticket) {
       const result = await preview.handlers.previewRecordFinish(ticket);
@@ -927,6 +929,7 @@ export function attachBridge(options: Options) {
     saves.clear();
     preview.layer(true);
     preview.close();
+    options.devices.reset();
   });
   // No outstanding picker, native prompt, or validated call may carry a
   // grant from this document over to the replacement worker.

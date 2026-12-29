@@ -87,7 +87,7 @@ export async function initWindows(client: AppClient) {
   redirect((next: Route) => {
     if (
       next.page === "task" &&
-      next.panel === "web" &&
+      (next.panel === "web" || next.panel === "devices") &&
       (next.taskId === owner || ids.has(next.taskId))
     ) {
       void returnHere(next.taskId, next);

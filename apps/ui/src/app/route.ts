@@ -2,7 +2,8 @@
 import type { ForgeRepo, IssueRef } from "@olivercode/contracts";
 import { useSyncExternalStore } from "react";
 
-export type Panel = "changes" | "web" | "files" | "terminal" | "side" | "helpers" | "pr" | "issues";
+export type Panel =
+  "changes" | "web" | "files" | "terminal" | "side" | "helpers" | "pr" | "issues" | "devices";
 export type FilePosition = { line: number; column: number };
 export type Route =
   | {

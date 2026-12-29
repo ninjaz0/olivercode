@@ -1,11 +1,11 @@
-import { BrowserReply, BrowserRequest, ServiceError } from "@olivercode/contracts";
+import { BrowserReply, BrowserRequest, DeviceRequest, ServiceError } from "@olivercode/contracts";
 import { z } from "zod";
 
 // Private worker messages. No preload channel for a tool request or result.
 export const WebCall = z.strictObject({
   type: z.literal("webCall"),
   id: z.uuid(),
-  request: BrowserRequest,
+  request: z.union([BrowserRequest, DeviceRequest]),
 });
 export const WebStop = z.strictObject({
   type: z.literal("webStop"),
@@ -31,6 +31,7 @@ export const PictureResult = z.strictObject({
   data: z.string().optional(),
 });
 export interface BrowserBridge {
+  device?(request: DeviceRequest, signal: AbortSignal): Promise<BrowserReply>;
   picture?: (
     request: z.infer<typeof PictureCall>["request"],
     signal: AbortSignal,
@@ -48,7 +49,7 @@ export function webClient(
   function revoke(taskId: string, turnId: string) {
     send({ type: "webStop", taskId, turnId });
   }
-  async function call(request: BrowserRequest, signal: AbortSignal) {
+  async function call(request: BrowserRequest | DeviceRequest, signal: AbortSignal) {
     const stop = AbortSignal.any([signal, closing, AbortSignal.timeout(660_000)]);
     stop.throwIfAborted();
     if (pending.size >= 8) throw new ServiceError("busy");
@@ -91,7 +92,7 @@ export function webClient(
     });
   };
   return {
-    bridge: { call, revoke, picture },
+    bridge: { call, revoke, picture, device: call },
     picture: ({ id, data }: z.infer<typeof PictureResult>) => pictures.get(id)?.(data),
     receive: ({ id, reply }: z.infer<typeof WebResult>) => pending.get(id)?.(reply),
   };

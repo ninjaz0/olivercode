@@ -27,6 +27,7 @@ export const navigation: { group: string; items: [Section, IconName][] }[] = [
       ["proj", "folder"],
       ["git", "merge"],
       ["web", "web"],
+      ["dev", "phone"],
     ],
   },
   {

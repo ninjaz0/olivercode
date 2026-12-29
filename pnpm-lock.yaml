@@ -49,6 +49,9 @@ importers:
       '@olivercode/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@olivercode/devices':
+        specifier: workspace:*
+        version: link:../../packages/devices
       '@olivercode/engine':
         specifier: workspace:*
         version: link:../../packages/engine
@@ -319,6 +322,12 @@ importers:
       zod:
         specifier: 4.6.7
         version: 4.6.7
+
+  packages/devices:
+    dependencies:
+      '@olivercode/contracts':
+        specifier: workspace:*
+        version: link:../contracts
 
   packages/engine:
     dependencies:

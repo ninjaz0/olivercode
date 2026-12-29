@@ -69,7 +69,7 @@ export function taskWindows(opts: Options) {
       if (parent) route = { ...route, taskId: parent, panel: "side" };
     }
     const owner = route.page === "task" ? owners.get(route.taskId) : undefined;
-    if (owner && route.page === "task" && route.panel !== "web") {
+    if (owner && route.page === "task" && route.panel !== "web" && route.panel !== "devices") {
       if (owner.ready) focus(owner.win);
       // Focusing an existing window must leave its terminal or file tab intact.
       if (Object.keys(route).every((key) => key === "page" || key === "taskId")) return;
@@ -175,7 +175,10 @@ export function taskWindows(opts: Options) {
         scope: new Scope(taskId, tasks, sessions),
         ready: false,
         route:
-          route?.page === "task" && route.taskId === taskId && route.panel !== "web"
+          route?.page === "task" &&
+          route.taskId === taskId &&
+          route.panel !== "web" &&
+          route.panel !== "devices"
             ? route
             : { page: "task", taskId },
       };

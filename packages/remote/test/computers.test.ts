@@ -363,7 +363,7 @@ test("跨机清单跳过未取回的 LFS 指针、依赖、设备名和嵌套 Gi
     join(data, "尚未下载.dat"),
     `version https://git-lfs.github.com/spec/v1\noid sha256:${"0".repeat(64)}\nsize 43523\n`,
   );
-  const result = await inventory(realpathSync(root), new AbortController().signal);
+  const result = await inventory(realpathSync.native(root), new AbortController().signal);
   assert.ok(result.skipped.includes("带空格的中文目录/尚未下载.dat"));
   assert.deepEqual(
     result.files.map((f) => f.path),

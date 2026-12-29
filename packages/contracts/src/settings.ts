@@ -3,6 +3,7 @@ import { z } from "zod";
 import { Appearance, KeyMap, Sounds } from "./appearance.ts";
 import { BrowserAccess, BrowserSettings } from "./browser.ts";
 import { CaptureSettings } from "./capture.ts";
+import { DeviceSettings } from "./devices.ts";
 import { HealthSettings } from "./health.ts";
 import {
   CopyCleanup,
@@ -122,7 +123,9 @@ export const Organizer = z.object({
   multiline: z.boolean().default(true),
   width: z.int().min(245).max(440).optional(),
   hiddenPanels: z
-    .array(z.enum(["changes", "files", "web", "terminal", "side", "helpers", "pr", "issues"]))
+    .array(
+      z.enum(["changes", "files", "web", "terminal", "side", "helpers", "pr", "issues", "devices"]),
+    )
     .default([]),
   proactive: z.array(z.enum(["helpers", "pr", "changes"])).default([]),
   inMain: z.array(z.enum(["helpers", "side"])).default([]),
@@ -135,6 +138,7 @@ export type Organizer = z.infer<typeof Organizer>;
 export const AppSettings = z.object({
   organizer: Organizer.optional(),
   browser: BrowserSettings.prefault({}),
+  devices: DeviceSettings.prefault({}),
   browserAccess: BrowserAccess.default("ask"),
   git: GitPreferences.optional(),
   gitAuthor: z.strictObject({ name: id.max(200), email: id.max(320) }).optional(),

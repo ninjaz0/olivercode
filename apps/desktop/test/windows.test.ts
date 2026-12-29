@@ -86,7 +86,7 @@ test("独立窗口只操作当前任务的密钥、浏览器和工具，不能�
       service === "secrets"
         ? ["submit", "decline"]
         : service === "shell"
-          ? ["previewAnswer", "previewPending"]
+          ? ["previewAnswer", "previewPending", "deviceAnswer", "devicePending", "deviceSessions"]
           : ["showApp"];
     for (const method of methods) {
       assert.ok(await scope.call({ service, method, input: { taskId: "a" } }, run));

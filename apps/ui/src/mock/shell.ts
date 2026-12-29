@@ -8,6 +8,7 @@ import {
 import { t } from "../pages/task/text.ts";
 import { browserMock } from "./browser.ts";
 import { captureMock } from "./capture.ts";
+import { devicesMock } from "./devices.ts";
 import { missing } from "./missing.ts";
 
 // "?realai=0" or "?realai=1" shows the switch of the installed app.
@@ -16,9 +17,22 @@ export const shellMock = (openLoginLink?: (url: string) => boolean): AppClient["
   let installed = false;
   let links = false,
     consumed = false;
+  const web = browserMock();
+  const listeners = new Set<Parameters<AppClient["shell"]["subscribe"]>[0]>();
   return missing<AppClient["shell"]>("shell", {
-    ...browserMock(),
+    ...web,
+    ...devicesMock((taskId) => {
+      for (const listener of listeners) listener({ type: "device", taskId });
+    }),
     ...captureMock(),
+    subscribe(fn) {
+      const off = web.subscribe(fn);
+      listeners.add(fn);
+      return () => {
+        off();
+        listeners.delete(fn);
+      };
+    },
     getProxy: async () => proxy,
     setProxy: async ({ mode, address }) => {
       const url = address && parseProxy(address);

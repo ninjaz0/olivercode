@@ -5,6 +5,7 @@ import { useApp } from "../../app/store.ts";
 import { errorCode } from "../../composer/text.ts";
 import { Button, Empty, Icon, IconButton, Spinner } from "../../kit/basic.tsx";
 import { cx } from "../../kit/cx.ts";
+import { deviceGroups } from "../../panels/Devices/Settings.tsx";
 import { issueGroups } from "../issues/Connections.tsx";
 import { Settings as GitHubSettings } from "../pr/Settings.tsx";
 import { Sites } from "../pr/Sites.tsx";
@@ -158,6 +159,7 @@ export default function SettingsPage() {
     ],
     voice: useVoiceGroups(preferences, key === "voice" || !!query),
     web: browserGroups(preferences, ask),
+    dev: deviceGroups(preferences),
     project: projectGroups(preferences, ask),
     proj: projects.proj,
     git: [

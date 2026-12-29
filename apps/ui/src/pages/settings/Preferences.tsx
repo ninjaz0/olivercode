@@ -84,6 +84,7 @@ export function usePreferenceGroups(
   Catalog,
   | "git"
   | "web"
+  | "dev"
   | "issues"
   | "vaults"
   | "remote"

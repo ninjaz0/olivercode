@@ -9,6 +9,8 @@ import { problem } from "../../composer/limits.ts";
 import { Button, Icon, IconButton } from "../../kit/basic.tsx";
 import { type Anchor, anchorOf, Sheet, useToast } from "../../kit/overlay.tsx";
 import { ChangesPanel } from "../../panels/ChangesPanel.tsx";
+import { DevicePanel } from "../../panels/Devices/Panel.tsx";
+import { d } from "../../panels/Devices/text.ts";
 import { FilesPanel } from "../../panels/FilesPanel.tsx";
 import * as terminal from "../../panels/TerminalPanel.tsx";
 import { WebPanel } from "../../panels/WebPanel.tsx";
@@ -133,9 +135,13 @@ export function PanelBody({
   panel,
   path,
   onAdded,
+  floating,
+  onFloat,
 }: {
   task: Task;
   panel: Panel;
+  floating?: boolean;
+  onFloat?: (action: "float" | "dock" | "close") => void;
   path?: string;
   onAdded?: () => void;
 }) {
@@ -181,6 +187,17 @@ export function PanelBody({
   switch (panel) {
     case "issues":
       return <TaskIssues task={task} />;
+    case "devices":
+      return (
+        <DevicePanel
+          floating={floating}
+          onFloat={onFloat}
+          selectedId={path}
+          key={task.taskId}
+          taskId={task.taskId}
+          onAttach={onAttach}
+        />
+      );
     case "files":
       return <FilesPanel {...props} onAdded={onAdded} />;
     case "web":
@@ -216,10 +233,24 @@ export function InlinePanel({
   close: () => void;
 }) {
   return (
-    <Sheet label={path} width={900} className="oc-inline-panel" onClose={close}>
+    <Sheet
+      label={panel === "devices" ? d.title : path}
+      width={900}
+      className="oc-inline-panel"
+      onClose={close}
+    >
       <div className="ph">
-        <Icon name="file" />
-        <PathLabel cwd={task.workDir} path={path} className="m" />
+        {panel === "devices" ? (
+          <>
+            <Icon name="phone" />
+            {d.title}
+          </>
+        ) : (
+          <>
+            <Icon name="file" />
+            <PathLabel cwd={task.workDir} path={path} className="m" />
+          </>
+        )}
         <span className="sp" />
         <IconButton icon="x" label={t.close} onClick={close} />
       </div>

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ShortcutFile, SoundEvent, ThemeExport } from "./appearance.ts";
 import { BrowserApi, BrowserNotice } from "./browser.ts";
 import { CaptureMethods } from "./capture.ts";
+import { DeviceApi } from "./devices.ts";
 import { NetworkMethods } from "./network.ts";
 import { Prompt } from "./prompt.ts";
 import { Visual } from "./render.ts";
@@ -106,10 +107,12 @@ export const ShellApi = {
     ...CaptureMethods,
     ...NetworkMethods,
     ...BrowserApi.methods,
+    ...DeviceApi.methods,
   },
   events: z.discriminatedUnion("type", [
     z.object({ type: z.literal("prompt_available") }),
     BrowserApi.events,
+    DeviceApi.events,
     BrowserNotice,
     // From notifications, the tray and the menu bar.
     z.object({

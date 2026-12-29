@@ -299,6 +299,7 @@ function Overview({ task, turn, summary }: { task: Task; turn?: Turn; summary: S
 const labels: Record<Panel, string> = {
   changes: t.changes,
   web: t.preview,
+  devices: o.devices,
   files: t.files,
   terminal: t.terminal,
   side: t.side,
@@ -318,8 +319,14 @@ export function Detail({
   count: number;
 }) {
   const helpers = useHasHelpers(task);
-  const hidden = useSettings().settings.organizer?.hiddenPanels ?? [];
+  const { settings } = useSettings();
+  const hidden = settings.organizer?.hiddenPanels ?? [];
   const [reveal, show] = useState(false);
+  const [phone, float] = useState<{ taskId: string; path?: string }>();
+  const floating = phone?.taskId === task.taskId && panel !== "devices";
+  useLayoutEffect(() => {
+    if (panel === "devices" || phone?.taskId !== task.taskId) float(undefined);
+  }, [panel, phone, task.taskId]);
   const pulls = useLinks().some((l) => l.taskId === task.taskId);
   const trackers = useConnected();
   const side =
@@ -332,6 +339,7 @@ export function Detail({
         <div className="tabs">
           {(Object.keys(labels) as Panel[])
             .filter((value) => reveal || value === panel || !hidden.includes(value))
+            .filter((value) => value !== "devices" || settings.devices.enabled)
             .filter((value) => value !== "helpers" || helpers)
             .filter((value) => value !== "side" || side)
             .filter((value) => value !== "pr" || pulls || panel === "pr")
@@ -361,7 +369,22 @@ export function Detail({
         )}
         <IconButton icon="x" label={t.collapse} onClick={() => openPanel(task.taskId)} />
       </div>
-      {panel === "pr" ? (
+      {(panel === "devices" || floating) && (
+        <PanelBody
+          task={task}
+          panel="devices"
+          path={floating ? phone.path : path}
+          floating={floating}
+          onFloat={(action) => {
+            if (action === "float") {
+              float({ taskId: task.taskId, path });
+              openPanel(task.taskId, "changes");
+            } else if (action === "dock") openPanel(task.taskId, "devices", phone?.path);
+            else float(undefined);
+          }}
+        />
+      )}
+      {panel === "devices" ? null : panel === "pr" ? (
         <TaskPanel task={task} />
       ) : panel === "helpers" ? (
         <HelpersPanel task={task} path={path} />

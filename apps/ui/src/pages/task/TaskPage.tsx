@@ -12,6 +12,8 @@ import { baseName, isComposing, issue } from "../../composer/model.ts";
 import { Moved, MoveProposal, PeerJobs } from "../../computers/Move.tsx";
 import { Button, Empty, Icon, Spinner } from "../../kit/basic.tsx";
 import { hasLayer, useToast } from "../../kit/overlay.tsx";
+import { DeviceActivity } from "../../panels/Devices/Activity.tsx";
+import { d } from "../../panels/Devices/text.ts";
 import { TerminalSessions, useTerminals } from "../../panels/TerminalPanel/sessions.ts";
 import { BrowserActivity } from "../../panels/WebPanel/Activity.tsx";
 import { previewAddress } from "../../panels/WebPanel/address.ts";
@@ -229,6 +231,21 @@ function Workspace({ task }: { task: Task }) {
           <span className="sp" />
           {!panel && (
             <>
+              {settings.devices.enabled &&
+                !settings.organizer?.hiddenPanels?.includes("devices") && (
+                  <Button
+                    size="sm"
+                    kind="outline"
+                    onClick={() =>
+                      settings.sidebar.rightOpen
+                        ? openPanel(taskId, "devices")
+                        : setInline({ panel: "devices", path: d.title })
+                    }
+                  >
+                    <Icon name="phone" size="s" />
+                    {d.title}
+                  </Button>
+                )}
               {web && (
                 <Button size="sm" kind="outline" onClick={() => openPanel(taskId, "web", url)}>
                   <Icon name="web" size="s" />
@@ -283,6 +300,16 @@ function Workspace({ task }: { task: Task }) {
         <TurnNotice task={task} turn={turn} />
         <Conversation {...{ task, turn, panel, count, web, actions }} />
         <div className="dock oc-dock">
+          {settings.devices.enabled && settings.devices.agent && (
+            <DeviceActivity
+              taskId={taskId}
+              show={(id) =>
+                settings.sidebar.rightOpen
+                  ? openPanel(taskId, "devices", id)
+                  : setInline({ panel: "devices", path: id })
+              }
+            />
+          )}
           <BrowserActivity
             taskId={taskId}
             show={(path) =>

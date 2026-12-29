@@ -17,13 +17,14 @@ test("保留期缩短需要确认，一直留着是最长期限", () => {
 test("列出已实现的分区，原型入口和未知入口都能定位", () => {
   const keys = navigation.flatMap((g) => g.items.map(([key]) => key));
   assert.deepEqual(keys, Object.keys(sections));
-  assert.equal(keys.length, 24);
+  assert.equal(keys.length, 25);
   assert.equal(sectionOf("pair"), "remote");
   assert.equal(sectionOf("s_env"), "remote");
   assert.equal(sectionOf("s_vaults"), "vaults");
   assert.equal(sectionOf("s_sec"), "vaults");
   assert.equal(sectionOf("s_mcp"), "mcp");
   assert.equal(sectionOf("s_web"), "web");
+  assert.equal(sectionOf("s_dev"), "dev");
   assert.equal(sectionOf("s_git"), "git");
   assert.equal(sectionOf("s_health"), "health");
   assert.equal(sectionOf("s_project"), "project");

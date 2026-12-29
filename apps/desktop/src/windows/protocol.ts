@@ -8,7 +8,7 @@ export const target = z.discriminatedUnion("page", [
     page: z.literal("task"),
     taskId: id,
     panel: z
-      .enum(["changes", "files", "terminal", "web", "side", "helpers", "pr", "issues"])
+      .enum(["changes", "files", "terminal", "web", "side", "helpers", "pr", "issues", "devices"])
       .optional(),
     path: z.string().max(32767).optional(),
     entryId: id.optional(),

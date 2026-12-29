@@ -78,11 +78,21 @@ function launch(
             if (!stopping && child.pid)
               child.postMessage({ type: "webResult", id: message.id, reply });
           };
-          if (!started || stopping || !hooks.browser) respond();
+          const { request } = message;
+          if (
+            !started ||
+            stopping ||
+            !hooks.browser ||
+            ("device" in request && !hooks.browser.device)
+          )
+            respond();
           else
-            void hooks.browser
-              .call(message.request, web.signal)
-              .then(respond, () => respond())
+            void (
+              "device" in request
+                ? hooks.browser.device?.(request, web.signal)
+                : hooks.browser.call(request, web.signal)
+            )
+              ?.then(respond, () => respond())
               .catch(() => {});
           break;
         }

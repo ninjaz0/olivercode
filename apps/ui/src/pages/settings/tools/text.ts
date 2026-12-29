@@ -136,6 +136,11 @@ export const builtinNames: Record<string, string> = {
   request_secret: "请求密钥",
   html_render: "展示图表",
   browser: "操作网页",
+  device_list: "列出测试手机",
+  device_open: "打开测试手机",
+  device_screenshot: "截取手机画面",
+  device_act: "操作测试手机",
+  device_close: "结束手机操作",
   app: "操作软件",
 };
 export const errors: Record<string, string> = {

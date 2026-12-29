@@ -42,6 +42,7 @@ export const sections = {
   proj: "文件夹",
   git: "代码网站",
   web: "浏览器",
+  dev: "手机模拟器",
   ai: "AI",
   mcp: "外接工具和技能",
   voice: "语音",

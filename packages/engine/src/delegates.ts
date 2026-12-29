@@ -405,7 +405,7 @@ export class Delegates {
           return this.invoke(this.ledger.task(task.taskId), call, id, combined, live);
         },
         signal,
-        { ...gateway?.menu, browser: !!browser },
+        { ...gateway?.menu, browser: !!browser, devices: !!browser?.device && !task.delegate },
         revoke,
       );
       if (!bridge) this.revoke(task.taskId);
@@ -449,6 +449,17 @@ export class Delegates {
           !!this.hooks.bridge?.browser &&
             !this.gateways.get(taskId)?.menu.hidden?.includes("browser"),
         );
+      case "device_list":
+      case "device_open":
+      case "device_act":
+      case "device_screenshot":
+      case "device_close": {
+        const device = this.hooks.bridge?.browser?.device;
+        if (!device || !live() || task.delegate) deny();
+        const reply = await device({ taskId, turnId, device: call }, signal);
+        if (!live()) deny();
+        return reply;
+      }
       case "browser": {
         const browser = this.hooks.bridge?.browser;
         if (!browser || !live()) deny();

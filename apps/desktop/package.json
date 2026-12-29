@@ -8,6 +8,7 @@
     "@olivercode/capture": "workspace:*",
     "@olivercode/connect": "workspace:*",
     "@olivercode/contracts": "workspace:*",
+    "@olivercode/devices": "workspace:*",
     "@olivercode/issues": "workspace:*",
     "@olivercode/render": "workspace:*",
     "@olivercode/remote": "workspace:*",

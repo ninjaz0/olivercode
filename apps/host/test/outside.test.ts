@@ -179,7 +179,7 @@ test("外部任务只归授权项目，重启找回原轮次，发消息收紧�
 test("允许所有信任的项目时能跨项目看和派，新任务要说清在哪个项目，过期后能续期", async (t) => {
   const s = await setup(t);
   await s.api.access(s.identity);
-  const other = join(s.f.root, "另一个项目");
+  const other = join(await realpath(s.f.root), "另一个项目");
   await mkdir(other);
   await s.f.trust(other);
   s.projects.push(other);

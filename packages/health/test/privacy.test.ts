@@ -11,6 +11,12 @@ import { dictionaryRequest } from "../src/desktop.ts";
 // The Git client talks to the remote chosen by the user, not a fixed URL.
 // Its network() call sites are registered separately from JavaScript fetch.
 const urls: Record<string, string[]> = {
+  "apps/ui/src/panels/Devices/text.ts": [
+    "https://apps.apple.com/app/xcode/id497799835",
+    "https://developer.apple.com/documentation/xcode/downloading-and-installing-additional-xcode-components",
+    "https://developer.android.com/studio",
+    "https://developer.android.com/studio/run/managing-avds",
+  ],
   // The sender's contact inside a push message. Nothing requests it.
   "packages/remote-notice/src/push.ts": ["https://github.com/ninjaz0/olivercode"],
   "apps/host/src/service.ts": ["http://schemas.microsoft.com/windows/2004/02/mit/task"],
@@ -263,6 +269,7 @@ const urls: Record<string, string[]> = {
   ],
 };
 const calls: Record<string, string[]> = {
+  "apps/ui/src/panels/Devices/Setup.tsx": ["openUrl("],
   "packages/usage/src/balances.ts": ["fetch"],
   "packages/vaults/src/connect.ts": ["fetch"],
   "packages/remote-notice/src/index.ts": ["fetch"],

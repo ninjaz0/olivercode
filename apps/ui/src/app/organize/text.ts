@@ -96,6 +96,7 @@ export const o = {
   web: "网页",
   side: "旁边问",
   issues: "工单",
+  devices: "手机",
   auto: "自动",
   usage: "用量",
   board: "指挥台",

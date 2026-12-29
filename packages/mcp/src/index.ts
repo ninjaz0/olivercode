@@ -3,10 +3,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type BrowserReply, type BrowserRequest, ServiceError } from "@olivercode/contracts";
+import {
+  type BrowserReply,
+  type BrowserRequest,
+  type DeviceRequest,
+  ServiceError,
+} from "@olivercode/contracts";
 import { z } from "zod";
 import { AppProblem, appDefinition, appInputError } from "./app.ts";
 import { browserContent } from "./browser.ts";
+import { deviceContent, deviceDefinitions } from "./devices.ts";
 import { type Access, type Call, declarations, parseCall, type ToolMenu } from "./tools.ts";
 
 export { createRenderTool } from "@olivercode/render";
@@ -48,6 +54,7 @@ export interface Bridge {
   command: string;
   script: string;
   browser?: {
+    device?(request: DeviceRequest, signal: AbortSignal): Promise<BrowserReply>;
     call(request: BrowserRequest, signal: AbortSignal): Promise<BrowserReply>;
     revoke(taskId: string, turnId: string): void;
   };
@@ -160,6 +167,8 @@ function rpc(socket: Socket, access: Access, handle: Handler, menu?: ToolMenu) {
     pending.set(key, control);
     try {
       const value = await handle(call, key, control.signal);
+      if (Object.hasOwn(deviceDefinitions, call.name) && !control.signal.aborted)
+        return send({ result: deviceContent(value) });
       if (call.name === "browser" && !control.signal.aborted) {
         return send({ result: browserContent(value) });
       }

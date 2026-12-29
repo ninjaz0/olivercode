@@ -131,7 +131,7 @@ export class Scope {
         taskId?: string;
         state?: { taskId?: string; testing?: boolean };
       };
-      if (e.type === "browser" && e.taskId === this.taskId) return push;
+      if ((e.type === "browser" || e.type === "device") && e.taskId === this.taskId) return push;
       if (e.type === "preview" && e.state?.testing && e.state.taskId === this.taskId) return push;
     }
     if (service === "terminal") {
@@ -212,7 +212,20 @@ export class Scope {
     if (service === "shell") {
       if (
         ["microphone", "openMicrophoneSettings"].includes(method) ||
-        (taskId === this.taskId && ["previewPending", "previewAnswer"].includes(method))
+        (taskId === this.taskId &&
+          [
+            "previewPending",
+            "previewAnswer",
+            "devicePending",
+            "deviceAnswer",
+            "deviceSessions",
+          ].includes(method))
+      )
+        return dispatch(call);
+      if (
+        method === "deviceAgent" &&
+        taskId === this.taskId &&
+        (input as { allow: boolean }).allow === false
       )
         return dispatch(call);
       if (method === "previewAct") {

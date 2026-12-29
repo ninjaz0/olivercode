@@ -21,6 +21,7 @@ export * from "./appearance.ts";
 export * from "./balances.ts";
 export * from "./computers.ts";
 export * from "./delegates.ts";
+export * from "./devices.ts";
 export * from "./drafts.ts";
 export * from "./files.ts";
 export * from "./flow-service.ts";

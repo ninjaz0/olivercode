@@ -3,6 +3,7 @@ import { renderDefinition } from "@olivercode/render";
 import { z } from "zod";
 import { appDefinition } from "./app.ts";
 import { browserDefinition } from "./browser.ts";
+import { deviceDefinitions } from "./devices.ts";
 
 const label = (max: number) =>
   z
@@ -33,6 +34,7 @@ const gatewayTools = {
 export interface ToolMenu {
   gateway?: boolean;
   browser?: boolean;
+  devices?: boolean;
   hidden?: readonly string[];
 }
 const tools = {
@@ -76,6 +78,7 @@ const tools = {
     schema: z.strictObject({ offset: z.int().min(0).max(100000).optional() }),
   },
   browser: browserDefinition,
+  ...deviceDefinitions,
   [renderDefinition.name]: {
     read: false,
     description: renderDefinition.description,
@@ -90,6 +93,7 @@ function allowed(name: Name, access: Access, menu?: ToolMenu) {
   if (
     menu?.hidden?.includes(name) ||
     (Object.hasOwn(gatewayTools, name) && !menu?.gateway) ||
+    (Object.hasOwn(deviceDefinitions, name) && !menu?.devices) ||
     (name === "browser" && !menu?.browser)
   )
     return false;

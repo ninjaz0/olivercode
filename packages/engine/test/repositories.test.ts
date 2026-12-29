@@ -59,7 +59,7 @@ function repo(dir: string) {
 
 test("前后台同轮撤回和恢复，逐库起点、放回、补仓库与重启", async (t) => {
   const f = await fixture(t, { turns: [[{ op: "permission" }]] });
-  const roots = ["前台", "后台", "库存"].map((name) => join(realpathSync(f.projectDir), name));
+  const roots = ["前台", "后台", "库存"].map((name) => join(realpathSync.native(f.projectDir), name));
   for (const dir of roots) {
     mkdirSync(dir);
     repo(dir);
@@ -142,7 +142,7 @@ test("前后台同轮撤回和恢复，逐库起点、放回、补仓库与重�
 
 test("工作区文件和链接不能授予信任，外加库只放回自己的目录", async (t) => {
   const f = await fixture(t, { turns: [[]] });
-  const other = join(realpathSync(f.root), "项目乙");
+  const other = join(realpathSync.native(f.root), "项目乙");
   mkdirSync(other);
   repo(other);
   write(f.projectDir, "示例.code-workspace", JSON.stringify({ folders: [{ path: "../项目乙" }] }));
@@ -193,7 +193,7 @@ test("工作区文件和链接不能授予信任，外加库只放回自己的�
 
 test("附属仓库只带已选择的本机内容，保留父库固定版本，不执行项目提供的更新指令", async (t) => {
   const f = await fixture(t, { turns: [[], []] });
-  const root = realpathSync(f.projectDir);
+  const root = realpathSync.native(f.projectDir);
   repo(root);
   const sub = join(root, "部件");
   mkdirSync(sub);
@@ -241,7 +241,7 @@ test("附属仓库只带已选择的本机内容，保留父库固定版本，�
 
 test("补库时退出，重启只清理登记的工作树，留下用户新文件，原任务能重新补库", async (t) => {
   const f = await fixture(t, { turns: [[]] });
-  const root = realpathSync(f.projectDir);
+  const root = realpathSync.native(f.projectDir);
   repo(root);
   await f.trust();
   await f.send({
@@ -305,7 +305,7 @@ test("补库时退出，重启只清理登记的工作树，留下用户新文�
 
 test("副本文件夹丢了能从备份找回，两个仓库的改动照样能放回", async (t) => {
   const f = await fixture(t, { turns: [[]] });
-  const root = realpathSync(f.projectDir);
+  const root = realpathSync.native(f.projectDir);
   const [front, back] = ["前台", "后台"].map((name) => join(root, name));
   assert.ok(front && back);
   for (const dir of [front, back]) {
@@ -352,7 +352,7 @@ test("副本文件夹丢了能从备份找回，两个仓库的改动照样能�
 
 test("项目文件夹搬家后，副本里的两个仓库还连着各自的原仓库", async (t) => {
   const f = await fixture(t, { turns: [[]] });
-  const root = realpathSync(f.projectDir);
+  const root = realpathSync.native(f.projectDir);
   for (const name of ["前台", "后台"]) {
     mkdirSync(join(root, name));
     repo(join(root, name));
@@ -369,7 +369,7 @@ test("项目文件夹搬家后，副本里的两个仓库还连着各自的原�
   });
   const { task } = await f.wait("completed");
   write(task.workDir, "前台/a", "会员价");
-  const moved = join(realpathSync(f.root), "搬走的商城");
+  const moved = join(realpathSync.native(f.root), "搬走的商城");
   renameSync(root, moved);
   await f.trust(moved);
   const move = await f.send({
@@ -397,7 +397,7 @@ test("项目文件夹搬家后，副本里的两个仓库还连着各自的原�
 
 test("没人挑过仓库时，带不了的那个只提示，不拦住任务", async (t) => {
   const f = await fixture(t, { turns: [[]] });
-  const root = realpathSync(f.projectDir);
+  const root = realpathSync.native(f.projectDir);
   for (const name of ["参考", "前台"]) {
     mkdirSync(join(root, name));
     repo(join(root, name));

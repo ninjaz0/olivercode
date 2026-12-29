@@ -34,6 +34,11 @@ export const builtins = [
   "html_render",
   "app",
   "browser",
+  "device_list",
+  "device_open",
+  "device_screenshot",
+  "device_act",
+  "device_close",
 ] as const;
 const normalize = (word: string) => word.normalize("NFKC").toLowerCase();
 function pathKey(dir: string) {

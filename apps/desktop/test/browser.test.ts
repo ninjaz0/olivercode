@@ -60,7 +60,7 @@ test("录屏仅一个写入者，绑定页面、分块限额、回放后才能�
 });
 
 import { Control, testSite } from "../src/browser/control.ts";
-import { webClient } from "../src/browser/transport.ts";
+import { WebCall, webClient } from "../src/browser/transport.ts";
 
 test("操作锁绑定任务和轮次，接手时丢弃在途结果，交回须重新授权", async () => {
   const task = { taskId: "a", turnId: "one" };
@@ -256,4 +256,29 @@ test("录屏按键在事件目标处过滤密码框、输入文字与合成事�
   press("Tab");
   await isolatedRead(wc, { kind: "keys", enabled: false });
   assert.equal(await hint(), undefined);
+});
+
+test("手机调用走专用转接，信号取消只撤销对应任务，过期结果不能复活", async () => {
+  const messages: unknown[] = [];
+  const cancel = new AbortController();
+  const rpc = webClient((m) => messages.push(m), new AbortController().signal);
+  const scope = { taskId: "phone-task", turnId: "step" };
+  const request = {
+    ...scope,
+    device: { name: "device_open", args: { deviceId: "avd:Pixel" } },
+  } as const;
+  const pending = rpc.bridge.device(request, cancel.signal);
+  const first = WebCall.parse(messages[0]);
+  assert.deepEqual(first.request, request);
+  cancel.abort();
+  await assert.rejects(pending, /access_denied/);
+  assert.deepEqual(messages[1], { type: "webStop", ...scope });
+  const second = rpc.bridge.device(request, new AbortController().signal);
+  rpc.receive({ type: "webResult", id: first.id, reply: { untrusted: "late" } });
+  rpc.receive({
+    type: "webResult",
+    id: WebCall.parse(messages[2]).id,
+    reply: { untrusted: "fresh" },
+  });
+  assert.deepEqual(await second, { untrusted: "fresh" });
 });
